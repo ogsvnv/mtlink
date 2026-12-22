@@ -1,0 +1,141 @@
+# MT5 Adapter Service
+
+Внутренний Go-сервис MT Link для работы с MT5 Web Terminal API через [`voorz/mtapi`](https://github.com/voorz/mtapi). Терминал MetaTrader 5, DLL и MQL5 не требуются.
+
+Сервис предоставляет только read-only операции с брокерским счётом. Торговых HTTP-методов в API нет.
+
+## Runtime
+
+- Go 1.23.
+- `github.com/voorz/mtapi` закреплён на commit `5fa9cb411aadaeac2e5d049c11291dd76518e762` (pseudo-version `v0.0.0-20261110095339-5fa9cb411aad`).
+- `mtapi/workers.Pool` управляет одной постоянной сессией на пару (login, server), восстанавливает соединение и предоставляет состояние сессии.
+- Сессии и пароли находятся только в памяти процесса. Они не сохраняются в PostgreSQL или файлах; после перезапуска сервиса подключение нужно выполнить заново.
+- Third-party MIT notice: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Configuration
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `MT5_ADAPTER_API_TOKEN` | yes | — | Bearer token for all private API routes |
+| `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
+| `MT5_TLS_SERVER_NAME` | no | empty | Expected DNS name checked against the broker TLS certificate |
+
+The service refuses to start when `MT5_ADAPTER_API_TOKEN` is empty. Use a random secret of at least 32 bytes and keep it outside Git.
+
+TLS certificate chain and hostname verification remain enabled. The optional `MT5_TLS_SERVER_NAME` only supplies the expected certificate name; it does not bypass certificate validation. Set it only after verifying the broker endpoint certificate. Never use `InsecureSkipVerify`.
+
+## Run locally
+
+```sh
+cd services/mt5-adapter
+export MT5_ADAPTER_API_TOKEN="$(openssl rand -hex 32)"
+go test ./...
+go vet ./...
+go run .
+```
+
+Health check:
+
+```sh
+curl http://127.0.0.1:8081/healthz
+```
+
+Private endpoints require:
+
+```http
+Authorization: Bearer <MT5_ADAPTER_API_TOKEN>
+```
+
+## Docker Compose
+
+The root `compose.yaml` starts `mt5-adapter` on the default private Compose network. The service exposes port 8081 to other containers but does not publish it on the host. Django receives `MT5_ADAPTER_URL=http://mt5-adapter:8081` and the shared internal token for the next Python Gateway integration.
+
+Set `MT5_ADAPTER_API_TOKEN` in the local `.env` file before using private API routes.
+
+## API v1
+
+All routes except `GET /healthz` require the Bearer token. JSON errors have the shape:
+
+```json
+{
+  "error": {
+    "code": "session_not_found",
+    "message": "session not found"
+  }
+}
+```
+
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| GET | `/healthz` | Process health; no authentication |
+| GET | `/v1/status` | Adapter and in-memory session status |
+| POST | `/v1/sessions` | Open an MT5 session |
+| GET | `/v1/sessions/{login}/status?server=...` | Session status |
+| DELETE | `/v1/sessions/{login}?server=...` | Close a session |
+| GET | `/v1/sessions/{login}/account?server=...` | Account snapshot |
+| GET | `/v1/sessions/{login}/symbols?server=...` | Instruments |
+| GET | `/v1/sessions/{login}/quotes/{symbol}?server=...` | Subscribe and wait for the first quote |
+| GET | `/v1/sessions/{login}/positions?server=...` | Open positions |
+| GET | `/v1/sessions/{login}/orders?server=...` | Pending orders |
+| GET | `/v1/sessions/{login}/deals?server=...&from=...&to=...` | Deal history; optional RFC3339 bounds |
+| GET | `/v1/sessions/{login}/candles/{symbol}?server=...&timeframe=M5&count=100` | Historical candles |
+
+### Open a session
+
+`POST /v1/sessions`:
+
+```json
+{
+  "login": 12345678,
+  "password": "<secret>",
+  "server": "<broker MT5 server name>"
+}
+```
+
+Example:
+
+```sh
+curl -X POST http://mt5-adapter:8081/v1/sessions \
+  -H "Authorization: Bearer $MT5_ADAPTER_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"login":12345678,"password":"<secret>","server":"<server>"}'
+```
+
+A session is unique by (login, server). To change credentials, close the existing session first, then open it again. If the initial connection attempt fails, the worker may continue retrying transient errors; inspect its status or delete the session before trying different credentials.
+
+### Read data
+
+Use the login and the exact server name used when opening the session:
+
+```sh
+curl "http://mt5-adapter:8081/v1/sessions/12345678/account?server=<server>" \
+  -H "Authorization: Bearer $MT5_ADAPTER_API_TOKEN"
+
+curl "http://mt5-adapter:8081/v1/sessions/12345678/positions?server=<server>" \
+  -H "Authorization: Bearer $MT5_ADAPTER_API_TOKEN"
+```
+
+Supported candle timeframes: `M1`, `M5`, `M15`, `M30`, `H1`, `H4`, `D1`, `W1`, `MN1`. Candle count is limited to 1–1000.
+
+The upstream MT5 account response does not provide a reliable free-margin field; the API explicitly returns `free_margin_available: false` rather than presenting a synthetic zero as a measured value. Symbol volume limits are returned in raw protocol units with the `_raw` suffix.
+
+## Security and limits
+
+- The private API uses constant-time Bearer token comparison.
+- Request bodies are limited to 8 KiB; unknown JSON fields and multiple JSON values are rejected.
+- The service does not log request bodies, authorization headers or credentials.
+- Error responses do not include stack traces or raw broker errors.
+- Maximum 32 in-memory sessions.
+- No host port is published by Compose. Treat the Docker network as trusted; use a protected network if the service is moved outside the host.
+- Broker communication uses normal TLS verification. A broker TLS name mismatch remains a connection error until the correct certificate name/trust configuration is established.
+- The service never sends, modifies or cancels trades or orders.
+
+## Tests
+
+```sh
+go test ./...
+go vet ./...
+CGO_ENABLED=0 go build ./...
+```
+
+No live broker credentials or connectivity checks are used in CI.
