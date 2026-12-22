@@ -26,9 +26,79 @@
   type Quote = {
     id: string;
     symbol: string;
+    source: string;
     bid: string;
     ask: string;
     observed_at: string;
+  };
+
+  type Position = {
+    id: string;
+    external_id: string;
+    symbol: string;
+    side: string;
+    volume: string;
+    open_price: string;
+    stop_loss: string | null;
+    take_profit: string | null;
+    profit: string;
+    swap: string;
+    commission: string;
+    opened_at: string;
+  };
+
+  type Order = {
+    id: string;
+    external_id: string;
+    symbol: string;
+    side: string;
+    order_type: string;
+    status: string;
+    volume: string;
+    price: string;
+    stop_loss: string | null;
+    take_profit: string | null;
+    created_at_broker: string;
+  };
+
+  type Deal = {
+    id: string;
+    external_id: string;
+    symbol: string;
+    side: string;
+    entry_type: string;
+    volume: string;
+    price: string;
+    profit: string;
+    commission: string;
+    swap: string;
+    executed_at: string;
+  };
+
+  type Bar = {
+    time: string;
+    open: string;
+    high: string;
+    low: string;
+    close: string;
+    volume: string;
+  };
+
+  type ListPayload<T> = {
+    source: string;
+    updated_at: string;
+    results: T[];
+  };
+
+  type CandleShape = {
+    time: string;
+    x: number;
+    highY: number;
+    lowY: number;
+    bodyY: number;
+    bodyHeight: number;
+    width: number;
+    bullish: boolean;
   };
 
   let apiStatus = $state<ServiceStatus>("checking");
@@ -37,9 +107,24 @@
   let accountStatus = $state<AccountStatus>("loading");
   let accounts = $state<Account[]>([]);
   let quotes = $state<Quote[]>([]);
-  let positionsCount = $state(0);
+  let positions = $state<Position[]>([]);
+  let orders = $state<Order[]>([]);
+  let deals = $state<Deal[]>([]);
+  let bars = $state<Bar[]>([]);
+  let selectedAccountId = $state("");
+  let selectedSymbol = $state("");
+  let timeframe = $state("M5");
+  let startDate = $state(new Date().toISOString().slice(0, 10));
+  let endDate = $state(new Date().toISOString().slice(0, 10));
+  let quoteSource = $state("");
+  let quoteUpdatedAt = $state("");
+  let barsSource = $state("");
+  let barsSynthetic = $state(false);
+  let barsUpdatedAt = $state("");
   let creatingDemo = $state(false);
+  let monitorLoading = $state(false);
   let accountError = $state("");
+  let marketError = $state("");
 
   const today = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",
@@ -56,6 +141,61 @@
     { label: "Риск-контроль", active: false, icon: "◇" },
   ];
 
+  const filteredPositions = $derived(
+    selectedSymbol ? positions.filter((item) => item.symbol === selectedSymbol) : positions,
+  );
+  const filteredOrders = $derived(
+    selectedSymbol ? orders.filter((item) => item.symbol === selectedSymbol) : orders,
+  );
+  const filteredDeals = $derived.by(() => {
+    const lowerBound = startDate
+      ? Date.parse(`${startDate}T00:00:00.000Z`)
+      : Number.NEGATIVE_INFINITY;
+    const upperBound = endDate
+      ? Date.parse(`${endDate}T00:00:00.000Z`) + 24 * 60 * 60 * 1000
+      : Number.POSITIVE_INFINITY;
+
+    return deals.filter((deal) => {
+      const timestamp = new Date(deal.executed_at).getTime();
+      const matchesSymbol = !selectedSymbol || deal.symbol === selectedSymbol;
+      return matchesSymbol && timestamp >= lowerBound && timestamp < upperBound;
+    });
+  });
+
+  const chartCandles = $derived.by((): CandleShape[] => {
+    if (!bars.length) return [];
+
+    const values = bars.flatMap((bar) => [
+      Number(bar.high),
+      Number(bar.low),
+      Number(bar.open),
+      Number(bar.close),
+    ]);
+    const minPrice = Math.min(...values);
+    const maxPrice = Math.max(...values);
+    const spread = maxPrice - minPrice || 1;
+    const chartWidth = 968;
+    const chartHeight = 220;
+    const priceY = (value: string): number =>
+      244 - ((Number(value) - minPrice) / spread) * chartHeight;
+    const slotWidth = chartWidth / bars.length;
+
+    return bars.map((bar, index) => {
+      const openY = priceY(bar.open);
+      const closeY = priceY(bar.close);
+      return {
+        time: bar.time,
+        x: 16 + (index + 0.5) * slotWidth,
+        highY: priceY(bar.high),
+        lowY: priceY(bar.low),
+        bodyY: Math.min(openY, closeY),
+        bodyHeight: Math.max(2, Math.abs(openY - closeY)),
+        width: Math.max(1, slotWidth * 0.62),
+        bullish: Number(bar.close) >= Number(bar.open),
+      };
+    });
+  });
+
   function getStatusClass(status: ServiceStatus): string {
     if (status === "online") return "online";
     if (status === "error") return "error";
@@ -71,26 +211,157 @@
     }).format(Number(value));
   }
 
+  function formatDateTime(value: string | null | undefined): string {
+    return value ? new Date(value).toLocaleString("ru-RU") : "—";
+  }
+
+  function formatSide(side: string): string {
+    return side === "buy" ? "Покупка" : "Продажа";
+  }
+
+  function formatOrderType(value: string): string {
+    const labels: Record<string, string> = {
+      limit: "Limit",
+      stop: "Stop",
+      stop_limit: "Stop Limit",
+    };
+    return labels[value] ?? value;
+  }
+
+  function formatStatus(value: string): string {
+    const labels: Record<string, string> = {
+      pending: "Ожидает",
+      triggered: "Активирован",
+      cancelled: "Отменён",
+      rejected: "Отклонён",
+    };
+    return labels[value] ?? value;
+  }
+
+  function formatEntryType(value: string): string {
+    const labels: Record<string, string> = {
+      in: "Вход",
+      out: "Выход",
+      inout: "Разворот",
+    };
+    return labels[value] ?? value;
+  }
+
   function readCookie(name: string): string {
     const prefix = `${name}=`;
     const entry = document.cookie.split("; ").find((item) => item.startsWith(prefix));
     return entry ? decodeURIComponent(entry.slice(prefix.length)) : "";
   }
 
-  async function loadAccountData(accountId: string): Promise<void> {
-    const [quoteResponse, positionResponse] = await Promise.all([
-      fetch(`/api/v1/accounts/${accountId}/quotes/`, { credentials: "same-origin" }),
-      fetch(`/api/v1/accounts/${accountId}/positions/`, { credentials: "same-origin" }),
-    ]);
+  function getRangeStart(): string {
+    return new Date(`${startDate}T00:00:00.000Z`).toISOString();
+  }
 
-    if (!quoteResponse.ok || !positionResponse.ok) {
-      throw new Error("Не удалось загрузить данные демо-счёта.");
+  function getRangeEnd(): string {
+    const end = new Date(`${endDate}T00:00:00.000Z`);
+    end.setUTCDate(end.getUTCDate() + 1);
+    const now = new Date();
+    return (end > now ? now : end).toISOString();
+  }
+
+  async function loadMarketBars(accountId: string): Promise<void> {
+    marketError = "";
+    if (!selectedSymbol) {
+      bars = [];
+      barsSource = "";
+      return;
     }
 
-    const quotePayload = await quoteResponse.json();
-    const positionPayload = await positionResponse.json();
-    quotes = quotePayload.results;
-    positionsCount = positionPayload.results.length;
+    const query = new URLSearchParams({
+      account_id: accountId,
+      symbol: selectedSymbol,
+      timeframe,
+      from: getRangeStart(),
+      to: getRangeEnd(),
+      limit: "500",
+    });
+
+    try {
+      const response = await fetch(`/api/v1/market/bars/?${query}`, {
+        credentials: "same-origin",
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.detail ?? Object.values(payload).flat().join(" "));
+      }
+
+      bars = payload.results as Bar[];
+      barsSource = payload.source as string;
+      barsSynthetic = Boolean(payload.synthetic);
+      barsUpdatedAt = payload.updated_at as string;
+    } catch (error) {
+      bars = [];
+      barsSource = "";
+      marketError = error instanceof Error
+        ? error.message
+        : "Не удалось загрузить исторические свечи.";
+    }
+  }
+
+  async function loadAccountData(accountId: string): Promise<void> {
+    if (!accountId) return;
+    selectedAccountId = accountId;
+    monitorLoading = true;
+    accountError = "";
+    marketError = "";
+
+    try {
+      const endpoints = ["quotes", "positions", "orders", "deals"];
+      const responses = await Promise.all(
+        endpoints.map((endpoint) =>
+          fetch(`/api/v1/accounts/${accountId}/${endpoint}/`, {
+            credentials: "same-origin",
+          }),
+        ),
+      );
+
+      if (responses.some((response) => !response.ok)) {
+        throw new Error("Не удалось загрузить данные торгового счёта.");
+      }
+
+      const [quotePayload, positionPayload, orderPayload, dealPayload] = await Promise.all(
+        responses.map((response) => response.json()),
+      ) as [
+        ListPayload<Quote>,
+        ListPayload<Position>,
+        ListPayload<Order>,
+        ListPayload<Deal>,
+      ];
+
+      quotes = quotePayload.results;
+      positions = positionPayload.results;
+      orders = orderPayload.results;
+      deals = dealPayload.results;
+      quoteSource = quotePayload.source;
+      quoteUpdatedAt = quotePayload.updated_at;
+
+      if (!quotes.some((quote) => quote.symbol === selectedSymbol)) {
+        selectedSymbol = quotes[0]?.symbol ?? "";
+      }
+      gatewayStatus = "online";
+      await loadMarketBars(accountId);
+    } catch (error) {
+      quotes = [];
+      positions = [];
+      orders = [];
+      deals = [];
+      bars = [];
+      quoteSource = "";
+      quoteUpdatedAt = "";
+      barsSource = "";
+      barsUpdatedAt = "";
+      accountError = error instanceof Error
+        ? error.message
+        : "Ошибка загрузки данных счёта.";
+      gatewayStatus = "error";
+    } finally {
+      monitorLoading = false;
+    }
   }
 
   async function loadAccounts(): Promise<void> {
@@ -107,7 +378,11 @@
         gatewayStatus = "checking";
         accounts = [];
         quotes = [];
-        positionsCount = 0;
+        positions = [];
+        orders = [];
+        deals = [];
+        bars = [];
+        selectedAccountId = "";
         return;
       }
 
@@ -120,16 +395,34 @@
       gatewayStatus = accounts.length > 0 ? "online" : "checking";
 
       if (accounts.length > 0) {
-        await loadAccountData(accounts[0].id);
+        const selectedAccount = accounts.find((account) => account.id === selectedAccountId);
+        await loadAccountData(selectedAccount?.id ?? accounts[0].id);
       } else {
         quotes = [];
-        positionsCount = 0;
+        positions = [];
+        orders = [];
+        deals = [];
+        bars = [];
+        selectedAccountId = "";
       }
     } catch (error) {
       accountStatus = "error";
       gatewayStatus = "error";
       accountError = error instanceof Error ? error.message : "Ошибка загрузки счетов.";
     }
+  }
+
+  function handleAccountChange(event: Event): void {
+    const accountId = (event.currentTarget as HTMLSelectElement).value;
+    void loadAccountData(accountId);
+  }
+
+  async function refreshMonitoring(): Promise<void> {
+    await loadAccountData(selectedAccountId);
+  }
+
+  async function applyMarketFilters(): Promise<void> {
+    await loadMarketBars(selectedAccountId);
   }
 
   async function createDemoAccount(): Promise<void> {
@@ -221,7 +514,7 @@
         <span class="environment-dot"></span>
         <span>PLATFORM CORE</span>
       </div>
-      <div class="sidebar-version">MT Link · 0.2.0</div>
+      <div class="sidebar-version">MT Link · 0.3.0</div>
     </div>
   </aside>
 
@@ -239,7 +532,7 @@
         <div>
           <div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div>
           <h1>Обзор платформы</h1>
-          <p>Состояние MT Link и данные подключённых демонстрационных счетов.</p>
+          <p>Состояние MT Link и мониторинг торговых счетов.</p>
         </div>
         <div class="date-label">{today}</div>
       </div>
@@ -249,8 +542,8 @@
           <span class="welcome-label">MT LINK CORE</span>
           <h2>Единая платформа для торговых счетов и стратегий.</h2>
           <p>
-            Ядро MT Link работает независимо от брокеров. Демо-счета обслуживаются
-            собственным Gateway; реальные интеграции будут подключаться отдельно.
+            Ядро MT Link работает независимо от брокеров. Demo Gateway предоставляет
+            демонстрационные данные без подключения к реальным торговым серверам.
           </p>
         </div>
         <div class="welcome-symbol" aria-hidden="true">
@@ -305,13 +598,18 @@
       <div class="section-heading account-heading">
         <div>
           <h2>Торговые счета</h2>
-          <p>Данные загружаются через Gateway API</p>
+          <p>Баланс и данные загружаются через Gateway API</p>
         </div>
-        {#if accountStatus === "ready"}
+        <div class="button-row">
+          {#if accounts.length > 0}
+            <button class="secondary-button" onclick={refreshMonitoring} disabled={monitorLoading}>
+              {monitorLoading ? "Загрузка…" : "Обновить"}
+            </button>
+          {/if}
           <button class="primary-button" onclick={createDemoAccount} disabled={creatingDemo}>
-            {creatingDemo ? "Обновление…" : accounts.length ? "Обновить демо-данные" : "Добавить демо-счёт"}
+            {creatingDemo ? "Создание…" : "Добавить демо-счёт"}
           </button>
-        {/if}
+        </div>
       </div>
 
       {#if accountStatus === "loading"}
@@ -327,13 +625,21 @@
       {:else if accounts.length === 0}
         <div class="empty-state">
           <strong>Демо-счётов пока нет</strong>
-          <p>Создайте персональный демонстрационный счёт с тестовыми котировками и историей.</p>
-          <button class="primary-button" onclick={createDemoAccount} disabled={creatingDemo}>
-            {creatingDemo ? "Создание…" : "Создать демо-счёт"}
-          </button>
+          <p>Создайте персональный демонстрационный счёт с котировками, позициями и историей.</p>
         </div>
       {:else}
-        {#each accounts as account}
+        <div class="account-toolbar">
+          <label class="filter-field">
+            <span>Торговый счёт</span>
+            <select bind:value={selectedAccountId} onchange={handleAccountChange}>
+              {#each accounts as account (account.id)}
+                <option value={account.id}>{account.name} · {account.broker.name}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+
+        {#each accounts.filter((account) => account.id === selectedAccountId) as account (account.id)}
           <article class="account-card">
             <div class="account-card-header">
               <div>
@@ -346,39 +652,227 @@
               </span>
             </div>
             <div class="account-metrics">
-              <div><span>Balance</span><strong>{formatMoney(account.snapshot?.balance, account.currency || "USD")}</strong></div>
+              <div><span>Баланс</span><strong>{formatMoney(account.snapshot?.balance, account.currency || "USD")}</strong></div>
               <div><span>Equity</span><strong>{formatMoney(account.snapshot?.equity, account.currency || "USD")}</strong></div>
-              <div><span>Margin</span><strong>{formatMoney(account.snapshot?.margin, account.currency || "USD")}</strong></div>
-              <div><span>Free margin</span><strong>{formatMoney(account.snapshot?.free_margin, account.currency || "USD")}</strong></div>
-              <div><span>Открытые позиции</span><strong>{positionsCount}</strong></div>
+              <div><span>Маржа</span><strong>{formatMoney(account.snapshot?.margin, account.currency || "USD")}</strong></div>
+              <div><span>Свободная маржа</span><strong>{formatMoney(account.snapshot?.free_margin, account.currency || "USD")}</strong></div>
+              <div><span>Открытые позиции</span><strong>{positions.length}</strong></div>
             </div>
             <div class="data-source">
-              Источник: {account.snapshot?.source ?? "—"}
-              <span>Обновлено: {account.snapshot?.observed_at ? new Date(account.snapshot.observed_at).toLocaleString("ru-RU") : "—"}</span>
+              Источник snapshot: {account.snapshot?.source ?? "—"}
+              <span>Обновлено: {formatDateTime(account.snapshot?.observed_at)}</span>
             </div>
           </article>
         {/each}
-        {#if quotes.length > 0}
-          <div class="section-heading quote-heading">
-            <div>
-              <h2>Котировки</h2>
-              <p>Последние значения от Demo Gateway</p>
-            </div>
-          </div>
-          <div class="quote-table-wrap">
-            <table class="quote-table">
-              <thead><tr><th>Инструмент</th><th>Bid</th><th>Ask</th></tr></thead>
-              <tbody>
-                {#each quotes as quote}
-                  <tr><td>{quote.symbol}</td><td>{quote.bid}</td><td>{quote.ask}</td></tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        {/if}
+
         {#if accountError}
           <p class="inline-error">{accountError}</p>
         {/if}
+
+        <div class="section-heading quote-heading">
+          <div>
+            <h2>Котировки</h2>
+            <p>{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</p>
+          </div>
+        </div>
+        <div class="quote-table-wrap">
+          <table class="quote-table data-table">
+            <thead><tr><th>Инструмент</th><th>Bid</th><th>Ask</th><th>Спред</th><th>Время</th></tr></thead>
+            <tbody>
+              {#each quotes as quote (quote.id)}
+                <tr>
+                  <td class="symbol-cell">{quote.symbol}</td>
+                  <td>{quote.bid}</td>
+                  <td>{quote.ask}</td>
+                  <td>{(Number(quote.ask) - Number(quote.bid)).toFixed(5)}</td>
+                  <td>{formatDateTime(quote.observed_at)}</td>
+                </tr>
+              {:else}
+                <tr><td colspan="5" class="table-empty">Нет котировок</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="section-heading monitor-heading">
+          <div>
+            <h2>Рыночная история</h2>
+            <p>Исторические OHLC-свечи и фильтры торговых данных</p>
+          </div>
+        </div>
+
+        <div class="filter-panel">
+          <label class="filter-field">
+            <span>Инструмент</span>
+            <select bind:value={selectedSymbol}>
+              {#each quotes as quote (quote.id)}
+                <option value={quote.symbol}>{quote.symbol}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>Таймфрейм</span>
+            <select bind:value={timeframe}>
+              <option value="M1">M1</option>
+              <option value="M5">M5</option>
+              <option value="M15">M15</option>
+              <option value="M30">M30</option>
+              <option value="H1">H1</option>
+              <option value="H4">H4</option>
+              <option value="D1">D1</option>
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>С</span>
+            <input type="date" bind:value={startDate} />
+          </label>
+          <label class="filter-field">
+            <span>По</span>
+            <input type="date" bind:value={endDate} />
+          </label>
+          <button class="primary-button filter-submit" onclick={applyMarketFilters} disabled={monitorLoading || !selectedSymbol}>
+            Показать
+          </button>
+        </div>
+
+        <article class="chart-card">
+          <div class="chart-header">
+            <div>
+              <strong>{selectedSymbol || "—"} · {timeframe}</strong>
+              <span>{barsSource || "Исторические данные"} · {formatDateTime(barsUpdatedAt)}</span>
+            </div>
+            {#if barsSynthetic}
+              <span class="synthetic-badge">СИНТЕТИЧЕСКИЕ ДАННЫЕ</span>
+            {/if}
+          </div>
+          {#if marketError}
+            <div class="chart-empty inline-error">{marketError}</div>
+          {:else if bars.length === 0}
+            <div class="chart-empty">Нет свечей для выбранных параметров.</div>
+          {:else}
+            <div class="chart-scroll">
+              <svg class="candlestick-chart" viewBox="0 0 1000 270" role="img" aria-label="График свечей {selectedSymbol} {timeframe}">
+                {#each [0, 1, 2, 3, 4] as line}
+                  <line x1="12" x2="988" y1={18 + line * 55} y2={18 + line * 55} class="chart-grid" />
+                {/each}
+                {#each chartCandles as candle (candle.time)}
+                  <line
+                    x1={candle.x}
+                    x2={candle.x}
+                    y1={candle.highY}
+                    y2={candle.lowY}
+                    class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"}
+                  />
+                  <rect
+                    x={candle.x - candle.width / 2}
+                    y={candle.bodyY}
+                    width={candle.width}
+                    height={candle.bodyHeight}
+                    rx="1"
+                    class={candle.bullish ? "candle-body bullish" : "candle-body bearish"}
+                  />
+                {/each}
+              </svg>
+            </div>
+            <div class="chart-legend">
+              <span>Свечей: {bars.length}</span>
+              <span>Последняя: {formatDateTime(bars[bars.length - 1].time)}</span>
+              <span>Объём — условные единицы</span>
+            </div>
+          {/if}
+        </article>
+
+        <div class="section-heading monitor-heading">
+          <div>
+            <h2>Открытые позиции <span class="count-badge">{filteredPositions.length}</span></h2>
+            <p>Позиции, открытые на выбранном счёте</p>
+          </div>
+        </div>
+        <div class="quote-table-wrap">
+          <table class="quote-table data-table">
+            <thead>
+              <tr><th>Инструмент</th><th>Направление</th><th>Объём</th><th>Цена входа</th><th>Stop Loss</th><th>Take Profit</th><th>Прибыль</th><th>Открыта</th></tr>
+            </thead>
+            <tbody>
+              {#each filteredPositions as position (position.id)}
+                <tr>
+                  <td class="symbol-cell">{position.symbol}</td>
+                  <td><span class={position.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(position.side)}</span></td>
+                  <td>{position.volume}</td>
+                  <td>{position.open_price}</td>
+                  <td>{position.stop_loss ?? "—"}</td>
+                  <td>{position.take_profit ?? "—"}</td>
+                  <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
+                  <td>{formatDateTime(position.opened_at)}</td>
+                </tr>
+              {:else}
+                <tr><td colspan="8" class="table-empty">Открытых позиций нет</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="section-heading monitor-heading">
+          <div>
+            <h2>Активные ордера <span class="count-badge">{filteredOrders.length}</span></h2>
+            <p>Ожидающие исполнения заявки</p>
+          </div>
+        </div>
+        <div class="quote-table-wrap">
+          <table class="quote-table data-table">
+            <thead>
+              <tr><th>Инструмент</th><th>Направление</th><th>Тип</th><th>Объём</th><th>Цена</th><th>Stop Loss</th><th>Take Profit</th><th>Статус</th><th>Создан</th></tr>
+            </thead>
+            <tbody>
+              {#each filteredOrders as order (order.id)}
+                <tr>
+                  <td class="symbol-cell">{order.symbol}</td>
+                  <td><span class={order.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(order.side)}</span></td>
+                  <td>{formatOrderType(order.order_type)}</td>
+                  <td>{order.volume}</td>
+                  <td>{order.price}</td>
+                  <td>{order.stop_loss ?? "—"}</td>
+                  <td>{order.take_profit ?? "—"}</td>
+                  <td>{formatStatus(order.status)}</td>
+                  <td>{formatDateTime(order.created_at_broker)}</td>
+                </tr>
+              {:else}
+                <tr><td colspan="9" class="table-empty">Активных ордеров нет</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="section-heading monitor-heading">
+          <div>
+            <h2>История сделок <span class="count-badge">{filteredDeals.length}</span></h2>
+            <p>Исполненные сделки за выбранный период и инструмент</p>
+          </div>
+        </div>
+        <div class="quote-table-wrap">
+          <table class="quote-table data-table">
+            <thead>
+              <tr><th>Инструмент</th><th>Направление</th><th>Тип операции</th><th>Объём</th><th>Цена</th><th>Прибыль</th><th>Комиссия</th><th>Своп</th><th>Время исполнения</th></tr>
+            </thead>
+            <tbody>
+              {#each filteredDeals as deal (deal.id)}
+                <tr>
+                  <td class="symbol-cell">{deal.symbol}</td>
+                  <td><span class={deal.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(deal.side)}</span></td>
+                  <td>{formatEntryType(deal.entry_type)}</td>
+                  <td>{deal.volume}</td>
+                  <td>{deal.price}</td>
+                  <td class={Number(deal.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(deal.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
+                  <td>{formatMoney(deal.commission, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
+                  <td>{formatMoney(deal.swap, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
+                  <td>{formatDateTime(deal.executed_at)}</td>
+                </tr>
+              {:else}
+                <tr><td colspan="9" class="table-empty">Сделок за выбранный период нет</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
 
       <div class="section-heading roadmap-heading">
@@ -400,21 +894,21 @@
           </div>
           <span class="roadmap-state complete">Готово</span>
         </div>
-        <div class="roadmap-item current">
+        <div class="roadmap-item completed">
           <span class="roadmap-number">02</span>
           <div class="roadmap-copy">
-            <strong>Доменная модель и Demo Gateway</strong>
-            <span>Счета, инструменты, позиции и демонстрационные данные</span>
+            <strong>Доменная модель и мониторинг</strong>
+            <span>Счета, котировки, свечи, позиции, ордера и история сделок</span>
           </div>
-          <span class="roadmap-state in-progress">В работе</span>
+          <span class="roadmap-state complete">Готово</span>
         </div>
-        <div class="roadmap-item">
+        <div class="roadmap-item current">
           <span class="roadmap-number">03</span>
           <div class="roadmap-copy">
             <strong>Торговый контур и Risk Manager</strong>
-            <span>Демо-операции, лимиты и аудит</span>
+            <span>Демо-операции, лимиты, защита от дублей и аудит</span>
           </div>
-          <span class="roadmap-state planned">Запланировано</span>
+          <span class="roadmap-state in-progress">Следующий этап</span>
         </div>
       </section>
 
