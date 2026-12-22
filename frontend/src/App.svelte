@@ -59,6 +59,7 @@
     stop_loss: string | null;
     take_profit: string | null;
     created_at_broker: string;
+    rejection_reason: string;
   };
 
   type Deal = {
@@ -275,7 +276,7 @@
   function formatStatus(value: string): string {
     const labels: Record<string, string> = {
       pending: "Ожидает",
-      triggered: "Активирован",
+      triggered: "Исполнен",
       cancelled: "Отменён",
       rejected: "Отклонён",
     };
@@ -1262,8 +1263,8 @@
 
         <div class="section-heading monitor-heading">
           <div>
-            <h2>Активные ордера <span class="count-badge">{filteredOrders.length}</span></h2>
-            <p>Ожидающие исполнения заявки</p>
+            <h2>Заявки <span class="count-badge">{filteredOrders.length}</span></h2>
+            <p>Ожидающие исполнения и завершённые заявки</p>
           </div>
         </div>
         <div class="quote-table-wrap">
@@ -1281,15 +1282,32 @@
                   <td>{order.price}</td>
                   <td>{order.stop_loss ?? "—"}</td>
                   <td>{order.take_profit ?? "—"}</td>
-                  <td>{formatStatus(order.status)}</td>
+                  <td>
+                    {formatStatus(order.status)}
+                    {#if order.status === "rejected" && order.rejection_reason}
+                      <small>{order.rejection_reason}</small>
+                    {/if}
+                  </td>
                   <td>{formatDateTime(order.created_at_broker)}</td>
                   <td class="order-actions">
-                    <button class="secondary-button" onclick={() => beginOrderEdit(order)} disabled={tradeSubmitting || riskProfile?.is_halted}>Изменить</button>
-                    <button class="danger-button" onclick={() => cancelPendingOrder(order)} disabled={tradeSubmitting}>Отменить</button>
+                    {#if order.status === "pending"}
+                      <button
+                        class="secondary-button"
+                        onclick={() => beginOrderEdit(order)}
+                        disabled={tradeSubmitting || riskProfile?.is_halted}
+                      >Изменить</button>
+                      <button
+                        class="danger-button"
+                        onclick={() => cancelPendingOrder(order)}
+                        disabled={tradeSubmitting}
+                      >Отменить</button>
+                    {:else}
+                      —
+                    {/if}
                   </td>
                 </tr>
               {:else}
-                <tr><td colspan="10" class="table-empty">Активных ордеров нет</td></tr>
+                <tr><td colspan="10" class="table-empty">Заявок нет</td></tr>
               {/each}
             </tbody>
           </table>

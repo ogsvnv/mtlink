@@ -4,10 +4,12 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import TradingAccount
 from apps.accounts.services import create_demo_account
+from apps.gateway.registry import get_gateway
 from apps.market.models import Quote, TradingInstrument
 from apps.trading.models import (
     AccountRiskState,
@@ -1246,3 +1248,210 @@ class TradeRequestApiTests(TestCase):
         profile = RiskProfile.objects.create(account=self.account)
 
         self.assertFalse(profile.trading_enabled)
+
+
+    def place_pending(self, side, order_type, price, key):
+        Order.objects.filter(
+            account=self.account,
+            external_id="DEMO-ORD-2001",
+        ).update(status=Order.Status.CANCELLED)
+        return self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": side,
+                "order_type": order_type,
+                "price": str(price),
+                "volume": "0.10",
+            },
+            key=key,
+        )
+
+    def update_eurusd_quote(self, bid, ask):
+        quote = Quote.objects.get(
+            account=self.account,
+            instrument__symbol="EURUSD",
+        )
+        quote.bid = Decimal(bid)
+        quote.ask = Decimal(ask)
+        quote.observed_at = timezone.now()
+        with self.captureOnCommitCallbacks(execute=True):
+            quote.save()
+        return quote
+
+    def test_buy_limit_is_filled_at_ask_and_only_once(self):
+        response = self.place_pending(
+            Order.Side.BUY,
+            Order.OrderType.LIMIT,
+            "1.08000",
+            "buy-limit-trigger",
+        )
+        self.assertEqual(response.status_code, 201)
+        order = Order.objects.get(pk=response.data["order"])
+
+        self.update_eurusd_quote("1.07990", "1.08000")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.TRIGGERED)
+        self.assertEqual(order.rejection_reason, "")
+        position = Position.objects.get(
+            external_id=f"DEMO-POS-{order.pk.hex[:12].upper()}"
+        )
+        self.assertEqual(position.side, Position.Side.BUY)
+        self.assertEqual(position.open_price, Decimal("1.08000"))
+        deal = Deal.objects.get(external_order_id=order.external_id)
+        self.assertEqual(deal.entry_type, Deal.EntryType.IN)
+        self.assertEqual(deal.price, Decimal("1.08000"))
+        trigger_request = TradeRequest.objects.get(
+            order=order,
+            operation=TradeRequest.Operation.MARKET_BUY,
+        )
+        self.assertEqual(trigger_request.status, TradeRequest.Status.FILLED)
+
+        gateway = get_gateway(self.account)
+        self.assertEqual(
+            gateway.process_pending_orders(self.account, order.instrument),
+            0,
+        )
+        self.assertEqual(
+            Deal.objects.filter(external_order_id=order.external_id).count(),
+            1,
+        )
+
+    def test_sell_limit_is_filled_when_bid_reaches_limit(self):
+        response = self.place_pending(
+            Order.Side.SELL,
+            Order.OrderType.LIMIT,
+            "1.09000",
+            "sell-limit-trigger",
+        )
+        order = Order.objects.get(pk=response.data["order"])
+
+        self.update_eurusd_quote("1.09000", "1.09010")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.TRIGGERED)
+        deal = Deal.objects.get(external_order_id=order.external_id)
+        self.assertEqual(deal.side, Deal.Side.SELL)
+        self.assertEqual(deal.price, Decimal("1.09000"))
+
+    def test_buy_stop_is_filled_when_ask_reaches_stop(self):
+        response = self.place_pending(
+            Order.Side.BUY,
+            Order.OrderType.STOP,
+            "1.09000",
+            "buy-stop-trigger",
+        )
+        order = Order.objects.get(pk=response.data["order"])
+
+        self.update_eurusd_quote("1.08990", "1.09000")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.TRIGGERED)
+        position = Position.objects.get(
+            external_id=f"DEMO-POS-{order.pk.hex[:12].upper()}"
+        )
+        self.assertEqual(position.open_price, Decimal("1.09000"))
+
+    def test_sell_stop_is_filled_when_bid_reaches_stop(self):
+        response = self.place_pending(
+            Order.Side.SELL,
+            Order.OrderType.STOP,
+            "1.08000",
+            "sell-stop-trigger",
+        )
+        order = Order.objects.get(pk=response.data["order"])
+
+        self.update_eurusd_quote("1.08000", "1.08010")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.TRIGGERED)
+        deal = Deal.objects.get(external_order_id=order.external_id)
+        self.assertEqual(deal.side, Deal.Side.SELL)
+        self.assertEqual(deal.price, Decimal("1.08000"))
+
+    def test_triggered_order_is_rejected_when_actual_margin_is_insufficient(self):
+        response = self.place_pending(
+            Order.Side.BUY,
+            Order.OrderType.LIMIT,
+            "1.08000",
+            "buy-limit-no-margin",
+        )
+        order = Order.objects.get(pk=response.data["order"])
+        snapshot = self.account.snapshots.first()
+        snapshot.free_margin = Decimal("1.00")
+        snapshot.save(update_fields=("free_margin",))
+
+        positions_before = Position.objects.filter(
+            account=self.account,
+            status=Position.Status.OPEN,
+        ).count()
+        self.update_eurusd_quote("1.07990", "1.08000")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.REJECTED)
+        self.assertIn("insufficient_free_margin", order.rejection_reason)
+        self.assertEqual(
+            Position.objects.filter(
+                account=self.account,
+                status=Position.Status.OPEN,
+            ).count(),
+            positions_before,
+        )
+        trigger_request = TradeRequest.objects.get(
+            order=order,
+            operation=TradeRequest.Operation.MARKET_BUY,
+        )
+        self.assertEqual(
+            trigger_request.status,
+            TradeRequest.Status.RISK_REJECTED,
+        )
+
+    def test_halt_pauses_pending_order_until_trading_resumes(self):
+        response = self.place_pending(
+            Order.Side.BUY,
+            Order.OrderType.LIMIT,
+            "1.08000",
+            "buy-limit-halted",
+        )
+        order = Order.objects.get(pk=response.data["order"])
+        profile = RiskProfile.objects.get(account=self.account)
+        profile.is_halted = True
+        profile.halt_reason = "Test halt"
+        profile.save(update_fields=("is_halted", "halt_reason", "updated_at"))
+
+        self.update_eurusd_quote("1.07990", "1.08000")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PENDING)
+        self.assertFalse(
+            TradeRequest.objects.filter(
+                order=order,
+                operation=TradeRequest.Operation.MARKET_BUY,
+            ).exists()
+        )
+
+        profile.is_halted = False
+        profile.halt_reason = ""
+        profile.save(update_fields=("is_halted", "halt_reason", "updated_at"))
+        self.update_eurusd_quote("1.07980", "1.07990")
+
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.TRIGGERED)
+
+    def test_reinitializing_demo_account_preserves_updated_prices(self):
+        quote = Quote.objects.get(
+            account=self.account,
+            instrument__symbol="EURUSD",
+        )
+        quote.bid = Decimal("1.10000")
+        quote.ask = Decimal("1.10020")
+        quote.observed_at = timezone.now()
+        with self.captureOnCommitCallbacks(execute=True):
+            quote.save()
+
+        create_demo_account(self.user)
+
+        quote.refresh_from_db()
+        self.assertEqual(quote.bid, Decimal("1.10000"))
+        self.assertEqual(quote.ask, Decimal("1.10020"))

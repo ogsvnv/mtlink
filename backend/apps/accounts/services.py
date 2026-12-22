@@ -130,7 +130,7 @@ def create_demo_account(user):
             defaults=defaults,
         )
         instruments[item["symbol"]] = instrument
-        Quote.objects.update_or_create(
+        quote, quote_created = Quote.objects.get_or_create(
             account=account,
             instrument=instrument,
             defaults={
@@ -140,6 +140,12 @@ def create_demo_account(user):
                 "observed_at": now,
             },
         )
+        if not quote_created:
+            quote.source = broker.adapter_key
+            quote.observed_at = now
+            quote.save(
+                update_fields=("source", "observed_at", "updated_at")
+            )
 
     if created:
         eurusd = instruments["EURUSD"]

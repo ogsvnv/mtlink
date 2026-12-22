@@ -20,7 +20,14 @@ class PositionAdmin(admin.ModelAdmin):
 
 @admin.register(Order)
 class OrderAdmin(admin.ModelAdmin):
-    list_display = ("external_id", "account", "instrument", "order_type", "status")
+    list_display = (
+        "external_id",
+        "account",
+        "instrument",
+        "order_type",
+        "status",
+        "rejection_reason",
+    )
     list_filter = ("side", "order_type", "status")
 
 
