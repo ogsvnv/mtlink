@@ -1,0 +1,169 @@
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from apps.accounts.models import Broker, TradingAccount
+from apps.accounts.services import create_demo_account
+
+
+User = get_user_model()
+
+
+class DemoAccountServiceTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="demo-user",
+            password="test-password",
+        )
+
+    def test_demo_account_is_created_with_deterministic_data(self):
+        account, created = create_demo_account(self.user)
+
+        self.assertTrue(created)
+        self.assertEqual(account.environment, TradingAccount.Environment.DEMO)
+        self.assertEqual(account.currency, "USD")
+        self.assertEqual(account.snapshots.first().balance, Decimal("10000.00"))
+        self.assertEqual(account.quotes.count(), 3)
+        self.assertEqual(account.positions.count(), 2)
+        self.assertEqual(account.orders.count(), 1)
+        self.assertEqual(account.deals.count(), 2)
+
+    def test_provisioning_is_idempotent(self):
+        first, first_created = create_demo_account(self.user)
+        second, second_created = create_demo_account(self.user)
+
+        self.assertTrue(first_created)
+        self.assertFalse(second_created)
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 1)
+
+
+class AccountApiTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="api-user",
+            password="test-password",
+        )
+        self.other_user = User.objects.create_user(
+            username="other-user",
+            password="test-password",
+        )
+        self.client = APIClient()
+
+    def test_accounts_require_authentication(self):
+        response = self.client.get("/api/v1/accounts/")
+
+        self.assertIn(response.status_code, (401, 403))
+
+    def test_create_demo_account_and_list_gateway_data(self):
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post("/api/v1/accounts/demo/", {}, format="json")
+
+        self.assertEqual(response.status_code, 201)
+        account_id = response.data["id"]
+        self.assertEqual(response.data["broker"]["slug"], "demo")
+        self.assertEqual(response.data["connection_status"], "connected")
+        self.assertEqual(response.data["snapshot"]["balance"], "10000.00000000")
+
+        quotes = self.client.get(
+            f"/api/v1/accounts/{account_id}/quotes/"
+        )
+        positions = self.client.get(
+            f"/api/v1/accounts/{account_id}/positions/"
+        )
+        orders = self.client.get(
+            f"/api/v1/accounts/{account_id}/orders/"
+        )
+        deals = self.client.get(
+            f"/api/v1/accounts/{account_id}/deals/"
+        )
+        instruments = self.client.get(
+            f"/api/v1/accounts/{account_id}/instruments/"
+        )
+
+        self.assertEqual(quotes.status_code, 200)
+        self.assertEqual(quotes.data["source"], "demo-gateway")
+        self.assertEqual(len(quotes.data["results"]), 3)
+        self.assertEqual(quotes.data["results"][0]["bid"], "1.0842100000")
+        self.assertEqual(len(positions.data["results"]), 2)
+        self.assertEqual(len(orders.data["results"]), 1)
+        self.assertEqual(len(deals.data["results"]), 2)
+        self.assertEqual(len(instruments.data["results"]), 3)
+
+    def test_demo_account_creation_is_idempotent(self):
+        self.client.force_authenticate(self.user)
+
+        first = self.client.post("/api/v1/accounts/demo/", {}, format="json")
+        second = self.client.post("/api/v1/accounts/demo/", {}, format="json")
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["id"], second.data["id"])
+
+    def test_user_cannot_read_another_users_account(self):
+        other_account, _ = create_demo_account(self.other_user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(
+            f"/api/v1/accounts/{other_account.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+
+    def test_connection_check_updates_account_state(self):
+        self.client.force_authenticate(self.user)
+        created = self.client.post("/api/v1/accounts/demo/", {}, format="json")
+        account_id = created.data["id"]
+
+        response = self.client.post(
+            f"/api/v1/accounts/{account_id}/test-connection/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["status"], "connected")
+
+    def test_unknown_gateway_returns_service_unavailable(self):
+        account, _ = create_demo_account(self.user)
+        account.broker.adapter_key = "missing-adapter"
+        account.broker.save(update_fields=("adapter_key",))
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(f"/api/v1/accounts/{account.pk}/positions/")
+
+        self.assertEqual(response.status_code, 503)
+
+
+    def test_demo_gateway_rejects_real_environment_accounts(self):
+        account, _ = create_demo_account(self.user)
+        account.environment = TradingAccount.Environment.REAL
+        account.save(update_fields=("environment",))
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(f"/api/v1/accounts/{account.pk}/quotes/")
+
+        self.assertEqual(response.status_code, 503)
+
+    def test_account_list_does_not_include_other_users_accounts(self):
+        create_demo_account(self.other_user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get("/api/v1/accounts/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, [])
+
+    def test_demo_gateway_does_not_advertise_trading(self):
+        self.client.force_authenticate(self.user)
+        self.client.post("/api/v1/accounts/demo/", {}, format="json")
+
+        response = self.client.get("/api/v1/brokers/")
+
+        self.assertEqual(response.status_code, 200)
+        demo_broker = next(item for item in response.data if item["slug"] == "demo")
+        self.assertFalse(demo_broker["capabilities"]["trading"])

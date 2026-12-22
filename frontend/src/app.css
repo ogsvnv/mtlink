@@ -141,3 +141,73 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .roadmap-state { font-size: 8px; }
   .page-footer { gap: 10px; font-size: 8px; }
 }
+
+.account-heading { margin-top: 32px; }
+.primary-button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 13px;
+  border: 1px solid rgba(84,212,178,.32);
+  border-radius: 7px;
+  background: rgba(84,212,178,.12);
+  color: #8ce8d0;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
+}
+.primary-button:hover { background: rgba(84,212,178,.19); }
+.primary-button:disabled { cursor: wait; opacity: .55; }
+.link-button { text-decoration: none; }
+.empty-state {
+  display: flex;
+  min-height: 130px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  padding: 22px;
+  border: 1px dashed #33445d;
+  border-radius: 10px;
+  background: rgba(17,27,44,.55);
+  color: #dce5f0;
+  font-size: 12px;
+}
+.empty-state p { margin: 0 0 5px; color: #8796ad; font-size: 11px; line-height: 1.6; }
+.auth-state { align-items: center; text-align: center; }
+.error-state, .inline-error { color: #ee9292; }
+.account-card {
+  margin-bottom: 14px;
+  padding: 18px 20px 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(17,27,44,.82);
+}
+.account-card-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.account-broker { color: #6fd8bb; font-size: 9px; font-weight: 800; letter-spacing: .8px; }
+.account-card-header h3 { margin: 6px 0 3px; color: #e8eef7; font-size: 14px; }
+.account-id { color: #71829b; font-size: 10px; }
+.connection-badge { padding: 5px 8px; border-radius: 5px; background: rgba(120,139,164,.12); color: #a2b0c4; font-size: 9px; }
+.connection-badge.connected { background: rgba(84,212,178,.11); color: #70dabc; }
+.account-metrics { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 15px; margin-top: 19px; }
+.account-metrics > div { display: flex; flex-direction: column; gap: 6px; }
+.account-metrics span { color: #7f8fa5; font-size: 9px; }
+.account-metrics strong { color: #e6edf6; font-size: 13px; font-weight: 650; }
+.data-source { display: flex; justify-content: space-between; gap: 15px; margin-top: 17px; padding-top: 11px; border-top: 1px solid rgba(133,155,184,.1); color: #65768e; font-size: 9px; }
+.quote-heading { margin-top: 23px; }
+.quote-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 9px; background: rgba(17,27,44,.72); }
+.quote-table { width: 100%; border-collapse: collapse; text-align: left; }
+.quote-table th, .quote-table td { padding: 11px 16px; border-bottom: 1px solid rgba(133,155,184,.1); font-size: 10px; }
+.quote-table th { color: #7f8fa5; font-size: 9px; font-weight: 650; }
+.quote-table td { color: #dce5f0; font-variant-numeric: tabular-nums; }
+.quote-table tr:last-child td { border-bottom: 0; }
+.inline-error { font-size: 10px; }
+.roadmap-item.completed .roadmap-number, .roadmap-state.complete { color: #70dabc; }
+@media (max-width: 680px) {
+  .account-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 16px; }
+  .account-card { padding: 15px 13px 12px; }
+  .data-source { flex-direction: column; gap: 5px; }
+  .account-heading { align-items: flex-start; }
+  .account-heading .primary-button { padding: 0 9px; font-size: 9px; }
+}

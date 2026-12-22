@@ -1,0 +1,197 @@
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import ensure_csrf_cookie
+from rest_framework import generics, status
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.models import (
+    AccountConnection,
+    Broker,
+    TradingAccount,
+)
+from apps.accounts.serializers import (
+    BrokerSerializer,
+    TradingAccountSerializer,
+)
+from apps.accounts.services import create_demo_account
+from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.registry import get_gateway
+from apps.market.serializers import (
+    QuoteSerializer,
+    TradingInstrumentSerializer,
+)
+from apps.trading.serializers import (
+    DealSerializer,
+    OrderSerializer,
+    PositionSerializer,
+)
+
+
+class CsrfTokenView(APIView):
+    authentication_classes = ()
+    permission_classes = (AllowAny,)
+
+    @method_decorator(ensure_csrf_cookie)
+    def get(self, request):
+        return Response({"csrf": "available"})
+
+
+class BrokerListView(generics.ListAPIView):
+    serializer_class = BrokerSerializer
+
+    def get_queryset(self):
+        return Broker.objects.filter(is_active=True)
+
+
+class AccountListView(generics.ListAPIView):
+    serializer_class = TradingAccountSerializer
+
+    def get_queryset(self):
+        return (
+            TradingAccount.objects.filter(user=self.request.user)
+            .select_related("broker", "connection")
+            .order_by("name")
+        )
+
+
+class DemoAccountCreateView(APIView):
+    def post(self, request):
+        account, created = create_demo_account(request.user)
+        account = (
+            TradingAccount.objects.select_related("broker", "connection")
+            .get(pk=account.pk)
+        )
+        response_status = (
+            status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        )
+        return Response(
+            TradingAccountSerializer(account).data,
+            status=response_status,
+        )
+
+
+class AccountDetailView(generics.RetrieveAPIView):
+    serializer_class = TradingAccountSerializer
+    lookup_url_kwarg = "account_id"
+
+    def get_queryset(self):
+        return (
+            TradingAccount.objects.filter(user=self.request.user)
+            .select_related("broker", "connection")
+        )
+
+
+class AccountGatewayListView(APIView):
+    serializer_class = None
+
+    def get_account(self):
+        return get_object_or_404(
+            TradingAccount.objects.select_related("broker"),
+            pk=self.kwargs["account_id"],
+            user=self.request.user,
+        )
+
+    def get_items(self, gateway, account):
+        raise NotImplementedError
+
+    def get(self, request, *args, **kwargs):
+        account = self.get_account()
+        try:
+            gateway = get_gateway(account)
+            items = self.get_items(gateway, account)
+        except GatewayUnavailable:
+            return Response(
+                {"detail": "Gateway is not available for this account."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        serializer = self.serializer_class(items, many=True)
+        return Response(
+            {
+                "source": gateway.source,
+                "updated_at": timezone.now(),
+                "results": serializer.data,
+            }
+        )
+
+
+class AccountInstrumentListView(AccountGatewayListView):
+    serializer_class = TradingInstrumentSerializer
+
+    def get_items(self, gateway, account):
+        return gateway.list_instruments(account)
+
+
+class AccountQuoteListView(AccountGatewayListView):
+    serializer_class = QuoteSerializer
+
+    def get_items(self, gateway, account):
+        return gateway.list_quotes(account)
+
+
+class AccountPositionListView(AccountGatewayListView):
+    serializer_class = PositionSerializer
+
+    def get_items(self, gateway, account):
+        return gateway.list_positions(account)
+
+
+class AccountOrderListView(AccountGatewayListView):
+    serializer_class = OrderSerializer
+
+    def get_items(self, gateway, account):
+        return gateway.list_orders(account)
+
+
+class AccountDealListView(AccountGatewayListView):
+    serializer_class = DealSerializer
+
+    def get_items(self, gateway, account):
+        return gateway.list_deals(account)
+
+
+class AccountConnectionTestView(APIView):
+    def post(self, request, account_id):
+        account = get_object_or_404(
+            TradingAccount.objects.select_related("broker"),
+            pk=account_id,
+            user=request.user,
+        )
+        try:
+            gateway = get_gateway(account)
+            health = gateway.test_connection(account)
+        except GatewayUnavailable:
+            connection, _ = AccountConnection.objects.get_or_create(account=account)
+            connection.status = AccountConnection.Status.ERROR
+            connection.last_checked_at = timezone.now()
+            connection.last_error_code = "gateway_unavailable"
+            connection.save()
+            return Response(
+                {"status": "error", "error_code": "gateway_unavailable"},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        connection, _ = AccountConnection.objects.get_or_create(account=account)
+        connection.status = (
+            AccountConnection.Status.CONNECTED
+            if health.available
+            else AccountConnection.Status.ERROR
+        )
+        connection.last_checked_at = health.checked_at
+        connection.last_connected_at = (
+            health.checked_at if health.available else connection.last_connected_at
+        )
+        connection.last_error_code = health.error_code or ""
+        connection.save()
+
+        return Response(
+            {
+                "status": connection.status,
+                "source": gateway.source,
+                "checked_at": connection.last_checked_at,
+                "error_code": connection.last_error_code or None,
+            }
+        )
