@@ -29,6 +29,7 @@ const (
 	connectTimeout    = 45 * time.Second
 	maxRequestBody    = 8 << 10
 	maxActiveSessions = 32
+	minTokenLength    = 32
 )
 
 type apiServer struct {
@@ -79,8 +80,9 @@ type accountResponse struct {
 }
 
 type symbolResponse struct {
-	Name          string  `json:"name"`
-	ID            int64   `json:"id"`
+	Name                   string  `json:"name"`
+	ID                     int64   `json:"id"`
+	SpecificationAvailable bool    `json:"specification_available"`
 	Digits        int     `json:"digits"`
 	Point         float64 `json:"point"`
 	Spread        int     `json:"spread"`
@@ -154,8 +156,8 @@ type candleResponse struct {
 
 func main() {
 	token := strings.TrimSpace(os.Getenv("MT5_ADAPTER_API_TOKEN"))
-	if token == "" {
-		log.Fatal("MT5_ADAPTER_API_TOKEN is required")
+	if len(token) < minTokenLength {
+		log.Fatalf("MT5_ADAPTER_API_TOKEN must contain at least %d bytes", minTokenLength)
 	}
 
 	addr := strings.TrimSpace(os.Getenv("MT5_ADAPTER_ADDR"))
@@ -405,9 +407,10 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 	for _, name := range names {
 		symbol := symbols[name]
 		result = append(result, symbolResponse{
-			Name:          symbol.Name,
-			ID:            symbol.ID,
-			Digits:        symbol.Digits,
+			Name:                   symbol.Name,
+			ID:                     symbol.ID,
+			SpecificationAvailable: symbol.Point > 0 && symbol.ContractSize > 0,
+			Digits:                 symbol.Digits,
 			Point:         symbol.Point,
 			Spread:        symbol.Spread,
 			TradeMode:     symbol.TradeMode,
