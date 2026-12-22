@@ -591,6 +591,48 @@ class DemoGateway:
         )
         return True
 
+    def process_position_protection(self, account, instrument) -> int:
+        self._validate_account(account)
+        if instrument.broker_id != account.broker_id:
+            return 0
+        ids = list(
+            Position.objects.filter(
+                account=account, instrument=instrument, status=Position.Status.OPEN,
+            ).values_list("pk", flat=True)
+        )
+        return sum(self._process_position_protection(account, instrument, pk) for pk in ids)
+
+    @transaction.atomic
+    def _process_position_protection(self, account, instrument, position_id) -> bool:
+        account = TradingAccount.objects.select_for_update().get(pk=account.pk)
+        position = Position.objects.select_for_update().filter(
+            pk=position_id, account=account, instrument=instrument,
+            status=Position.Status.OPEN,
+        ).first()
+        if position is None:
+            return False
+        quote = Quote.objects.select_for_update().filter(
+            account=account, instrument=instrument,
+        ).first()
+        if quote is None or quote.bid <= 0 or quote.ask < quote.bid:
+            return False
+        if position.side == Position.Side.BUY:
+            stop = position.stop_loss is not None and quote.bid <= position.stop_loss
+            target = position.take_profit is not None and quote.bid >= position.take_profit
+        else:
+            stop = position.stop_loss is not None and quote.ask >= position.stop_loss
+            target = position.take_profit is not None and quote.ask <= position.take_profit
+        if not stop and not target:
+            return False
+        result = self.close_position(account, position, position.volume)
+        AuditEvent.objects.create(
+            account=account, actor=account.user,
+            event_type="position_protection_triggered",
+            details={**result.details, "reason": "stop_loss" if stop else "take_profit",
+                     "quote_id": str(quote.pk)},
+        )
+        return True
+
     @transaction.atomic
     def modify_position_protection(
         self,
