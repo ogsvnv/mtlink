@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import TradingAccount
 from apps.accounts.services import create_demo_account
-from apps.market.models import Quote
+from apps.market.models import Quote, TradingInstrument
 from apps.trading.models import (
     AccountRiskState,
     AuditEvent,
@@ -886,6 +886,36 @@ class TradeRequestApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+
+    def test_pending_order_rejects_invalid_instrument_specification(self):
+        instrument = TradingInstrument.objects.get(
+            broker=self.account.broker,
+            symbol="EURUSD",
+        )
+        for field in ("point", "contract_size"):
+            with self.subTest(field=field):
+                original_value = getattr(instrument, field)
+                setattr(instrument, field, Decimal("0"))
+                instrument.save(update_fields=(field,))
+
+                response = self.submit(
+                    {
+                        "operation": "place_pending_order",
+                        "symbol": "EURUSD",
+                        "side": "buy",
+                        "order_type": "limit",
+                        "volume": "0.10",
+                        "price": "1.08000",
+                    },
+                    key=f"pending-invalid-spec-{field}",
+                )
+
+                self.assertEqual(
+                    response.data["risk_code"],
+                    "invalid_instrument_specification",
+                )
+                setattr(instrument, field, original_value)
+                instrument.save(update_fields=(field,))
 
     def test_pending_order_volume_limit_is_enforced(self):
         RiskProfile.objects.filter(account=self.account).update(
