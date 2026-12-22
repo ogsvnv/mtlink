@@ -20,7 +20,7 @@
 | `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
 | `MT5_TLS_SERVER_NAME` | no | empty | Expected DNS name checked against the broker TLS certificate |
 
-The service refuses to start when `MT5_ADAPTER_API_TOKEN` is empty. Use a random secret of at least 32 bytes and keep it outside Git.
+The service refuses to start when `MT5_ADAPTER_API_TOKEN` is shorter than 32 bytes. Generate a random secret (for example, `openssl rand -hex 32`) and keep it outside Git.
 
 TLS certificate chain and hostname verification remain enabled. The optional `MT5_TLS_SERVER_NAME` only supplies the expected certificate name; it does not bypass certificate validation. Set it only after verifying the broker endpoint certificate. Never use `InsecureSkipVerify`.
 
@@ -117,7 +117,7 @@ curl "http://mt5-adapter:8081/v1/sessions/12345678/positions?server=<server>" \
 
 Supported candle timeframes: `M1`, `M5`, `M15`, `M30`, `H1`, `H4`, `D1`, `W1`, `MN1`. Candle count is limited to 1–1000.
 
-The upstream MT5 account response does not provide a reliable free-margin field; the API explicitly returns `free_margin_available: false` rather than presenting a synthetic zero as a measured value. The upstream symbol list initially provides name, ID, digits and calculation mode only. Extended symbol specification values (point, contract size, tick values and volume limits) may remain zero until a quote subscription causes the server to push that symbol's specification. The adapter therefore does not infer that zero is a valid trading constraint. Symbol volume limits that are present are returned in raw protocol units with the `_raw` suffix.
+The upstream MT5 account response does not provide a reliable free-margin field; the API explicitly returns `free_margin_available: false` rather than presenting a synthetic zero as a measured value. The upstream symbol list initially provides name, ID, digits and calculation mode only. Extended symbol specification values (point, contract size, tick values and volume limits) may remain zero until a quote subscription causes the server to push that symbol's specification. The response includes `specification_available` to make this explicit; the adapter does not infer that zero is a valid trading constraint. Symbol volume limits that are present are returned in raw protocol units with the `_raw` suffix.
 
 The upstream pending-order parser currently exposes ticket, symbol, type, volume and price reliably; fields not decoded by the library are not included in the adapter response.
 
