@@ -1,0 +1,789 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/voorz/mtapi"
+	"github.com/voorz/mtapi/workers"
+)
+
+const (
+	defaultAddr       = ":8081"
+	requestTimeout    = 15 * time.Second
+	connectTimeout    = 45 * time.Second
+	maxRequestBody    = 8 << 10
+	maxActiveSessions = 32
+	minTokenLength    = 32
+)
+
+type apiServer struct {
+	pool          *workers.Pool
+	directory     *mtapi.DirectoryCache
+	tlsServerName string
+	mu            sync.Mutex
+	connecting    map[workers.Key]struct{}
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type errorResponse struct {
+	Error apiError `json:"error"`
+}
+
+type connectRequest struct {
+	Login    uint64 `json:"login"`
+	Password string `json:"password"`
+	Server   string `json:"server"`
+}
+
+type sessionResponse struct {
+	Login          uint64     `json:"login"`
+	Server         string     `json:"server"`
+	State          string     `json:"state"`
+	Since          time.Time  `json:"since"`
+	ConnectedSince *time.Time `json:"connected_since,omitempty"`
+	Reconnects     int        `json:"reconnects"`
+	HasError       bool       `json:"has_error"`
+}
+
+type accountResponse struct {
+	Login               int64   `json:"login"`
+	Balance             float64 `json:"balance"`
+	Credit              float64 `json:"credit"`
+	Equity              float64 `json:"equity"`
+	Margin              float64 `json:"margin"`
+	Currency            string  `json:"currency"`
+	Group               string  `json:"group"`
+	Leverage            int     `json:"leverage"`
+	Server              string  `json:"server"`
+	Profit              float64 `json:"profit"`
+	FreeMarginAvailable bool    `json:"free_margin_available"`
+}
+
+type symbolResponse struct {
+	Name                   string  `json:"name"`
+	ID                     int64   `json:"id"`
+	SpecificationAvailable bool    `json:"specification_available"`
+	Digits                 int     `json:"digits"`
+	Point                  float64 `json:"point"`
+	Spread                 int     `json:"spread"`
+	TradeMode              int     `json:"trade_mode"`
+	ContractSize           float64 `json:"contract_size"`
+	TickValue              float64 `json:"tick_value"`
+	TickSize               float64 `json:"tick_size"`
+	CalcMode               int     `json:"calc_mode"`
+	MinVolumeRaw           int64   `json:"min_volume_raw"`
+	MaxVolumeRaw           int64   `json:"max_volume_raw"`
+	VolumeStepRaw          int64   `json:"volume_step_raw"`
+}
+
+type quoteResponse struct {
+	Symbol string    `json:"symbol"`
+	Bid    float64   `json:"bid"`
+	Ask    float64   `json:"ask"`
+	Time   time.Time `json:"time"`
+}
+
+type positionResponse struct {
+	Ticket     int64     `json:"ticket"`
+	Symbol     string    `json:"symbol"`
+	Side       string    `json:"side"`
+	Volume     float64   `json:"volume"`
+	OpenPrice  float64   `json:"open_price"`
+	StopLoss   float64   `json:"stop_loss"`
+	TakeProfit float64   `json:"take_profit"`
+	Profit     float64   `json:"profit"`
+	Swap       float64   `json:"swap"`
+	Commission float64   `json:"commission"`
+	Comment    string    `json:"comment"`
+	OpenedAt   time.Time `json:"opened_at"`
+	Magic      int64     `json:"magic"`
+}
+
+type orderResponse struct {
+	Ticket int64   `json:"ticket"`
+	Symbol string  `json:"symbol"`
+	Type   string  `json:"type"`
+	Volume float64 `json:"volume"`
+	Price  float64 `json:"price"`
+}
+
+type dealResponse struct {
+	Ticket     int64     `json:"ticket"`
+	Order      int64     `json:"order"`
+	Position   int64     `json:"position"`
+	Symbol     string    `json:"symbol"`
+	Side       string    `json:"side"`
+	Entry      string    `json:"entry"`
+	Volume     float64   `json:"volume"`
+	Price      float64   `json:"price"`
+	Profit     float64   `json:"profit"`
+	Commission float64   `json:"commission"`
+	Swap       float64   `json:"swap"`
+	Comment    string    `json:"comment"`
+	ExecutedAt time.Time `json:"executed_at"`
+	Magic      int64     `json:"magic"`
+}
+
+type candleResponse struct {
+	Time       time.Time `json:"time"`
+	Open       float64   `json:"open"`
+	High       float64   `json:"high"`
+	Low        float64   `json:"low"`
+	Close      float64   `json:"close"`
+	TickVolume int64     `json:"tick_volume"`
+	Spread     int       `json:"spread"`
+}
+
+func main() {
+	token := strings.TrimSpace(os.Getenv("MT5_ADAPTER_API_TOKEN"))
+	if len(token) < minTokenLength {
+		log.Fatalf("MT5_ADAPTER_API_TOKEN must contain at least %d bytes", minTokenLength)
+	}
+
+	addr := strings.TrimSpace(os.Getenv("MT5_ADAPTER_ADDR"))
+	if addr == "" {
+		addr = defaultAddr
+	}
+
+	pool := workers.NewPool()
+	defer pool.StopAll()
+
+	handler := newHandler(
+		token,
+		pool,
+		mtapi.NewDirectoryCache(24*time.Hour),
+		strings.TrimSpace(os.Getenv("MT5_TLS_SERVER_NAME")),
+	)
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+
+	log.Printf("MT5 adapter listening on %s", addr)
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("HTTP server failed: %v", err)
+	}
+}
+
+func newHandler(
+	token string,
+	pool *workers.Pool,
+	directory *mtapi.DirectoryCache,
+	tlsServerName string,
+) http.Handler {
+	api := &apiServer{
+		pool:          pool,
+		directory:     directory,
+		tlsServerName: tlsServerName,
+		connecting:    make(map[workers.Key]struct{}),
+	}
+
+	protected := http.NewServeMux()
+	protected.HandleFunc("GET /v1/status", api.status)
+	protected.HandleFunc("POST /v1/sessions", api.connect)
+	protected.HandleFunc("GET /v1/sessions/{login}/status", api.sessionStatus)
+	protected.HandleFunc("DELETE /v1/sessions/{login}", api.disconnect)
+	protected.HandleFunc("GET /v1/sessions/{login}/account", api.account)
+	protected.HandleFunc("GET /v1/sessions/{login}/symbols", api.symbols)
+	protected.HandleFunc("GET /v1/sessions/{login}/quotes/{symbol}", api.quote)
+	protected.HandleFunc("GET /v1/sessions/{login}/positions", api.positions)
+	protected.HandleFunc("GET /v1/sessions/{login}/orders", api.orders)
+	protected.HandleFunc("GET /v1/sessions/{login}/deals", api.deals)
+	protected.HandleFunc("GET /v1/sessions/{login}/candles/{symbol}", api.candles)
+
+	root := http.NewServeMux()
+	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	root.Handle("/v1", authenticate(token, protected))
+	root.Handle("/v1/", authenticate(token, protected))
+	return root
+}
+
+func authenticate(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "Bearer "
+		header := r.Header.Get("Authorization")
+		if token == "" || !strings.HasPrefix(header, prefix) {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "valid bearer token required")
+			return
+		}
+		provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(token)) != 1 {
+			writeError(w, http.StatusUnauthorized, "unauthorized", "valid bearer token required")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *apiServer) status(w http.ResponseWriter, _ *http.Request) {
+	statuses := s.pool.Statuses()
+	result := make([]sessionResponse, 0, len(statuses))
+	for _, status := range statuses {
+		result = append(result, toSessionResponse(status))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_sessions": len(statuses),
+		"sessions":        result,
+	})
+}
+
+func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
+	var input connectRequest
+	if err := decodeJSON(w, r, &input); err != nil {
+		if isBodyTooLarge(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds the allowed size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON request")
+		return
+	}
+	input.Server = strings.TrimSpace(input.Server)
+	if input.Login == 0 || input.Password == "" || input.Server == "" {
+		writeError(w, http.StatusBadRequest, "missing_credentials", "login, password and server are required")
+		return
+	}
+
+	key := workers.Key{Login: input.Login, Server: input.Server}
+	s.mu.Lock()
+	if _, pending := s.connecting[key]; pending {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "session_connecting", "a connection attempt for this account is already in progress")
+		return
+	}
+	if _, exists := s.pool.Get(key); exists {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "session_exists", "disconnect the existing session before reconnecting with new credentials")
+		return
+	}
+	if s.pool.Len()+len(s.connecting) >= maxActiveSessions {
+		s.mu.Unlock()
+		writeError(w, http.StatusTooManyRequests, "session_limit", "maximum number of active sessions reached")
+		return
+	}
+	s.connecting[key] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.connecting, key)
+		s.mu.Unlock()
+	}()
+
+	// Go's TLS defaults keep certificate and hostname verification enabled.
+	// ServerName only changes the hostname checked against the certificate.
+	cfg := mtapi.Config{
+		Login:         input.Login,
+		Password:      input.Password,
+		Server:        input.Server,
+		Timeout:       10 * time.Second,
+		AutoReconnect: true,
+		Directory:     s.directory,
+		TLSConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			ServerName: s.tlsServerName,
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), connectTimeout)
+	defer cancel()
+	worker, err := s.pool.GetOrStart(ctx, cfg)
+	if err != nil {
+		if errors.Is(err, mtapi.ErrAuth) {
+			writeError(w, http.StatusUnauthorized, "broker_auth_failed", "the broker rejected the supplied credentials")
+			return
+		}
+		writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toSessionResponse(worker.Status()))
+}
+
+func (s *apiServer) disconnect(w http.ResponseWriter, r *http.Request) {
+	key, ok := sessionKey(w, r)
+	if !ok {
+		return
+	}
+	if !s.pool.Stop(key) {
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *apiServer) sessionStatus(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, toSessionResponse(worker.Status()))
+}
+
+func (s *apiServer) account(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	account, err := worker.Account(ctx)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, accountResponse{
+		Login:               account.Login,
+		Balance:             account.Balance,
+		Credit:              account.Credit,
+		Equity:              account.Equity,
+		Margin:              account.Margin,
+		Currency:            account.Currency,
+		Group:               account.Group,
+		Leverage:            account.Leverage,
+		Server:              account.Server,
+		Profit:              account.Profit,
+		FreeMarginAvailable: false,
+	})
+}
+
+func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	client, ok := s.client(w, worker)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	symbols, err := client.Symbols(ctx)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+
+	names := make([]string, 0, len(symbols))
+	for name := range symbols {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	result := make([]symbolResponse, 0, len(names))
+	for _, name := range names {
+		symbol := symbols[name]
+		result = append(result, symbolResponse{
+			Name:                   symbol.Name,
+			ID:                     symbol.ID,
+			SpecificationAvailable: symbol.Point > 0 && symbol.ContractSize > 0,
+			Digits:                 symbol.Digits,
+			Point:                  symbol.Point,
+			Spread:                 symbol.Spread,
+			TradeMode:              symbol.TradeMode,
+			ContractSize:           symbol.ContractSize,
+			TickValue:              symbol.TickValue,
+			TickSize:               symbol.TickSize,
+			CalcMode:               symbol.CalcMode,
+			MinVolumeRaw:           symbol.MinVolume,
+			MaxVolumeRaw:           symbol.MaxVolume,
+			VolumeStepRaw:          symbol.VolumeStep,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) quote(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	client, ok := s.client(w, worker)
+	if !ok {
+		return
+	}
+	symbol := strings.TrimSpace(r.PathValue("symbol"))
+	if symbol == "" {
+		writeError(w, http.StatusBadRequest, "invalid_symbol", "symbol is required")
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	quote, err := client.SubscribeQuote(ctx, symbol)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, quoteResponse{
+		Symbol: quote.Symbol,
+		Bid:    quote.Bid,
+		Ask:    quote.Ask,
+		Time:   quote.Time,
+	})
+}
+
+func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	positions, err := worker.Positions(ctx)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	result := make([]positionResponse, 0, len(positions))
+	for _, position := range positions {
+		result = append(result, positionResponse{
+			Ticket:     position.Ticket,
+			Symbol:     position.Symbol,
+			Side:       sideName(position.Type),
+			Volume:     position.Volume,
+			OpenPrice:  position.Price,
+			StopLoss:   position.SL,
+			TakeProfit: position.TP,
+			Profit:     position.Profit,
+			Swap:       position.Swap,
+			Commission: position.Commission,
+			Comment:    position.Comment,
+			OpenedAt:   position.Time,
+			Magic:      position.Magic,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) orders(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	orders, err := worker.Orders(ctx)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	result := make([]orderResponse, 0, len(orders))
+	for _, order := range orders {
+		result = append(result, orderResponse{
+			Ticket: order.Ticket,
+			Symbol: order.Symbol,
+			Type:   orderTypeName(order.Type),
+			Volume: order.Volume,
+			Price:  order.Price,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
+	from, err := parseTime(r.URL.Query().Get("from"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_from", "from must be an RFC3339 timestamp")
+		return
+	}
+	to, err := parseTime(r.URL.Query().Get("to"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_to", "to must be an RFC3339 timestamp")
+		return
+	}
+	if to.IsZero() {
+		to = time.Now().UTC()
+	}
+	if !from.IsZero() && from.After(to) {
+		writeError(w, http.StatusBadRequest, "invalid_range", "from must not be later than to")
+		return
+	}
+
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	deals, err := worker.Deals(ctx, from, to)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	result := make([]dealResponse, 0, len(deals))
+	for _, deal := range deals {
+		result = append(result, dealResponse{
+			Ticket:     deal.Ticket,
+			Order:      deal.Order,
+			Position:   deal.Position,
+			Symbol:     deal.Symbol,
+			Side:       sideName(deal.Type),
+			Entry:      dealEntryName(deal.Entry),
+			Volume:     deal.Volume,
+			Price:      deal.Price,
+			Profit:     deal.Profit,
+			Commission: deal.Commission,
+			Swap:       deal.Swap,
+			Comment:    deal.Comment,
+			ExecutedAt: deal.Time,
+			Magic:      deal.Magic,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) candles(w http.ResponseWriter, r *http.Request) {
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	client, ok := s.client(w, worker)
+	if !ok {
+		return
+	}
+
+	symbol := strings.TrimSpace(r.PathValue("symbol"))
+	timeframe, ok := timeframeValue(r.URL.Query().Get("timeframe"))
+	if symbol == "" || !ok {
+		writeError(w, http.StatusBadRequest, "invalid_candle_request", "symbol and a supported timeframe are required")
+		return
+	}
+	count := 100
+	if raw := r.URL.Query().Get("count"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 1000 {
+			writeError(w, http.StatusBadRequest, "invalid_count", "count must be between 1 and 1000")
+			return
+		}
+		count = parsed
+	}
+
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	candles, err := client.Candles(ctx, symbol, timeframe, count)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	result := make([]candleResponse, 0, len(candles))
+	for _, candle := range candles {
+		result = append(result, candleResponse{
+			Time:       candle.Time,
+			Open:       candle.Open,
+			High:       candle.High,
+			Low:        candle.Low,
+			Close:      candle.Close,
+			TickVolume: candle.TickVolume,
+			Spread:     candle.Spread,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) worker(w http.ResponseWriter, r *http.Request) (*workers.Worker, bool) {
+	key, ok := sessionKey(w, r)
+	if !ok {
+		return nil, false
+	}
+	worker, exists := s.pool.Get(key)
+	if !exists {
+		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
+		return nil, false
+	}
+	return worker, true
+}
+
+func (s *apiServer) client(w http.ResponseWriter, worker *workers.Worker) (*mtapi.Client, bool) {
+	client := worker.Client()
+	if client == nil {
+		writeError(w, http.StatusServiceUnavailable, "session_unavailable", "broker session is not currently connected")
+		return nil, false
+	}
+	return client, true
+}
+
+func sessionKey(w http.ResponseWriter, r *http.Request) (workers.Key, bool) {
+	login, err := strconv.ParseUint(r.PathValue("login"), 10, 64)
+	if err != nil || login == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_login", "login must be a positive account number")
+		return workers.Key{}, false
+	}
+	server := strings.TrimSpace(r.URL.Query().Get("server"))
+	if server == "" {
+		writeError(w, http.StatusBadRequest, "missing_server", "server query parameter is required")
+		return workers.Key{}, false
+	}
+	return workers.Key{Login: login, Server: server}, true
+}
+
+func toSessionResponse(status workers.Status) sessionResponse {
+	result := sessionResponse{
+		Login:      status.Key.Login,
+		Server:     status.Key.Server,
+		State:      status.State.String(),
+		Since:      status.Since,
+		Reconnects: status.Reconnects,
+		HasError:   status.LastError != "",
+	}
+	if !status.ConnectedSince.IsZero() {
+		connectedSince := status.ConnectedSince
+		result.ConnectedSince = &connectedSince
+	}
+	return result
+}
+
+func requestContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), requestTimeout)
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
+
+func isBodyTooLarge(err error) bool {
+	var maxBytesError *http.MaxBytesError
+	return errors.As(err, &maxBytesError)
+}
+
+func parseTime(value string) (time.Time, error) {
+	if strings.TrimSpace(value) == "" {
+		return time.Time{}, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return parsed.UTC(), nil
+}
+
+func timeframeValue(value string) (mtapi.Timeframe, bool) {
+	switch strings.ToUpper(strings.TrimSpace(value)) {
+	case "M1":
+		return mtapi.TFM1, true
+	case "M5":
+		return mtapi.TFM5, true
+	case "M15":
+		return mtapi.TFM15, true
+	case "M30":
+		return mtapi.TFM30, true
+	case "H1":
+		return mtapi.TFH1, true
+	case "H4":
+		return mtapi.TFH4, true
+	case "D1":
+		return mtapi.TFD1, true
+	case "W1":
+		return mtapi.TFW1, true
+	case "MN1":
+		return mtapi.TFMN1, true
+	default:
+		return 0, false
+	}
+}
+
+func sideName(value int) string {
+	switch value {
+	case mtapi.TypeBuy:
+		return "buy"
+	case mtapi.TypeSell:
+		return "sell"
+	default:
+		return fmt.Sprintf("type_%d", value)
+	}
+}
+
+func orderTypeName(value int) string {
+	switch value {
+	case mtapi.TypeBuyLimit:
+		return "buy_limit"
+	case mtapi.TypeSellLimit:
+		return "sell_limit"
+	case mtapi.TypeBuyStop:
+		return "buy_stop"
+	case mtapi.TypeSellStop:
+		return "sell_stop"
+	case mtapi.TypeBuyStopLimit:
+		return "buy_stop_limit"
+	case mtapi.TypeSellStopLimit:
+		return "sell_stop_limit"
+	default:
+		return fmt.Sprintf("type_%d", value)
+	}
+}
+
+func dealEntryName(value int) string {
+	switch value {
+	case mtapi.DealEntryIn:
+		return "in"
+	case mtapi.DealEntryOut:
+		return "out"
+	default:
+		return fmt.Sprintf("entry_%d", value)
+	}
+}
+
+func writeBrokerError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, mtapi.ErrTimeout) {
+		writeError(w, http.StatusGatewayTimeout, "broker_timeout", "broker request timed out")
+		return
+	}
+	writeError(w, http.StatusBadGateway, "broker_request_failed", "broker request failed")
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, errorResponse{
+		Error: apiError{Code: code, Message: message},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
