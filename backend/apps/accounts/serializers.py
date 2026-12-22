@@ -8,8 +8,6 @@ from apps.accounts.models import (
     Broker,
     TradingAccount,
 )
-from apps.gateway.exceptions import GatewayUnavailable
-from apps.gateway.registry import get_gateway
 
 
 class BrokerSerializer(serializers.ModelSerializer):
@@ -144,10 +142,7 @@ class TradingAccountSerializer(serializers.ModelSerializer):
         return True
 
     def get_snapshot(self, obj):
-        try:
-            snapshot = get_gateway(obj).get_account_snapshot(obj)
-        except GatewayUnavailable:
-            return None
+        snapshot = obj.snapshots.order_by("-observed_at").first()
         if snapshot is None:
             return None
         return AccountSnapshotSerializer(snapshot).data
