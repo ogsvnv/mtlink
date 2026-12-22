@@ -83,17 +83,17 @@ type symbolResponse struct {
 	Name                   string  `json:"name"`
 	ID                     int64   `json:"id"`
 	SpecificationAvailable bool    `json:"specification_available"`
-	Digits        int     `json:"digits"`
-	Point         float64 `json:"point"`
-	Spread        int     `json:"spread"`
-	TradeMode     int     `json:"trade_mode"`
-	ContractSize  float64 `json:"contract_size"`
-	TickValue     float64 `json:"tick_value"`
-	TickSize      float64 `json:"tick_size"`
-	CalcMode      int     `json:"calc_mode"`
-	MinVolumeRaw  int64   `json:"min_volume_raw"`
-	MaxVolumeRaw  int64   `json:"max_volume_raw"`
-	VolumeStepRaw int64   `json:"volume_step_raw"`
+	Digits                 int     `json:"digits"`
+	Point                  float64 `json:"point"`
+	Spread                 int     `json:"spread"`
+	TradeMode              int     `json:"trade_mode"`
+	ContractSize           float64 `json:"contract_size"`
+	TickValue              float64 `json:"tick_value"`
+	TickSize               float64 `json:"tick_size"`
+	CalcMode               int     `json:"calc_mode"`
+	MinVolumeRaw           int64   `json:"min_volume_raw"`
+	MaxVolumeRaw           int64   `json:"max_volume_raw"`
+	VolumeStepRaw          int64   `json:"volume_step_raw"`
 }
 
 type quoteResponse struct {
