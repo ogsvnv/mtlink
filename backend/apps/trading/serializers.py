@@ -48,6 +48,7 @@ class OrderSerializer(serializers.ModelSerializer):
             "stop_loss",
             "take_profit",
             "created_at_broker",
+            "rejection_reason",
         )
         read_only_fields = fields
 

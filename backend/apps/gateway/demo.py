@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
@@ -15,7 +16,15 @@ from apps.gateway.contracts import (
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import Quote, TradingInstrument
-from apps.trading.models import Deal, Order, Position
+from apps.trading.models import (
+    AuditEvent,
+    Deal,
+    Order,
+    Position,
+    RiskProfile,
+    TradeRequest,
+)
+from apps.trading.risk import RiskManager
 
 
 class DemoGateway:
@@ -347,6 +356,241 @@ class DemoGateway:
             },
         )
 
+    @staticmethod
+    def _pending_order_is_triggered(order: Order, quote: Quote) -> bool:
+        is_buy = order.side == Order.Side.BUY
+        if order.order_type == Order.OrderType.LIMIT:
+            return quote.ask <= order.price if is_buy else quote.bid >= order.price
+        if order.order_type == Order.OrderType.STOP:
+            return quote.ask >= order.price if is_buy else quote.bid <= order.price
+        return False
+
+    def process_pending_orders(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+    ) -> int:
+        self._validate_account(account)
+        if instrument.broker_id != account.broker_id:
+            return 0
+
+        order_ids = list(
+            Order.objects.filter(
+                account=account,
+                instrument=instrument,
+                status=Order.Status.PENDING,
+            )
+            .order_by("created_at_broker")
+            .values_list("pk", flat=True)
+        )
+        executed = 0
+        for order_id in order_ids:
+            if self._process_pending_order(account, instrument, order_id):
+                executed += 1
+        return executed
+
+    @transaction.atomic
+    def _process_pending_order(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        order_id,
+    ) -> bool:
+        order = Order.objects.select_for_update().filter(
+            pk=order_id,
+            account=account,
+            instrument=instrument,
+            status=Order.Status.PENDING,
+        ).first()
+        if order is None:
+            return False
+
+        quote = Quote.objects.filter(
+            account=account,
+            instrument=instrument,
+        ).first()
+        if quote is None or not self._pending_order_is_triggered(order, quote):
+            return False
+
+        is_buy = order.side == Order.Side.BUY
+        operation = (
+            TradeRequest.Operation.MARKET_BUY
+            if is_buy
+            else TradeRequest.Operation.MARKET_SELL
+        )
+        user = account.user
+        trigger_request = TradeRequest.objects.create(
+            user=user,
+            account=account,
+            instrument=instrument,
+            order=order,
+            operation=operation,
+            source=TradeRequest.Source.MANUAL,
+            side=order.side,
+            volume=order.volume,
+            stop_loss=order.stop_loss,
+            take_profit=order.take_profit,
+            idempotency_key=f"demo-pending-trigger-{order.pk.hex}",
+            payload_hash=hashlib.sha256(
+                (
+                    f"{order.pk}:{order.side}:{order.volume}:"
+                    f"{quote.bid}:{quote.ask}"
+                ).encode()
+            ).hexdigest(),
+        )
+
+        try:
+            decision = RiskManager().evaluate(trigger_request, self)
+        except RiskProfile.DoesNotExist:
+            decision = None
+
+        if decision is None or not decision.approved:
+            if decision and decision.code in ("trading_disabled", "trading_halted"):
+                trigger_request.delete()
+                return False
+
+            now = timezone.now()
+            rejection_code = (
+                decision.code if decision else "risk_profile_unavailable"
+            )
+            rejection_message = (
+                decision.message
+                if decision
+                else "The account risk profile is unavailable."
+            )
+            trigger_request.status = TradeRequest.Status.RISK_REJECTED
+            trigger_request.risk_code = rejection_code
+            trigger_request.risk_message = rejection_message
+            trigger_request.completed_at = now
+            trigger_request.save(
+                update_fields=(
+                    "status",
+                    "risk_code",
+                    "risk_message",
+                    "completed_at",
+                    "updated_at",
+                )
+            )
+            order.status = Order.Status.REJECTED
+            order.rejection_reason = f"{rejection_code}: {rejection_message}"[:255]
+            order.save(
+                update_fields=("status", "rejection_reason", "updated_at")
+            )
+            AuditEvent.objects.create(
+                account=account,
+                actor=user,
+                trade_request=trigger_request,
+                event_type="pending_order_rejected",
+                details={
+                    "order_id": str(order.pk),
+                    "risk_code": rejection_code,
+                    "message": rejection_message,
+                },
+            )
+            return False
+
+        quote = Quote.objects.get(pk=quote.pk)
+        if not self._pending_order_is_triggered(order, quote):
+            trigger_request.delete()
+            return False
+
+        fill_price = quote.ask if is_buy else quote.bid
+        now = timezone.now()
+        external_suffix = order.pk.hex[:12].upper()
+        position_external_id = f"DEMO-POS-{external_suffix}"
+        deal_external_id = f"DEMO-DEAL-{external_suffix}"
+
+        position = Position.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id=position_external_id,
+            side=order.side,
+            status=Position.Status.OPEN,
+            volume=order.volume,
+            open_price=fill_price,
+            stop_loss=order.stop_loss,
+            take_profit=order.take_profit,
+            profit=Decimal("0"),
+            swap=Decimal("0"),
+            commission=Decimal("0"),
+            opened_at=now,
+        )
+        deal = Deal.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id=deal_external_id,
+            external_order_id=order.external_id,
+            external_position_id=position_external_id,
+            side=order.side,
+            entry_type=Deal.EntryType.IN,
+            volume=order.volume,
+            price=fill_price,
+            profit=Decimal("0"),
+            commission=Decimal("0"),
+            swap=Decimal("0"),
+            executed_at=now,
+        )
+
+        snapshot = AccountSnapshot.objects.select_for_update().filter(
+            account=account
+        ).order_by("-observed_at").first()
+        if snapshot is None:
+            raise GatewayUnavailable("Account snapshot is unavailable.")
+        margin = self._calculate_margin(
+            account,
+            instrument,
+            fill_price,
+            order.volume,
+        )
+        snapshot.margin += margin
+        snapshot.free_margin = snapshot.equity - snapshot.margin
+        snapshot.observed_at = now
+        snapshot.save(
+            update_fields=("margin", "free_margin", "observed_at", "updated_at")
+        )
+
+        order.status = Order.Status.TRIGGERED
+        order.rejection_reason = ""
+        order.save(
+            update_fields=("status", "rejection_reason", "updated_at")
+        )
+
+        execution_details = {
+            "order_id": str(order.pk),
+            "position_id": str(position.pk),
+            "deal_id": str(deal.pk),
+            "price": str(fill_price),
+            "filled_volume": str(order.volume),
+            "quote_id": str(quote.pk),
+        }
+        trigger_request.status = TradeRequest.Status.FILLED
+        trigger_request.risk_code = decision.code
+        trigger_request.risk_message = decision.message
+        trigger_request.risk_details = decision.details
+        trigger_request.execution_details = execution_details
+        trigger_request.external_id = position.external_id
+        trigger_request.completed_at = now
+        trigger_request.save(
+            update_fields=(
+                "status",
+                "risk_code",
+                "risk_message",
+                "risk_details",
+                "execution_details",
+                "external_id",
+                "completed_at",
+                "updated_at",
+            )
+        )
+        AuditEvent.objects.create(
+            account=account,
+            actor=user,
+            trade_request=trigger_request,
+            event_type="pending_order_triggered",
+            details=execution_details,
+        )
+        return True
+
     @transaction.atomic
     def close_position(
         self,
@@ -527,10 +771,7 @@ class DemoGateway:
     def list_orders(self, account: TradingAccount) -> list[Order]:
         self._validate_account(account)
         return list(
-            Order.objects.filter(
-                account=account,
-                status=Order.Status.PENDING,
-            )
+            Order.objects.filter(account=account)
             .select_related("instrument")
             .order_by("-created_at_broker")
         )

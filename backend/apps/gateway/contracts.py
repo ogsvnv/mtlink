@@ -115,6 +115,12 @@ class BrokerGateway(Protocol):
         order: Order,
     ) -> GatewayExecutionResult: ...
 
+    def process_pending_orders(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+    ) -> int: ...
+
     def close_position(
         self,
         account: TradingAccount,
