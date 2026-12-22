@@ -75,6 +75,7 @@ All routes except `GET /healthz` require the Bearer token. JSON errors have the 
 | GET | `/v1/sessions/{login}/account?server=...` | Account snapshot |
 | GET | `/v1/sessions/{login}/symbols?server=...` | Instruments |
 | GET | `/v1/sessions/{login}/quotes/{symbol}?server=...` | Subscribe and wait for the first quote |
+| GET | `/v1/sessions/{login}/quotes?server=...&symbols=EURUSD,GBPUSD` | Subscribe to up to 100 unique symbols in one request |
 | GET | `/v1/sessions/{login}/positions?server=...` | Open positions |
 | GET | `/v1/sessions/{login}/orders?server=...` | Pending orders |
 | GET | `/v1/sessions/{login}/deals?server=...&from=...&to=...` | Deal history; optional RFC3339 bounds |
