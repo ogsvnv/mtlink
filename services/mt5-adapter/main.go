@@ -219,6 +219,7 @@ func newHandler(
 	protected.HandleFunc("DELETE /v1/sessions/{login}", api.disconnect)
 	protected.HandleFunc("GET /v1/sessions/{login}/account", api.account)
 	protected.HandleFunc("GET /v1/sessions/{login}/symbols", api.symbols)
+	protected.HandleFunc("GET /v1/sessions/{login}/quotes", api.quotes)
 	protected.HandleFunc("GET /v1/sessions/{login}/quotes/{symbol}", api.quote)
 	protected.HandleFunc("GET /v1/sessions/{login}/positions", api.positions)
 	protected.HandleFunc("GET /v1/sessions/{login}/orders", api.orders)
@@ -421,6 +422,70 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 			MinVolumeRaw:           symbol.MinVolume,
 			MaxVolumeRaw:           symbol.MaxVolume,
 			VolumeStepRaw:          symbol.VolumeStep,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) quotes(w http.ResponseWriter, r *http.Request) {
+	rawSymbols := strings.TrimSpace(r.URL.Query().Get("symbols"))
+	if rawSymbols == "" {
+		writeError(w, http.StatusBadRequest, "missing_symbols", "symbols query parameter is required")
+		return
+	}
+
+	names := strings.Split(rawSymbols, ",")
+	if len(names) > 100 {
+		writeError(w, http.StatusBadRequest, "too_many_symbols", "at most 100 symbols may be requested")
+		return
+	}
+	seen := make(map[string]struct{}, len(names))
+	for i, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || len(name) > 32 {
+			writeError(w, http.StatusBadRequest, "invalid_symbols", "each symbol must contain 1 to 32 characters")
+			return
+		}
+		if _, exists := seen[name]; exists {
+			writeError(w, http.StatusBadRequest, "duplicate_symbols", "symbols must be unique")
+			return
+		}
+		seen[name] = struct{}{}
+		names[i] = name
+	}
+
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	client, ok := s.client(w, worker)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	quotes, err := client.SubscribeQuotes(ctx, names)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+	if len(quotes) != len(names) {
+		writeError(w, http.StatusBadGateway, "quotes_incomplete", "the broker did not return quotes for every requested symbol")
+		return
+	}
+
+	result := make([]quoteResponse, 0, len(names))
+	for _, name := range names {
+		quote, exists := quotes[name]
+		if !exists {
+			writeError(w, http.StatusBadGateway, "quotes_incomplete", "the broker did not return quotes for every requested symbol")
+			return
+		}
+		result = append(result, quoteResponse{
+			Symbol: quote.Symbol,
+			Bid:    quote.Bid,
+			Ask:    quote.Ask,
+			Time:   quote.Time,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": result})
