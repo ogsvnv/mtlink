@@ -184,5 +184,9 @@ class RiskProfileSerializer(serializers.ModelSerializer):
             "max_spread_points",
             "max_quote_age_seconds",
             "allowed_symbols",
+            "max_daily_loss",
+            "max_drawdown_percent",
+            "require_stop_loss",
+            "require_take_profit",
         )
         read_only_fields = fields
