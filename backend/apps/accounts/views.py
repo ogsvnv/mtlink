@@ -1,3 +1,4 @@
+from django.core.exceptions import ImproperlyConfigured
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -46,14 +47,39 @@ class BrokerListView(generics.ListAPIView):
         return Broker.objects.filter(is_active=True)
 
 
-class AccountListView(generics.ListAPIView):
-    serializer_class = TradingAccountSerializer
+class AccountListView(generics.ListCreateAPIView):
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            from apps.accounts.serializers import TradingAccountCreateSerializer
+
+            return TradingAccountCreateSerializer
+        return TradingAccountSerializer
 
     def get_queryset(self):
         return (
             TradingAccount.objects.filter(user=self.request.user)
-            .select_related("broker", "connection")
+            .select_related("broker", "connection", "credentials")
             .order_by("name")
+        )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            account = serializer.save()
+        except ImproperlyConfigured:
+            return Response(
+                {"detail": "Encrypted credential storage is not configured."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        account = (
+            TradingAccount.objects.select_related("broker", "connection", "credentials")
+            .get(pk=account.pk)
+        )
+        return Response(
+            TradingAccountSerializer(account).data,
+            status=status.HTTP_201_CREATED,
         )
 
 
