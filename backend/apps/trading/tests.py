@@ -1455,3 +1455,214 @@ class TradeRequestApiTests(TestCase):
         quote.refresh_from_db()
         self.assertEqual(quote.bid, Decimal("1.10000"))
         self.assertEqual(quote.ask, Decimal("1.10020"))
+
+
+    def modify_position_protection(
+        self,
+        position,
+        key,
+        **levels,
+    ):
+        return self.submit(
+            {
+                "operation": "modify_position_protection",
+                "position_id": str(position.pk),
+                **levels,
+            },
+            key=key,
+        )
+
+    def test_position_protection_can_update_buy_levels(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+
+        response = self.modify_position_protection(
+            position,
+            "buy-protection-update",
+            stop_loss="1.08000",
+            take_profit="1.08900",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.08000"))
+        self.assertEqual(position.take_profit, Decimal("1.08900"))
+        request = TradeRequest.objects.get(pk=response.data["id"])
+        self.assertEqual(request.position_id, position.pk)
+        self.assertEqual(request.volume, position.volume)
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                trade_request=request,
+                event_type="trade_executed",
+            ).exists()
+        )
+
+    def test_position_protection_can_update_sell_levels(self):
+        position = Position.objects.get(external_id="DEMO-POS-1002")
+
+        response = self.modify_position_protection(
+            position,
+            "sell-protection-update",
+            stop_loss="1.27600",
+            take_profit="1.26600",
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.27600"))
+        self.assertEqual(position.take_profit, Decimal("1.26600"))
+
+    def test_position_protection_rejects_levels_on_wrong_side_of_market(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+
+        response = self.modify_position_protection(
+            position,
+            "buy-protection-invalid",
+            stop_loss="1.08500",
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.RISK_REJECTED)
+        self.assertEqual(response.data["risk_code"], "invalid_stop_loss")
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))
+
+    def test_position_protection_rejects_stale_quote(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        Quote.objects.filter(
+            account=self.account,
+            instrument=position.instrument,
+        ).update(observed_at=timezone.now() - timedelta(hours=1))
+
+        response = self.modify_position_protection(
+            position,
+            "buy-protection-stale",
+            stop_loss="1.08000",
+        )
+
+        self.assertEqual(response.data["risk_code"], "quote_stale")
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))
+
+    def test_halted_account_allows_only_tighter_position_protection(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        RiskProfile.objects.filter(account=self.account).update(is_halted=True)
+
+        response = self.modify_position_protection(
+            position,
+            "buy-protection-tighten-during-halt",
+            stop_loss="1.08000",
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.08000"))
+
+    def test_halted_account_rejects_weaker_or_removed_protection(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        RiskProfile.objects.filter(account=self.account).update(is_halted=True)
+
+        weaker = self.modify_position_protection(
+            position,
+            "buy-protection-weaken-during-halt",
+            stop_loss="1.07700",
+        )
+        clear = self.modify_position_protection(
+            position,
+            "buy-protection-clear-during-halt",
+            stop_loss=None,
+        )
+
+        self.assertEqual(
+            weaker.data["risk_code"],
+            "protection_weakening_blocked",
+        )
+        self.assertEqual(
+            clear.data["risk_code"],
+            "protection_weakening_blocked",
+        )
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))
+
+    def test_risk_profile_can_require_protection_levels_to_remain_set(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        RiskProfile.objects.filter(account=self.account).update(
+            require_stop_loss=True,
+            require_take_profit=True,
+        )
+
+        response = self.modify_position_protection(
+            position,
+            "buy-protection-required",
+            stop_loss=None,
+        )
+
+        self.assertEqual(response.data["risk_code"], "stop_loss_required")
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))
+
+    def test_closed_position_cannot_be_modified(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        position.status = Position.Status.CLOSED
+        position.save(update_fields=("status",))
+
+        response = self.modify_position_protection(
+            position,
+            "closed-position-protection",
+            stop_loss="1.08000",
+        )
+
+        self.assertEqual(response.data["risk_code"], "position_unavailable")
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))
+
+    def test_position_protection_does_not_allow_cross_account_access(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        other_account, _ = create_demo_account(self.other_user)
+        self.account = other_account
+        self.url = f"/api/v1/accounts/{other_account.pk}/trade-requests/"
+
+        response = self.modify_position_protection(
+            position,
+            "foreign-position-protection",
+            stop_loss="1.08000",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["detail"], "Position not found for this account.")
+
+    def test_position_protection_is_idempotent(self):
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        payload = {
+            "operation": "modify_position_protection",
+            "position_id": str(position.pk),
+            "stop_loss": "1.08000",
+        }
+
+        first = self.submit(payload, key="buy-protection-idempotent")
+        second = self.submit(payload, key="buy-protection-idempotent")
+
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(
+            TradeRequest.objects.filter(
+                idempotency_key="buy-protection-idempotent"
+            ).count(),
+            1,
+        )
+
+    def test_position_protection_gateway_failure_keeps_original_levels(self):
+        from apps.gateway.exceptions import GatewayUnavailable
+
+        position = Position.objects.get(external_id="DEMO-POS-1001")
+        with patch(
+            "apps.gateway.demo.DemoGateway.modify_position_protection",
+            side_effect=GatewayUnavailable("Protection update failed"),
+        ):
+            response = self.modify_position_protection(
+                position,
+                "buy-protection-gateway-failure",
+                stop_loss="1.08000",
+            )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FAILED)
+        position.refresh_from_db()
+        self.assertEqual(position.stop_loss, Decimal("1.07800"))

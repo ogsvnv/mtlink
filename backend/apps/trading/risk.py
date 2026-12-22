@@ -68,6 +68,8 @@ class RiskManager:
 
         if trade_request.operation == TradeRequest.Operation.CLOSE_POSITION:
             return self._evaluate_close(trade_request)
+        if trade_request.operation == TradeRequest.Operation.MODIFY_POSITION_PROTECTION:
+            return self._evaluate_position_protection(trade_request, profile)
         if trade_request.operation == TradeRequest.Operation.CANCEL_PENDING_ORDER:
             return self._evaluate_cancel_pending_order(trade_request)
 
@@ -593,6 +595,135 @@ class RiskManager:
             code,
             message,
             {**details, "breaches": breaches},
+        )
+
+    def _evaluate_position_protection(
+        self,
+        trade_request: TradeRequest,
+        profile: RiskProfile,
+    ) -> RiskDecision:
+        position = trade_request.position
+        if (
+            position is None
+            or position.account_id != trade_request.account_id
+            or position.status != Position.Status.OPEN
+        ):
+            return self._reject(
+                "position_unavailable",
+                "Only an open position can be modified.",
+            )
+
+        instrument = position.instrument
+        if instrument.broker_id != trade_request.account.broker_id:
+            return self._reject(
+                "instrument_broker_mismatch",
+                "The position instrument does not belong to this account broker.",
+            )
+
+        quote = Quote.objects.select_for_update().filter(
+            account=trade_request.account,
+            instrument=instrument,
+        ).first()
+        if quote is None:
+            return self._reject(
+                "quote_unavailable",
+                "No quote is available for the selected position.",
+            )
+
+        quote_age = timezone.now() - quote.observed_at
+        if quote_age > timedelta(seconds=profile.max_quote_age_seconds):
+            return self._reject(
+                "quote_stale",
+                "The latest quote is too old to modify position protection.",
+                {"age_seconds": int(quote_age.total_seconds())},
+            )
+        if quote.bid <= 0 or quote.ask <= 0 or quote.ask < quote.bid:
+            return self._reject(
+                "invalid_quote",
+                "The current quote is invalid.",
+            )
+
+        stop_loss = trade_request.stop_loss
+        take_profit = trade_request.take_profit
+        if profile.require_stop_loss and stop_loss is None:
+            return self._reject(
+                "stop_loss_required",
+                "A Stop Loss is required by the account risk profile.",
+            )
+        if profile.require_take_profit and take_profit is None:
+            return self._reject(
+                "take_profit_required",
+                "A Take Profit is required by the account risk profile.",
+            )
+
+        if position.side == Position.Side.BUY:
+            invalid_stop = stop_loss is not None and stop_loss >= quote.bid
+            invalid_target = take_profit is not None and take_profit <= quote.ask
+        else:
+            invalid_stop = stop_loss is not None and stop_loss <= quote.ask
+            invalid_target = take_profit is not None and take_profit >= quote.bid
+
+        if invalid_stop:
+            return self._reject(
+                "invalid_stop_loss",
+                "Stop Loss must remain beyond the current market in the loss direction.",
+            )
+        if invalid_target:
+            return self._reject(
+                "invalid_take_profit",
+                "Take Profit must remain beyond the current market in the profit direction.",
+            )
+
+        restricted = not profile.trading_enabled or profile.is_halted
+        weakens_protection = False
+        if restricted:
+            old_stop = position.stop_loss
+            old_target = position.take_profit
+            if position.side == Position.Side.BUY:
+                weakens_protection = (
+                    old_stop is not None
+                    and (stop_loss is None or stop_loss < old_stop)
+                ) or (
+                    old_target is not None
+                    and (take_profit is None or take_profit > old_target)
+                )
+            else:
+                weakens_protection = (
+                    old_stop is not None
+                    and (stop_loss is None or stop_loss > old_stop)
+                ) or (
+                    old_target is not None
+                    and (take_profit is None or take_profit < old_target)
+                )
+
+        if weakens_protection:
+            return self._reject(
+                "protection_weakening_blocked",
+                "During halt or disabled trading, protection may only be tightened or added.",
+                {
+                    "trading_enabled": profile.trading_enabled,
+                    "is_halted": profile.is_halted,
+                },
+            )
+
+        return RiskDecision(
+            approved=True,
+            code="approved",
+            message="The position protection update passed all risk checks.",
+            details={
+                "position_id": str(position.pk),
+                "old_stop_loss": (
+                    str(position.stop_loss) if position.stop_loss is not None else None
+                ),
+                "new_stop_loss": str(stop_loss) if stop_loss is not None else None,
+                "old_take_profit": (
+                    str(position.take_profit) if position.take_profit is not None else None
+                ),
+                "new_take_profit": (
+                    str(take_profit) if take_profit is not None else None
+                ),
+                "restricted_mode": restricted,
+            },
         )
 
     def _evaluate_close(self, trade_request: TradeRequest) -> RiskDecision:
