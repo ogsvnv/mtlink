@@ -296,6 +296,11 @@ class RiskManager:
                 "instrument_broker_mismatch",
                 "The instrument does not belong to this account broker.",
             )
+        if instrument.point <= 0 or instrument.contract_size <= 0:
+            return self._reject(
+                "invalid_instrument_specification",
+                "The instrument price point and contract size must be positive.",
+            )
         if (
             profile.allowed_symbols
             and instrument.symbol not in profile.allowed_symbols
