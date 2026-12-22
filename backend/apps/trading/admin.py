@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from apps.trading.models import Deal, Order, Position
+from apps.trading.models import (
+    AuditEvent,
+    Deal,
+    Order,
+    Position,
+    RiskProfile,
+    TradeRequest,
+)
 
 
 @admin.register(Position)
@@ -27,3 +34,55 @@ class DealAdmin(admin.ModelAdmin):
         "executed_at",
     )
     list_filter = ("side", "entry_type")
+
+
+@admin.register(RiskProfile)
+class RiskProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        "account",
+        "trading_enabled",
+        "is_halted",
+        "max_order_volume",
+        "max_open_positions",
+        "max_spread_points",
+    )
+    list_filter = ("trading_enabled", "is_halted")
+
+
+@admin.register(TradeRequest)
+class TradeRequestAdmin(admin.ModelAdmin):
+    list_display = (
+        "created_at",
+        "user",
+        "account",
+        "operation",
+        "volume",
+        "status",
+        "risk_code",
+    )
+    list_filter = ("status", "operation", "source")
+    search_fields = ("idempotency_key", "external_id")
+    readonly_fields = tuple(
+        field.name for field in TradeRequest._meta.fields
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AuditEvent)
+class AuditEventAdmin(admin.ModelAdmin):
+    list_display = ("created_at", "account", "actor", "event_type")
+    list_filter = ("event_type",)
+    readonly_fields = tuple(
+        field.name for field in AuditEvent._meta.fields
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

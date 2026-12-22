@@ -1,0 +1,548 @@
+from decimal import Decimal
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from apps.accounts.models import TradingAccount
+from apps.accounts.services import create_demo_account
+from apps.trading.models import (
+    AuditEvent,
+    Deal,
+    Position,
+    RiskProfile,
+    TradeRequest,
+)
+
+
+User = get_user_model()
+
+
+class TradeRequestApiTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="trader",
+            password="test-password",
+        )
+        self.other_user = User.objects.create_user(
+            username="other-trader",
+            password="test-password",
+        )
+        self.account, _ = create_demo_account(self.user)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.url = f"/api/v1/accounts/{self.account.pk}/trade-requests/"
+
+    def submit(self, payload=None, key="trade-test-001"):
+        return self.client.post(
+            self.url,
+            payload or {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+    def test_market_buy_creates_position_deal_and_audit_events(self):
+        response = self.submit()
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(response.data["risk_code"], "approved")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+        self.assertEqual(Deal.objects.filter(account=self.account).count(), 3)
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                trade_request_id=response.data["id"],
+                event_type="trade_executed",
+            ).exists()
+        )
+        snapshot = self.account.snapshots.first()
+        self.assertGreater(snapshot.margin, Decimal("135.00"))
+        self.assertLess(snapshot.free_margin, Decimal("9872.67"))
+
+    def test_market_sell_uses_bid_price(self):
+        response = self.submit(
+            {
+                "operation": "market_sell",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+            }
+        )
+
+        self.assertEqual(response.status_code, 201)
+        position = Position.objects.get(external_id=response.data["external_id"])
+        self.assertEqual(position.side, Position.Side.SELL)
+        self.assertEqual(position.open_price, Decimal("1.0842100000"))
+
+    def test_idempotent_replay_does_not_execute_twice(self):
+        first = self.submit()
+        second = self.submit()
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(
+            TradeRequest.objects.filter(user=self.user).count(),
+            1,
+        )
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+        self.assertEqual(Deal.objects.filter(account=self.account).count(), 3)
+
+    def test_reusing_key_with_different_payload_returns_conflict(self):
+        self.submit()
+        response = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.20",
+            }
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+
+    def test_idempotency_key_is_required(self):
+        response = self.client.post(
+            self.url,
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_volume_step_is_enforced(self):
+        response = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.015",
+            }
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], TradeRequest.Status.RISK_REJECTED)
+        self.assertEqual(response.data["risk_code"], "invalid_volume_step")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_max_order_volume_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_order_volume=Decimal("0.05")
+        )
+
+        response = self.submit()
+
+        self.assertEqual(response.data["risk_code"], "max_order_volume_exceeded")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_max_open_positions_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_open_positions=2
+        )
+
+        response = self.submit()
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "max_open_positions_exceeded",
+        )
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_allowed_symbols_are_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            allowed_symbols=["GBPUSD"]
+        )
+
+        response = self.submit()
+
+        self.assertEqual(response.data["risk_code"], "instrument_not_allowed")
+
+    def test_spread_limit_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_spread_points=10
+        )
+
+        response = self.submit()
+
+        self.assertEqual(response.data["risk_code"], "max_spread_exceeded")
+
+    def test_stale_quotes_are_rejected(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_quote_age_seconds=0
+        )
+
+        response = self.submit()
+
+        self.assertEqual(response.data["risk_code"], "quote_stale")
+
+    def test_invalid_stop_loss_is_rejected(self):
+        response = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+                "stop_loss": "1.09000",
+            }
+        )
+
+        self.assertEqual(response.data["risk_code"], "invalid_stop_loss")
+
+    def test_insufficient_free_margin_is_rejected(self):
+        snapshot = self.account.snapshots.first()
+        snapshot.free_margin = Decimal("0.01")
+        snapshot.save(update_fields=("free_margin",))
+
+        response = self.submit()
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "insufficient_free_margin",
+        )
+
+    def test_real_environment_is_always_rejected(self):
+        self.account.environment = TradingAccount.Environment.REAL
+        self.account.save(update_fields=("environment",))
+
+        response = self.submit()
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.RISK_REJECTED)
+        self.assertEqual(response.data["risk_code"], "demo_only")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_unknown_gateway_is_rejected_without_execution(self):
+        self.account.broker.adapter_key = "missing-adapter"
+        self.account.broker.save(update_fields=("adapter_key",))
+
+        response = self.submit()
+
+        self.assertEqual(response.data["risk_code"], "gateway_unavailable")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_halt_blocks_new_entries_but_allows_close(self):
+        halt = self.client.post(
+            f"/api/v1/accounts/{self.account.pk}/risk/halt/",
+            {"reason": "Emergency stop"},
+            format="json",
+        )
+        self.assertEqual(halt.status_code, 200)
+        self.assertTrue(halt.data["is_halted"])
+
+        rejected = self.submit(key="halted-entry")
+        self.assertEqual(rejected.data["risk_code"], "trading_halted")
+
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        close = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+            },
+            key="halted-close",
+        )
+        self.assertEqual(close.data["status"], TradeRequest.Status.FILLED)
+        position.refresh_from_db()
+        self.assertEqual(position.status, Position.Status.CLOSED)
+
+        resumed = self.client.post(
+            f"/api/v1/accounts/{self.account.pk}/risk/resume/",
+            {},
+            format="json",
+        )
+        self.assertEqual(resumed.status_code, 200)
+        self.assertFalse(resumed.data["is_halted"])
+
+    def test_partial_position_close_reduces_remaining_volume(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+                "volume": "0.05",
+            }
+        )
+
+        self.assertEqual(
+            response.data["status"],
+            TradeRequest.Status.PARTIALLY_FILLED,
+        )
+        position.refresh_from_db()
+        self.assertEqual(position.status, Position.Status.OPEN)
+        self.assertEqual(position.volume, Decimal("0.05000000"))
+
+    def test_full_position_close_creates_exit_deal_and_updates_balance(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        snapshot = self.account.snapshots.first()
+        original_balance = snapshot.balance
+
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+            }
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        position.refresh_from_db()
+        snapshot.refresh_from_db()
+        exit_deal = Deal.objects.get(pk=response.data["execution_details"]["deal_id"])
+        self.assertEqual(position.status, Position.Status.CLOSED)
+        self.assertEqual(exit_deal.entry_type, Deal.EntryType.OUT)
+        self.assertEqual(
+            snapshot.balance,
+            original_balance
+            + exit_deal.profit
+            + exit_deal.commission
+            + exit_deal.swap,
+        )
+        remaining_unrealized = sum(
+            (
+                item.profit + item.commission + item.swap
+                for item in Position.objects.filter(
+                    account=self.account,
+                    status=Position.Status.OPEN,
+                )
+            ),
+            Decimal("0"),
+        )
+        self.assertEqual(snapshot.balance + remaining_unrealized, snapshot.equity)
+        self.assertGreater(snapshot.margin, Decimal("0"))
+        self.assertLess(snapshot.margin, Decimal("135.00"))
+
+    def test_refreshing_demo_account_does_not_reset_trades(self):
+        response = self.submit()
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        snapshot = self.account.snapshots.first()
+        snapshot.refresh_from_db()
+        original_margin = snapshot.margin
+
+        refreshed, created = create_demo_account(self.user)
+
+        self.assertFalse(created)
+        self.assertEqual(refreshed.pk, self.account.pk)
+        self.assertEqual(
+            Position.objects.filter(
+                account=self.account,
+                status=Position.Status.OPEN,
+            ).count(),
+            3,
+        )
+        snapshot.refresh_from_db()
+        self.assertEqual(snapshot.margin, original_margin)
+
+    def test_user_cannot_trade_or_read_requests_for_another_account(self):
+        other_account, _ = create_demo_account(self.other_user)
+
+        response = self.client.post(
+            f"/api/v1/accounts/{other_account.pk}/trade-requests/",
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="foreign-account",
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_user_cannot_read_another_users_trade_request(self):
+        other_account, _ = create_demo_account(self.other_user)
+        other_position = Position.objects.filter(
+            account=other_account,
+            status=Position.Status.OPEN,
+        ).first()
+        self.client.force_authenticate(self.other_user)
+        other_client = self.client
+        response = other_client.post(
+            f"/api/v1/accounts/{other_account.pk}/trade-requests/",
+            {
+                "operation": "close_position",
+                "position_id": str(other_position.pk),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="other-user-request",
+        )
+        request_id = response.data["id"]
+
+        self.client.force_authenticate(self.user)
+        detail = self.client.get(f"/api/v1/trade-requests/{request_id}/")
+
+        self.assertEqual(detail.status_code, 404)
+
+    def test_risk_profile_is_read_only_for_account_owner(self):
+        response = self.client.get(f"/api/v1/accounts/{self.account.pk}/risk/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["trading_enabled"])
+        self.assertFalse(response.data["is_halted"])
+
+    def test_unknown_position_cannot_be_closed(self):
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": "00000000-0000-0000-0000-000000000001",
+            }
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Position not found", response.data["detail"])
+
+    def test_close_remains_available_when_profile_trading_is_disabled(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            trading_enabled=False
+        )
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+            }
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+
+    def test_close_replay_does_not_create_another_exit_deal(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        payload = {
+            "operation": "close_position",
+            "position_id": str(position.pk),
+        }
+
+        first = self.submit(payload, key="same-close")
+        second = self.submit(payload, key="same-close")
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(Deal.objects.filter(account=self.account).count(), 3)
+
+    def test_close_request_rejects_protective_prices(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+                "take_profit": "1.09000",
+            }
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_partial_close_moves_only_realized_pnl_to_equity(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        snapshot = self.account.snapshots.first()
+        original_equity = snapshot.equity
+        original_profit = position.profit
+
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+                "volume": "0.05",
+            }
+        )
+
+        self.assertEqual(
+            response.data["status"],
+            TradeRequest.Status.PARTIALLY_FILLED,
+        )
+        snapshot.refresh_from_db()
+        position.refresh_from_db()
+        realized_profit = Decimal(response.data["execution_details"]["profit"])
+        released_unrealized = Decimal(
+            response.data["execution_details"]["released_unrealized_net"]
+        )
+        self.assertEqual(
+            released_unrealized,
+            (
+                original_profit
+                + Decimal("-0.10")
+                + Decimal("-0.35")
+            ) / 2,
+        )
+        self.assertEqual(
+            snapshot.equity,
+            original_equity + realized_profit - Decimal("0.225") - released_unrealized,
+        )
+        self.assertEqual(position.profit, original_profit / 2)
+        self.assertEqual(position.swap, Decimal("-0.05000000"))
+        self.assertEqual(position.commission, Decimal("-0.17500000"))
+
+    def test_close_volume_cannot_exceed_open_position(self):
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+
+        response = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+                "volume": "0.20",
+            }
+        )
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "close_volume_exceeded",
+        )
+        self.assertEqual(position.volume, Decimal("0.10000000"))
+
+
+    def test_idempotency_normalizes_equivalent_decimal_formats(self):
+        first = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+            },
+            key="normalized-volume",
+        )
+        second = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.100",
+            },
+            key="normalized-volume",
+        )
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+
+    def test_new_risk_profile_defaults_to_disabled(self):
+        self.account.risk_profile.delete()
+
+        profile = RiskProfile.objects.create(account=self.account)
+
+        self.assertFalse(profile.trading_enabled)
