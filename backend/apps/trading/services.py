@@ -80,15 +80,24 @@ def _get_or_create_idempotent_request(
     take_profit = payload.get("take_profit")
     operation = payload["operation"]
 
-    if operation == TradeRequest.Operation.CLOSE_POSITION:
+    if operation in (
+        TradeRequest.Operation.CLOSE_POSITION,
+        TradeRequest.Operation.MODIFY_POSITION_PROTECTION,
+    ):
         position = Position.objects.select_for_update().filter(
             pk=payload["position_id"],
             account=account,
         ).first()
         if position is None:
             raise ValueError("Position not found for this account.")
-        volume = volume or position.volume
         instrument = position.instrument
+        if operation == TradeRequest.Operation.CLOSE_POSITION:
+            volume = volume or position.volume
+        else:
+            volume = position.volume
+            side = position.side
+            stop_loss = payload.get("stop_loss", position.stop_loss)
+            take_profit = payload.get("take_profit", position.take_profit)
     elif operation in (
         TradeRequest.Operation.MODIFY_PENDING_ORDER,
         TradeRequest.Operation.CANCEL_PENDING_ORDER,
@@ -266,6 +275,13 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     account=account,
                     position=trade_request.position,
                     volume=trade_request.volume,
+                )
+            elif operation == TradeRequest.Operation.MODIFY_POSITION_PROTECTION:
+                result = gateway.modify_position_protection(
+                    account=account,
+                    position=trade_request.position,
+                    stop_loss=trade_request.stop_loss,
+                    take_profit=trade_request.take_profit,
                 )
             elif operation in (
                 TradeRequest.Operation.MARKET_BUY,
