@@ -40,6 +40,13 @@ class MarketBar:
     volume: Decimal
 
 
+@dataclass(frozen=True)
+class GatewayExecutionResult:
+    status: str
+    external_id: str
+    details: dict[str, str]
+
+
 class BrokerGateway(Protocol):
     source: str
     capabilities: GatewayCapabilities
@@ -67,6 +74,24 @@ class BrokerGateway(Protocol):
         end: datetime,
         limit: int,
     ) -> list[MarketBar]: ...
+
+    def execute_market_order(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        side: str,
+        volume: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+        request_id: str,
+    ) -> GatewayExecutionResult: ...
+
+    def close_position(
+        self,
+        account: TradingAccount,
+        position: Position,
+        volume: Decimal,
+    ) -> GatewayExecutionResult: ...
 
     def list_positions(self, account: TradingAccount) -> list[Position]: ...
 

@@ -31,6 +31,21 @@ class TradingInstrument(UUIDTimeStampedModel):
     digits = models.PositiveSmallIntegerField(default=5)
     point = models.DecimalField(max_digits=20, decimal_places=10)
     contract_size = models.DecimalField(max_digits=20, decimal_places=8)
+    min_volume = models.DecimalField(
+        max_digits=20,
+        decimal_places=8,
+        default="0.01",
+    )
+    max_volume = models.DecimalField(
+        max_digits=20,
+        decimal_places=8,
+        default="100",
+    )
+    volume_step = models.DecimalField(
+        max_digits=20,
+        decimal_places=8,
+        default="0.01",
+    )
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -39,6 +54,18 @@ class TradingInstrument(UUIDTimeStampedModel):
             models.UniqueConstraint(
                 fields=("broker", "symbol"),
                 name="unique_broker_instrument_symbol",
+            ),
+            models.CheckConstraint(
+                condition=Q(min_volume__gt=0),
+                name="instrument_min_volume_gt_zero",
+            ),
+            models.CheckConstraint(
+                condition=Q(max_volume__gte=F("min_volume")),
+                name="instrument_max_volume_gte_min",
+            ),
+            models.CheckConstraint(
+                condition=Q(volume_step__gt=0),
+                name="instrument_volume_step_gt_zero",
             ),
         ]
 

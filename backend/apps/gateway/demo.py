@@ -1,11 +1,14 @@
+import uuid
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal
 
+from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import AccountSnapshot, TradingAccount
 from apps.gateway.contracts import (
     GatewayCapabilities,
+    GatewayExecutionResult,
     GatewayHealth,
     MarketBar,
 )
@@ -26,7 +29,7 @@ class DemoGateway:
         positions=True,
         orders=True,
         deal_history=True,
-        trading=False,
+        trading=True,
     )
 
     def _validate_account(self, account):
@@ -128,6 +131,270 @@ class DemoGateway:
             cursor += interval
 
         return bars
+
+    @staticmethod
+    def _calculate_margin(
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        price: Decimal,
+        volume: Decimal,
+    ) -> Decimal:
+        leverage = Decimal(account.leverage or 1)
+        return (
+            volume * instrument.contract_size * price / leverage
+        ).quantize(Decimal("0.00000001"))
+
+    @transaction.atomic
+    def execute_market_order(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        side: str,
+        volume: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+        request_id: str,
+    ) -> GatewayExecutionResult:
+        self._validate_account(account)
+        if (
+            instrument.broker_id != account.broker_id
+            or not instrument.is_active
+            or side not in (Position.Side.BUY, Position.Side.SELL)
+            or volume <= 0
+        ):
+            raise GatewayUnavailable("The requested market order is invalid.")
+        quote = Quote.objects.select_for_update().filter(
+            account=account,
+            instrument=instrument,
+        ).first()
+        if quote is None or quote.bid <= 0 or quote.ask <= 0:
+            raise GatewayUnavailable("No valid quote is available for this instrument.")
+
+        price = quote.ask if side == Position.Side.BUY else quote.bid
+        position_external_id = f"DEMO-POS-{request_id[:12].upper()}"
+        deal_external_id = f"DEMO-DEAL-{uuid.uuid4().hex[:12].upper()}"
+        now = timezone.now()
+
+        position = Position.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id=position_external_id,
+            side=side,
+            status=Position.Status.OPEN,
+            volume=volume,
+            open_price=price,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            profit=Decimal("0"),
+            swap=Decimal("0"),
+            commission=Decimal("0"),
+            opened_at=now,
+        )
+        deal = Deal.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id=deal_external_id,
+            external_position_id=position_external_id,
+            side=side,
+            entry_type=Deal.EntryType.IN,
+            volume=volume,
+            price=price,
+            profit=Decimal("0"),
+            commission=Decimal("0"),
+            swap=Decimal("0"),
+            executed_at=now,
+        )
+
+        snapshot = AccountSnapshot.objects.select_for_update().filter(
+            account=account
+        ).order_by("-observed_at").first()
+        if snapshot is None:
+            raise GatewayUnavailable("Account snapshot is unavailable.")
+
+        margin = self._calculate_margin(account, instrument, price, volume)
+        snapshot.margin += margin
+        snapshot.free_margin = snapshot.equity - snapshot.margin
+        snapshot.observed_at = now
+        snapshot.save(
+            update_fields=("margin", "free_margin", "observed_at", "updated_at")
+        )
+
+        return GatewayExecutionResult(
+            status="filled",
+            external_id=position.external_id,
+            details={
+                "position_id": str(position.pk),
+                "deal_id": str(deal.pk),
+                "price": str(price),
+                "filled_volume": str(volume),
+            },
+        )
+
+    @transaction.atomic
+    def close_position(
+        self,
+        account: TradingAccount,
+        position: Position,
+        volume: Decimal,
+    ) -> GatewayExecutionResult:
+        self._validate_account(account)
+        position = Position.objects.select_for_update().get(
+            pk=position.pk,
+            account=account,
+        )
+        if (
+            position.status != Position.Status.OPEN
+            or volume <= 0
+            or volume > position.volume
+        ):
+            raise GatewayUnavailable("Position cannot be closed for this volume.")
+
+        quote = Quote.objects.select_for_update().filter(
+            account=account,
+            instrument=position.instrument,
+        ).first()
+        if quote is None:
+            raise GatewayUnavailable("No quote is available to close this position.")
+
+        original_volume = position.volume
+        is_full_close = volume == original_volume
+        close_price = (
+            quote.bid if position.side == Position.Side.BUY else quote.ask
+        )
+        direction = (
+            Decimal("1")
+            if position.side == Position.Side.BUY
+            else Decimal("-1")
+        )
+        profit = (
+            (close_price - position.open_price)
+            * volume
+            * position.instrument.contract_size
+            * direction
+        ).quantize(Decimal("0.00000001"))
+        exit_side = (
+            Deal.Side.SELL
+            if position.side == Position.Side.BUY
+            else Deal.Side.BUY
+        )
+        released_position_profit = (
+            position.profit * volume / original_volume
+        ).quantize(Decimal("0.00000001"))
+        released_swap = (
+            position.swap * volume / original_volume
+        ).quantize(Decimal("0.00000001"))
+        released_commission = (
+            position.commission * volume / original_volume
+        ).quantize(Decimal("0.00000001"))
+        released_unrealized_net = (
+            released_position_profit + released_swap + released_commission
+        )
+        balance_change = profit + released_swap + released_commission
+
+        deal = Deal.objects.create(
+            account=account,
+            instrument=position.instrument,
+            external_id=f"DEMO-DEAL-{uuid.uuid4().hex[:12].upper()}",
+            external_position_id=position.external_id,
+            side=exit_side,
+            entry_type=Deal.EntryType.OUT,
+            volume=volume,
+            price=close_price,
+            profit=profit,
+            commission=released_commission,
+            swap=released_swap,
+            executed_at=timezone.now(),
+        )
+
+        snapshot = AccountSnapshot.objects.select_for_update().filter(
+            account=account
+        ).order_by("-observed_at").first()
+        if snapshot is None:
+            raise GatewayUnavailable("Account snapshot is unavailable.")
+
+        released_margin_basis = self._calculate_margin(
+            account,
+            position.instrument,
+            position.open_price,
+            volume,
+        )
+        if is_full_close:
+            position.status = Position.Status.CLOSED
+        else:
+            position.volume -= volume
+            position.profit -= released_position_profit
+            position.swap -= released_swap
+            position.commission -= released_commission
+        position.save(
+            update_fields=(
+                "status",
+                "volume",
+                "profit",
+                "swap",
+                "commission",
+                "updated_at",
+            )
+        )
+
+        remaining_positions = Position.objects.filter(
+            account=account,
+            status=Position.Status.OPEN,
+        ).select_related("instrument")
+        remaining_margin_basis = sum(
+            (
+                self._calculate_margin(
+                    account,
+                    item.instrument,
+                    item.open_price,
+                    item.volume,
+                )
+                for item in remaining_positions
+            ),
+            Decimal("0"),
+        )
+        total_margin_basis = remaining_margin_basis + released_margin_basis
+        released_margin = (
+            snapshot.margin * released_margin_basis / total_margin_basis
+            if total_margin_basis
+            else snapshot.margin
+        ).quantize(Decimal("0.00000001"))
+        snapshot.balance += balance_change
+        snapshot.equity += balance_change - released_unrealized_net
+        snapshot.margin = max(
+            snapshot.margin - released_margin,
+            Decimal("0"),
+        )
+        snapshot.free_margin = snapshot.equity - snapshot.margin
+        snapshot.observed_at = timezone.now()
+        snapshot.save(
+            update_fields=(
+                "balance",
+                "equity",
+                "margin",
+                "free_margin",
+                "observed_at",
+                "updated_at",
+            )
+        )
+
+        return GatewayExecutionResult(
+            status="filled" if is_full_close else "partially_filled",
+            external_id=deal.external_id,
+            details={
+                "position_id": str(position.pk),
+                "deal_id": str(deal.pk),
+                "price": str(close_price),
+                "filled_volume": str(volume),
+                "profit": str(profit),
+                "commission": str(released_commission),
+                "swap": str(released_swap),
+                "balance_change": str(balance_change),
+                "released_unrealized_net": str(released_unrealized_net),
+                "remaining_volume": (
+                    "0" if is_full_close else str(position.volume)
+                ),
+            },
+        )
 
     def list_positions(self, account: TradingAccount) -> list[Position]:
         self._validate_account(account)

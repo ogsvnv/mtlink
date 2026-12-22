@@ -10,7 +10,7 @@ from apps.accounts.models import (
     TradingAccount,
 )
 from apps.market.models import Quote, TradingInstrument
-from apps.trading.models import Deal, Order, Position
+from apps.trading.models import Deal, Order, Position, RiskProfile
 
 
 DEMO_BROKER_SLUG = "demo"
@@ -74,6 +74,12 @@ def create_demo_account(user):
         },
     )
 
+    account = (
+        TradingAccount.objects.select_for_update()
+        .select_related("broker")
+        .get(pk=account.pk)
+    )
+    broker = account.broker
     now = timezone.now()
     AccountConnection.objects.update_or_create(
         account=account,
@@ -99,9 +105,9 @@ def create_demo_account(user):
     if snapshot is None:
         AccountSnapshot.objects.create(account=account, **snapshot_values)
     else:
-        for field, value in snapshot_values.items():
-            setattr(snapshot, field, value)
-        snapshot.save()
+        snapshot.source = broker.adapter_key
+        snapshot.observed_at = now
+        snapshot.save(update_fields=("source", "observed_at", "updated_at"))
 
     instruments = {}
     for item in DEMO_INSTRUMENTS:
@@ -113,6 +119,9 @@ def create_demo_account(user):
             "digits": item["digits"],
             "point": item["point"],
             "contract_size": item["contract_size"],
+            "min_volume": Decimal("0.01"),
+            "max_volume": Decimal("100"),
+            "volume_step": Decimal("0.01"),
             "is_active": True,
         }
         instrument, _ = TradingInstrument.objects.update_or_create(
@@ -132,91 +141,101 @@ def create_demo_account(user):
             },
         )
 
-    eurusd = instruments["EURUSD"]
-    gbpusd = instruments["GBPUSD"]
-    Position.objects.update_or_create(
-        account=account,
-        external_id="DEMO-POS-1001",
-        defaults={
-            "instrument": eurusd,
-            "side": Position.Side.BUY,
-            "volume": Decimal("0.10"),
-            "open_price": Decimal("1.08250"),
-            "stop_loss": Decimal("1.07800"),
-            "take_profit": Decimal("1.09000"),
-            "profit": Decimal("12.50"),
-            "swap": Decimal("-0.10"),
-            "commission": Decimal("-0.35"),
-            "opened_at": now,
-            "status": Position.Status.OPEN,
-        },
-    )
-    Position.objects.update_or_create(
-        account=account,
-        external_id="DEMO-POS-1002",
-        defaults={
-            "instrument": gbpusd,
-            "side": Position.Side.SELL,
-            "volume": Decimal("0.05"),
-            "open_price": Decimal("1.27300"),
-            "stop_loss": Decimal("1.27800"),
-            "take_profit": Decimal("1.26500"),
-            "profit": Decimal("-4.20"),
-            "swap": Decimal("0.00"),
-            "commission": Decimal("-0.18"),
-            "opened_at": now,
-            "status": Position.Status.OPEN,
-        },
-    )
+    if created:
+        eurusd = instruments["EURUSD"]
+        gbpusd = instruments["GBPUSD"]
+        Position.objects.update_or_create(
+            account=account,
+            external_id="DEMO-POS-1001",
+            defaults={
+                "instrument": eurusd,
+                "side": Position.Side.BUY,
+                "volume": Decimal("0.10"),
+                "open_price": Decimal("1.08250"),
+                "stop_loss": Decimal("1.07800"),
+                "take_profit": Decimal("1.09000"),
+                "profit": Decimal("12.50"),
+                "swap": Decimal("-0.10"),
+                "commission": Decimal("-0.35"),
+                "opened_at": now,
+                "status": Position.Status.OPEN,
+            },
+        )
+        Position.objects.update_or_create(
+            account=account,
+            external_id="DEMO-POS-1002",
+            defaults={
+                "instrument": gbpusd,
+                "side": Position.Side.SELL,
+                "volume": Decimal("0.05"),
+                "open_price": Decimal("1.27300"),
+                "stop_loss": Decimal("1.27800"),
+                "take_profit": Decimal("1.26500"),
+                "profit": Decimal("-4.20"),
+                "swap": Decimal("0.00"),
+                "commission": Decimal("-0.18"),
+                "opened_at": now,
+                "status": Position.Status.OPEN,
+            },
+        )
 
-    Order.objects.update_or_create(
-        account=account,
-        external_id="DEMO-ORD-2001",
-        defaults={
-            "instrument": eurusd,
-            "side": Order.Side.BUY,
-            "order_type": Order.OrderType.LIMIT,
-            "status": Order.Status.PENDING,
-            "volume": Decimal("0.10"),
-            "price": Decimal("1.08000"),
-            "stop_loss": None,
-            "take_profit": Decimal("1.09000"),
-            "created_at_broker": now,
-        },
-    )
+        Order.objects.update_or_create(
+            account=account,
+            external_id="DEMO-ORD-2001",
+            defaults={
+                "instrument": eurusd,
+                "side": Order.Side.BUY,
+                "order_type": Order.OrderType.LIMIT,
+                "status": Order.Status.PENDING,
+                "volume": Decimal("0.10"),
+                "price": Decimal("1.08000"),
+                "stop_loss": None,
+                "take_profit": Decimal("1.09000"),
+                "created_at_broker": now,
+            },
+        )
 
-    Deal.objects.update_or_create(
+        Deal.objects.update_or_create(
+            account=account,
+            external_id="DEMO-DEAL-3001",
+            defaults={
+                "instrument": eurusd,
+                "external_order_id": "DEMO-ORD-1999",
+                "external_position_id": "DEMO-POS-0999",
+                "side": Deal.Side.BUY,
+                "entry_type": Deal.EntryType.OUT,
+                "volume": Decimal("0.10"),
+                "price": Decimal("1.08300"),
+                "profit": Decimal("25.00"),
+                "commission": Decimal("-0.35"),
+                "swap": Decimal("-0.15"),
+                "executed_at": now,
+            },
+        )
+        Deal.objects.update_or_create(
+            account=account,
+            external_id="DEMO-DEAL-3002",
+            defaults={
+                "instrument": gbpusd,
+                "external_order_id": "DEMO-ORD-1998",
+                "external_position_id": "DEMO-POS-0998",
+                "side": Deal.Side.SELL,
+                "entry_type": Deal.EntryType.OUT,
+                "volume": Decimal("0.05"),
+                "price": Decimal("1.27000"),
+                "profit": Decimal("10.50"),
+                "commission": Decimal("-0.18"),
+                "swap": Decimal("0.00"),
+                "executed_at": now,
+            },
+        )
+
+    RiskProfile.objects.get_or_create(
         account=account,
-        external_id="DEMO-DEAL-3001",
         defaults={
-            "instrument": eurusd,
-            "external_order_id": "DEMO-ORD-1999",
-            "external_position_id": "DEMO-POS-0999",
-            "side": Deal.Side.BUY,
-            "entry_type": Deal.EntryType.OUT,
-            "volume": Decimal("0.10"),
-            "price": Decimal("1.08300"),
-            "profit": Decimal("25.00"),
-            "commission": Decimal("-0.35"),
-            "swap": Decimal("-0.15"),
-            "executed_at": now,
-        },
-    )
-    Deal.objects.update_or_create(
-        account=account,
-        external_id="DEMO-DEAL-3002",
-        defaults={
-            "instrument": gbpusd,
-            "external_order_id": "DEMO-ORD-1998",
-            "external_position_id": "DEMO-POS-0998",
-            "side": Deal.Side.SELL,
-            "entry_type": Deal.EntryType.OUT,
-            "volume": Decimal("0.05"),
-            "price": Decimal("1.27000"),
-            "profit": Decimal("10.50"),
-            "commission": Decimal("-0.18"),
-            "swap": Decimal("0.00"),
-            "executed_at": now,
+            "trading_enabled": (
+                account.environment == TradingAccount.Environment.DEMO
+            )
         },
     )
 

@@ -90,6 +90,28 @@
     results: T[];
   };
 
+  type RiskProfile = {
+    trading_enabled: boolean;
+    is_halted: boolean;
+    halt_reason: string;
+    max_order_volume: string;
+    max_open_positions: number;
+    max_spread_points: number;
+    max_quote_age_seconds: number;
+    allowed_symbols: string[];
+  };
+
+  type TradeRequestView = {
+    id: string;
+    operation: string;
+    symbol: string | null;
+    volume: string;
+    status: string;
+    risk_code: string;
+    risk_message: string;
+    created_at: string;
+  };
+
   type CandleShape = {
     time: string;
     x: number;
@@ -111,6 +133,14 @@
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
+  let riskProfile = $state<RiskProfile | null>(null);
+  let tradeRequests = $state<TradeRequestView[]>([]);
+  let tradeVolume = $state("0.10");
+  let tradeSubmitting = $state(false);
+  let tradePendingKey = "";
+  let tradePendingFingerprint = "";
+  let tradeError = $state("");
+  let tradeMessage = $state("");
   let selectedAccountId = $state("");
   let selectedSymbol = $state("");
   let timeframe = $state("M5");
@@ -312,15 +342,27 @@
 
     try {
       const endpoints = ["quotes", "positions", "orders", "deals"];
-      const responses = await Promise.all(
-        endpoints.map((endpoint) =>
-          fetch(`/api/v1/accounts/${accountId}/${endpoint}/`, {
-            credentials: "same-origin",
-          }),
+      const [responses, riskResponse, tradeResponse] = await Promise.all([
+        Promise.all(
+          endpoints.map((endpoint) =>
+            fetch(`/api/v1/accounts/${accountId}/${endpoint}/`, {
+              credentials: "same-origin",
+            }),
+          ),
         ),
-      );
+        fetch(`/api/v1/accounts/${accountId}/risk/`, {
+          credentials: "same-origin",
+        }),
+        fetch(`/api/v1/accounts/${accountId}/trade-requests/`, {
+          credentials: "same-origin",
+        }),
+      ]);
 
-      if (responses.some((response) => !response.ok)) {
+      if (
+        responses.some((response) => !response.ok)
+        || !riskResponse.ok
+        || !tradeResponse.ok
+      ) {
         throw new Error("Не удалось загрузить данные торгового счёта.");
       }
 
@@ -332,11 +374,15 @@
         ListPayload<Order>,
         ListPayload<Deal>,
       ];
+      const riskPayload = await riskResponse.json() as RiskProfile;
+      const tradePayload = await tradeResponse.json() as TradeRequestView[];
 
       quotes = quotePayload.results;
       positions = positionPayload.results;
       orders = orderPayload.results;
       deals = dealPayload.results;
+      riskProfile = riskPayload;
+      tradeRequests = tradePayload.slice(0, 10);
       quoteSource = quotePayload.source;
       quoteUpdatedAt = quotePayload.updated_at;
 
@@ -351,6 +397,8 @@
       orders = [];
       deals = [];
       bars = [];
+      riskProfile = null;
+      tradeRequests = [];
       quoteSource = "";
       quoteUpdatedAt = "";
       barsSource = "";
@@ -382,6 +430,8 @@
         orders = [];
         deals = [];
         bars = [];
+        riskProfile = null;
+        tradeRequests = [];
         selectedAccountId = "";
         return;
       }
@@ -403,6 +453,8 @@
         orders = [];
         deals = [];
         bars = [];
+        riskProfile = null;
+        tradeRequests = [];
         selectedAccountId = "";
       }
     } catch (error) {
@@ -414,15 +466,128 @@
 
   function handleAccountChange(event: Event): void {
     const accountId = (event.currentTarget as HTMLSelectElement).value;
+    tradeMessage = "";
+    tradeError = "";
+    tradePendingKey = "";
+    tradePendingFingerprint = "";
     void loadAccountData(accountId);
-  }
-
-  async function refreshMonitoring(): Promise<void> {
-    await loadAccountData(selectedAccountId);
   }
 
   async function applyMarketFilters(): Promise<void> {
     await loadMarketBars(selectedAccountId);
+  }
+
+  async function submitTrade(payload: Record<string, string>): Promise<void> {
+    tradeSubmitting = true;
+    tradeError = "";
+    tradeMessage = "";
+
+    try {
+      const fingerprint = JSON.stringify({
+        accountId: selectedAccountId,
+        payload,
+      });
+      if (tradePendingFingerprint !== fingerprint) {
+        tradePendingFingerprint = fingerprint;
+        tradePendingKey = crypto.randomUUID();
+      }
+
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) {
+        throw new Error("Не удалось получить CSRF-токен. Обновите страницу.");
+      }
+
+      const response = await fetch(
+        `/api/v1/accounts/${selectedAccountId}/trade-requests/`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+            "Idempotency-Key": tradePendingKey,
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      const result = await response.json();
+      tradePendingKey = "";
+      tradePendingFingerprint = "";
+      if (!response.ok) {
+        throw new Error(result.detail ?? "Не удалось отправить торговую команду.");
+      }
+
+      tradeMessage = result.status === "risk_rejected"
+        ? `Отклонено Risk Manager: ${result.risk_message} (${result.risk_code})`
+        : result.status === "filled"
+          ? "Демо-операция исполнена."
+          : result.status === "partially_filled"
+            ? "Часть позиции закрыта."
+            : `Статус команды: ${result.status}`;
+      await loadAccountData(selectedAccountId);
+    } catch (error) {
+      tradeError = error instanceof Error
+        ? error.message
+        : "Ошибка отправки торговой команды.";
+    } finally {
+      tradeSubmitting = false;
+    }
+  }
+
+  async function submitMarketTrade(operation: "market_buy" | "market_sell"): Promise<void> {
+    await submitTrade({
+      operation,
+      symbol: selectedSymbol,
+      volume: tradeVolume,
+    });
+  }
+
+  async function closePosition(position: Position): Promise<void> {
+    await submitTrade({
+      operation: "close_position",
+      position_id: position.id,
+    });
+  }
+
+  async function toggleTradingHalt(): Promise<void> {
+    if (!riskProfile) return;
+    tradeError = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const isHalted = riskProfile.is_halted;
+      const response = await fetch(
+        `/api/v1/accounts/${selectedAccountId}/risk/${isHalted ? "resume" : "halt"}/`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify(
+            isHalted ? {} : { reason: "Emergency stop from dashboard" },
+          ),
+        },
+      );
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.detail ?? "Не удалось изменить состояние Risk Manager.");
+      }
+      riskProfile = payload as RiskProfile;
+      tradeMessage = riskProfile.is_halted
+        ? "Новые входы заблокированы. Закрытие позиций остаётся доступным."
+        : "Аварийная блокировка снята.";
+      await loadAccountData(selectedAccountId);
+    } catch (error) {
+      tradeError = error instanceof Error
+        ? error.message
+        : "Не удалось изменить состояние Risk Manager.";
+    }
   }
 
   async function createDemoAccount(): Promise<void> {
@@ -602,8 +767,8 @@
         </div>
         <div class="button-row">
           {#if accounts.length > 0}
-            <button class="secondary-button" onclick={refreshMonitoring} disabled={monitorLoading}>
-              {monitorLoading ? "Загрузка…" : "Обновить"}
+            <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>
+              {creatingDemo ? "Обновление…" : "Обновить демо-данные"}
             </button>
           {/if}
           <button class="primary-button" onclick={createDemoAccount} disabled={creatingDemo}>
@@ -693,6 +858,109 @@
             </tbody>
           </table>
         </div>
+
+        <div class="section-heading monitor-heading">
+          <div>
+            <h2>Демо-торговля</h2>
+            <p>Все команды проходят серверный Risk Manager и исполняются только в Demo Gateway</p>
+          </div>
+          {#if riskProfile}
+            <span class={riskProfile.is_halted ? "halt-badge halted" : "halt-badge"}>
+              {riskProfile.is_halted
+                ? "ВХОДЫ ОСТАНОВЛЕНЫ"
+                : riskProfile.trading_enabled
+                  ? "РИСК-КОНТРОЛЬ АКТИВЕН"
+                  : "ТОРГОВЛЯ ОТКЛЮЧЕНА"}
+            </span>
+          {/if}
+        </div>
+
+        {#if riskProfile}
+          <section class="trade-panel">
+            <div class="trade-panel-header">
+              <div>
+                <strong>Параметры риска</strong>
+                <span>
+                  Максимальный объём {riskProfile.max_order_volume} ·
+                  До {riskProfile.max_open_positions} позиций ·
+                  Спред до {riskProfile.max_spread_points} пунктов
+                </span>
+              </div>
+              <button
+                class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
+                onclick={toggleTradingHalt}
+                disabled={tradeSubmitting}
+              >
+                {riskProfile.is_halted ? "Возобновить входы" : "Аварийная остановка"}
+              </button>
+            </div>
+            <div class="trade-controls">
+              <label class="filter-field">
+                <span>Инструмент</span>
+                <select bind:value={selectedSymbol}>
+                  {#each quotes as quote (quote.id)}
+                    <option value={quote.symbol}>{quote.symbol}</option>
+                  {/each}
+                </select>
+              </label>
+              <label class="filter-field">
+                <span>Объём</span>
+                <input type="number" min="0.01" step="0.01" bind:value={tradeVolume} />
+              </label>
+              <button
+                class="trade-buy-button"
+                onclick={() => submitMarketTrade("market_buy")}
+                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
+              >
+                BUY · Купить
+              </button>
+              <button
+                class="trade-sell-button"
+                onclick={() => submitMarketTrade("market_sell")}
+                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
+              >
+                SELL · Продать
+              </button>
+            </div>
+            {#if tradeMessage}
+              <p class="trade-message">{tradeMessage}</p>
+            {/if}
+            {#if tradeError}
+              <p class="inline-error">{tradeError}</p>
+            {/if}
+            {#if riskProfile.is_halted}
+              <p class="halt-note">Аварийная остановка запрещает новые позиции, но не мешает закрывать открытые.</p>
+            {/if}
+          </section>
+
+          {#if tradeRequests.length > 0}
+            <div class="section-heading compact-heading">
+              <div>
+                <h2>Последние команды</h2>
+                <p>Результаты Risk Manager и Demo Gateway</p>
+              </div>
+            </div>
+            <div class="quote-table-wrap">
+              <table class="quote-table data-table">
+                <thead>
+                  <tr><th>Операция</th><th>Инструмент</th><th>Объём</th><th>Статус</th><th>Результат проверки</th><th>Время</th></tr>
+                </thead>
+                <tbody>
+                  {#each tradeRequests as tradeRequest (tradeRequest.id)}
+                    <tr>
+                      <td>{tradeRequest.operation}</td>
+                      <td>{tradeRequest.symbol ?? "—"}</td>
+                      <td>{tradeRequest.volume}</td>
+                      <td>{tradeRequest.status}</td>
+                      <td>{tradeRequest.risk_message || tradeRequest.risk_code}</td>
+                      <td>{formatDateTime(tradeRequest.created_at)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        {/if}
 
         <div class="section-heading monitor-heading">
           <div>
@@ -791,7 +1059,7 @@
         <div class="quote-table-wrap">
           <table class="quote-table data-table">
             <thead>
-              <tr><th>Инструмент</th><th>Направление</th><th>Объём</th><th>Цена входа</th><th>Stop Loss</th><th>Take Profit</th><th>Прибыль</th><th>Открыта</th></tr>
+              <tr><th>Инструмент</th><th>Направление</th><th>Объём</th><th>Цена входа</th><th>Stop Loss</th><th>Take Profit</th><th>Прибыль</th><th>Открыта</th><th>Действие</th></tr>
             </thead>
             <tbody>
               {#each filteredPositions as position (position.id)}
@@ -804,9 +1072,18 @@
                   <td>{position.take_profit ?? "—"}</td>
                   <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
                   <td>{formatDateTime(position.opened_at)}</td>
+                  <td>
+                    <button
+                      class="close-position-button"
+                      onclick={() => closePosition(position)}
+                      disabled={tradeSubmitting}
+                    >
+                      Закрыть
+                    </button>
+                  </td>
                 </tr>
               {:else}
-                <tr><td colspan="8" class="table-empty">Открытых позиций нет</td></tr>
+                <tr><td colspan="9" class="table-empty">Открытых позиций нет</td></tr>
               {/each}
             </tbody>
           </table>

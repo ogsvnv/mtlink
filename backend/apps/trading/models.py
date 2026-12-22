@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -182,3 +183,167 @@ class Deal(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.external_id} {self.instrument.symbol}"
+
+
+class RiskProfile(UUIDTimeStampedModel):
+    account = models.OneToOneField(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="risk_profile",
+    )
+    trading_enabled = models.BooleanField(default=False)
+    is_halted = models.BooleanField(default=False)
+    halt_reason = models.CharField(max_length=255, blank=True)
+    halted_at = models.DateTimeField(null=True, blank=True)
+    max_order_volume = models.DecimalField(
+        max_digits=20,
+        decimal_places=8,
+        default=1,
+    )
+    max_open_positions = models.PositiveSmallIntegerField(default=10)
+    max_spread_points = models.PositiveIntegerField(default=50)
+    max_quote_age_seconds = models.PositiveIntegerField(default=300)
+    allowed_symbols = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(max_order_volume__gt=0),
+                name="risk_profile_max_volume_gt_zero",
+            ),
+            models.CheckConstraint(
+                condition=Q(max_open_positions__gt=0),
+                name="risk_profile_max_positions_gt_zero",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Risk profile: {self.account}"
+
+
+class TradeRequest(UUIDTimeStampedModel):
+    class Operation(models.TextChoices):
+        MARKET_BUY = "market_buy", "Market Buy"
+        MARKET_SELL = "market_sell", "Market Sell"
+        CLOSE_POSITION = "close_position", "Close Position"
+
+    class Source(models.TextChoices):
+        MANUAL = "manual", "Manual"
+        STRATEGY = "strategy", "Strategy"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RISK_REJECTED = "risk_rejected", "Risk Rejected"
+        FILLED = "filled", "Filled"
+        PARTIALLY_FILLED = "partially_filled", "Partially Filled"
+        FAILED = "failed", "Failed"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="trade_requests",
+    )
+    account = models.ForeignKey(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="trade_requests",
+    )
+    instrument = models.ForeignKey(
+        TradingInstrument,
+        on_delete=models.PROTECT,
+        related_name="trade_requests",
+        null=True,
+        blank=True,
+    )
+    position = models.ForeignKey(
+        Position,
+        on_delete=models.SET_NULL,
+        related_name="close_requests",
+        null=True,
+        blank=True,
+    )
+    operation = models.CharField(max_length=24, choices=Operation.choices)
+    source = models.CharField(
+        max_length=12,
+        choices=Source.choices,
+        default=Source.MANUAL,
+    )
+    volume = models.DecimalField(max_digits=20, decimal_places=8)
+    stop_loss = models.DecimalField(
+        max_digits=24,
+        decimal_places=10,
+        null=True,
+        blank=True,
+    )
+    take_profit = models.DecimalField(
+        max_digits=24,
+        decimal_places=10,
+        null=True,
+        blank=True,
+    )
+    idempotency_key = models.CharField(max_length=128)
+    payload_hash = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    risk_code = models.CharField(max_length=64, blank=True)
+    risk_message = models.CharField(max_length=255, blank=True)
+    risk_details = models.JSONField(default=dict, blank=True)
+    execution_details = models.JSONField(default=dict, blank=True)
+    external_id = models.CharField(max_length=128, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "idempotency_key"),
+                name="unique_user_trade_idempotency_key",
+            ),
+            models.CheckConstraint(
+                condition=Q(volume__gt=0),
+                name="trade_request_volume_gt_zero",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=("account", "-created_at")),
+            models.Index(fields=("user", "-created_at")),
+        ]
+
+    def __str__(self):
+        return f"{self.operation} {self.id}"
+
+
+class AuditEvent(UUIDTimeStampedModel):
+    account = models.ForeignKey(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="audit_events",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="trading_audit_events",
+        null=True,
+        blank=True,
+    )
+    trade_request = models.ForeignKey(
+        TradeRequest,
+        on_delete=models.SET_NULL,
+        related_name="audit_events",
+        null=True,
+        blank=True,
+    )
+    event_type = models.CharField(max_length=64)
+    details = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("account", "-created_at")),
+        ]
+
+    def __str__(self):
+        return f"{self.event_type}: {self.account}"

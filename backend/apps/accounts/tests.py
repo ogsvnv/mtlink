@@ -26,6 +26,7 @@ class DemoAccountServiceTests(TestCase):
         self.assertEqual(account.currency, "USD")
         self.assertEqual(account.snapshots.first().balance, Decimal("10000.00"))
         self.assertEqual(account.quotes.count(), 3)
+        self.assertTrue(account.risk_profile.trading_enabled)
         self.assertEqual(account.positions.count(), 2)
         self.assertEqual(account.orders.count(), 1)
         self.assertEqual(account.deals.count(), 2)
@@ -158,7 +159,7 @@ class AccountApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, [])
 
-    def test_demo_gateway_does_not_advertise_trading(self):
+    def test_demo_gateway_advertises_demo_trading(self):
         self.client.force_authenticate(self.user)
         self.client.post("/api/v1/accounts/demo/", {}, format="json")
 
@@ -166,4 +167,4 @@ class AccountApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         demo_broker = next(item for item in response.data if item["slug"] == "demo")
-        self.assertFalse(demo_broker["capabilities"]["trading"])
+        self.assertTrue(demo_broker["capabilities"]["trading"])
