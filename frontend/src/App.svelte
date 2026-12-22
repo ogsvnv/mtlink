@@ -151,6 +151,11 @@
   let editingOrderPrice = $state("");
   let editingOrderStopLoss = $state("");
   let editingOrderTakeProfit = $state("");
+  let editingPositionId = $state("");
+  let editingPositionStopLoss = $state("");
+  let editingPositionTakeProfit = $state("");
+  let initialPositionStopLoss = "";
+  let initialPositionTakeProfit = "";
   let tradeSubmitting = $state(false);
   let tradePendingKey = "";
   let tradePendingFingerprint = "";
@@ -542,7 +547,9 @@
             ? "Параметры отложенной заявки изменены."
             : operation === "cancel_pending_order"
               ? "Отложенная заявка отменена."
-              : result.status === "filled"
+              : operation === "modify_position_protection"
+                ? "Защитные уровни позиции обновлены."
+                : result.status === "filled"
                 ? "Демо-операция исполнена."
                 : result.status === "partially_filled"
                   ? "Часть позиции закрыта."
@@ -617,6 +624,38 @@
       order_id: order.id,
     });
     if (!tradeError && editingOrderId === order.id) editingOrderId = "";
+  }
+
+  function beginPositionProtectionEdit(position: Position): void {
+    editingPositionId = position.id;
+    initialPositionStopLoss = position.stop_loss ?? "";
+    initialPositionTakeProfit = position.take_profit ?? "";
+    editingPositionStopLoss = initialPositionStopLoss;
+    editingPositionTakeProfit = initialPositionTakeProfit;
+  }
+
+  async function savePositionProtectionEdit(): Promise<void> {
+    if (!editingPositionId) return;
+
+    const payload: Record<string, string | null> = {
+      operation: "modify_position_protection",
+      position_id: editingPositionId,
+    };
+    if (editingPositionStopLoss.trim() !== initialPositionStopLoss) {
+      payload.stop_loss = editingPositionStopLoss.trim() || null;
+    }
+    if (editingPositionTakeProfit.trim() !== initialPositionTakeProfit) {
+      payload.take_profit = editingPositionTakeProfit.trim() || null;
+    }
+    if (Object.keys(payload).length === 2) {
+      tradeError = "Измените Stop Loss или Take Profit перед сохранением.";
+      return;
+    }
+
+    await submitTrade(payload);
+    if (!tradeError && !tradeMessage.startsWith("Отклонено")) {
+      editingPositionId = "";
+    }
   }
 
   async function closePosition(position: Position): Promise<void> {
@@ -1211,7 +1250,14 @@
                   <td>{position.take_profit ?? "—"}</td>
                   <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
                   <td>{formatDateTime(position.opened_at)}</td>
-                  <td>
+                  <td class="order-actions">
+                    <button
+                      class="secondary-button"
+                      onclick={() => beginPositionProtectionEdit(position)}
+                      disabled={tradeSubmitting}
+                    >
+                      SL/TP
+                    </button>
                     <button
                       class="close-position-button"
                       onclick={() => closePosition(position)}
@@ -1227,6 +1273,51 @@
             </tbody>
           </table>
         </div>
+
+        {#if editingPositionId}
+          <section class="trade-panel order-editor">
+            <div class="trade-panel-header">
+              <div>
+                <strong>Защитные уровни позиции</strong>
+                <span>Изменения проходят через Risk Manager и Demo Gateway</span>
+              </div>
+              <button
+                class="secondary-button"
+                onclick={() => editingPositionId = ""}
+              >Закрыть</button>
+            </div>
+            <div class="trade-controls">
+              <label class="filter-field">
+                <span>Stop Loss</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="Не задан"
+                  bind:value={editingPositionStopLoss}
+                />
+              </label>
+              <label class="filter-field">
+                <span>Take Profit</span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="Не задан"
+                  bind:value={editingPositionTakeProfit}
+                />
+              </label>
+              <button
+                class="primary-button"
+                onclick={savePositionProtectionEdit}
+                disabled={tradeSubmitting}
+              >Сохранить</button>
+            </div>
+            {#if riskProfile?.is_halted || !riskProfile?.trading_enabled}
+              <p class="halt-note">
+                В режиме остановки разрешено только добавлять или усиливать защиту.
+              </p>
+            {/if}
+          </section>
+        {/if}
 
         {#if editingOrderId}
           <section class="trade-panel order-editor">
