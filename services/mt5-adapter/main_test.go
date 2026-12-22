@@ -119,8 +119,8 @@ func TestDealsRejectsInvalidTimeRange(t *testing.T) {
 
 	testHandler().ServeHTTP(response, request)
 
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, want session lookup to return %d; body: %s", response.Code, http.StatusNotFound, response.Body.String())
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
 	}
 }
 
