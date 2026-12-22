@@ -27,6 +27,8 @@ def _process_quote_update(quote_id):
     if not gateway.capabilities.orders or not gateway.capabilities.trading:
         return
 
+    if gateway.source == "demo-gateway":
+        gateway.process_position_protection(quote.account, quote.instrument)
     gateway.process_pending_orders(quote.account, quote.instrument)
 
 
