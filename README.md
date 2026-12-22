@@ -11,11 +11,12 @@ MT Link не требует установленного терминала Meta
 ## Архитектура
 
 - Backend: Django + Django REST Framework.
-- Frontend: Svelte + TypeScript.
+- Frontend: Svelte 5 + TypeScript.
 - Database: PostgreSQL.
-- Gateway: независимый контракт и Demo Gateway.
-- Real broker adapters: отдельные подключаемые модули после готовности ядра.
-- Strategy Runner: изолированное исполнение Python-советников.
+- Gateway: независимый read-only контракт и Demo Gateway.
+- Demo Gateway предоставляет персональные тестовые счета и не подключается к внешним брокерам.
+- Real broker adapters: отдельные модули после готовности ядра.
+- Strategy Runner: изолированное исполнение Python-советников (последующий этап).
 
 ## Документация
 
@@ -29,9 +30,16 @@ MT Link не требует установленного терминала Meta
 
 Скопируйте `.env.example` в `.env`, задайте локальный пароль PostgreSQL и секрет Django, затем выполните:
 
-```bash
+~~~bash
 docker compose up --build
-```
+docker compose exec backend python manage.py createsuperuser
+~~~
+
+После создания администратора войдите через:
+
+http://localhost:5173/admin/login/?next=/
+
+В dashboard нажмите «Создать демо-счёт». Для каждого пользователя создаётся собственный демо-счёт; повторный запрос не создаёт дубликат.
 
 Frontend: http://localhost:5173  
 Backend API health: http://localhost:8000/api/v1/health/  
@@ -40,4 +48,4 @@ Django admin: http://localhost:8000/admin/
 
 ## Статус
 
-Основа MT Link запускается локально через Docker Compose. Следующий этап — доменная модель и Demo Gateway. Реальные брокерские адаптеры пока не подключены.
+Этапы 0 и 1 завершены. Работают доменная модель и Demo Gateway. Следующий этап — расширение кабинета счетов и рыночного мониторинга. Реальные брокерские адаптеры и торговые операции не подключены.
