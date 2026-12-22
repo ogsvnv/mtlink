@@ -9,6 +9,7 @@ from apps.gateway.registry import get_gateway
 from apps.market.models import TradingInstrument
 from apps.trading.models import (
     AuditEvent,
+    Order,
     Position,
     RiskProfile,
     TradeRequest,
@@ -32,9 +33,15 @@ def _payload_hash(account, payload):
         "operation": payload["operation"],
         "symbol": payload.get("symbol", ""),
         "position_id": str(payload.get("position_id") or ""),
+        "order_id": str(payload.get("order_id") or ""),
+        "side": payload.get("side", ""),
+        "order_type": payload.get("order_type", ""),
+        "price": _canonical_decimal(payload.get("price")),
         "volume": _canonical_decimal(payload.get("volume")),
         "stop_loss": _canonical_decimal(payload.get("stop_loss")),
         "take_profit": _canonical_decimal(payload.get("take_profit")),
+        "stop_loss_provided": "stop_loss" in payload,
+        "take_profit_provided": "take_profit" in payload,
     }
     encoded = json.dumps(
         canonical,
@@ -64,9 +71,16 @@ def _get_or_create_idempotent_request(
 
     instrument = None
     position = None
+    order = None
     volume = payload.get("volume")
+    side = payload.get("side", "")
+    order_type = payload.get("order_type", "")
+    price = payload.get("price")
+    stop_loss = payload.get("stop_loss")
+    take_profit = payload.get("take_profit")
+    operation = payload["operation"]
 
-    if payload["operation"] == TradeRequest.Operation.CLOSE_POSITION:
+    if operation == TradeRequest.Operation.CLOSE_POSITION:
         position = Position.objects.select_for_update().filter(
             pk=payload["position_id"],
             account=account,
@@ -75,6 +89,23 @@ def _get_or_create_idempotent_request(
             raise ValueError("Position not found for this account.")
         volume = volume or position.volume
         instrument = position.instrument
+    elif operation in (
+        TradeRequest.Operation.MODIFY_PENDING_ORDER,
+        TradeRequest.Operation.CANCEL_PENDING_ORDER,
+    ):
+        order = Order.objects.select_for_update().filter(
+            pk=payload["order_id"],
+            account=account,
+        ).first()
+        if order is None:
+            raise ValueError("Order not found for this account.")
+        instrument = order.instrument
+        side = order.side
+        order_type = order.order_type
+        volume = volume if volume is not None else order.volume
+        price = price if price is not None else order.price
+        stop_loss = payload.get("stop_loss", order.stop_loss)
+        take_profit = payload.get("take_profit", order.take_profit)
     else:
         instrument = TradingInstrument.objects.filter(
             broker=account.broker,
@@ -89,11 +120,15 @@ def _get_or_create_idempotent_request(
         account=account,
         instrument=instrument,
         position=position,
-        operation=payload["operation"],
+        order=order,
+        operation=operation,
         source=TradeRequest.Source.MANUAL,
+        side=side,
+        order_type=order_type,
+        price=price,
         volume=volume,
-        stop_loss=payload.get("stop_loss"),
-        take_profit=payload.get("take_profit"),
+        stop_loss=stop_loss,
+        take_profit=take_profit,
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
     )
@@ -225,16 +260,20 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
 
     try:
         with transaction.atomic():
-            if trade_request.operation == TradeRequest.Operation.CLOSE_POSITION:
+            operation = trade_request.operation
+            if operation == TradeRequest.Operation.CLOSE_POSITION:
                 result = gateway.close_position(
                     account=account,
                     position=trade_request.position,
                     volume=trade_request.volume,
                 )
-            else:
+            elif operation in (
+                TradeRequest.Operation.MARKET_BUY,
+                TradeRequest.Operation.MARKET_SELL,
+            ):
                 side = (
                     Position.Side.BUY
-                    if trade_request.operation == TradeRequest.Operation.MARKET_BUY
+                    if operation == TradeRequest.Operation.MARKET_BUY
                     else Position.Side.SELL
                 )
                 result = gateway.execute_market_order(
@@ -246,9 +285,40 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     take_profit=trade_request.take_profit,
                     request_id=str(trade_request.pk),
                 )
+            elif operation == TradeRequest.Operation.PLACE_PENDING_ORDER:
+                result = gateway.place_pending_order(
+                    account=account,
+                    instrument=trade_request.instrument,
+                    side=trade_request.side,
+                    order_type=trade_request.order_type,
+                    volume=trade_request.volume,
+                    price=trade_request.price,
+                    stop_loss=trade_request.stop_loss,
+                    take_profit=trade_request.take_profit,
+                    request_id=str(trade_request.pk),
+                )
+            elif operation == TradeRequest.Operation.MODIFY_PENDING_ORDER:
+                result = gateway.modify_pending_order(
+                    account=account,
+                    order=trade_request.order,
+                    volume=trade_request.volume,
+                    price=trade_request.price,
+                    stop_loss=trade_request.stop_loss,
+                    take_profit=trade_request.take_profit,
+                )
+            else:
+                result = gateway.cancel_pending_order(
+                    account=account,
+                    order=trade_request.order,
+                )
             if result.status not in ("filled", "partially_filled"):
                 raise GatewayUnavailable(
                     "Gateway returned an unsupported execution status."
+                )
+            if operation == TradeRequest.Operation.PLACE_PENDING_ORDER:
+                trade_request.order = Order.objects.select_for_update().get(
+                    pk=result.details["order_id"],
+                    account=account,
                 )
     except GatewayUnavailable as error:
         trade_request.status = TradeRequest.Status.FAILED
@@ -288,6 +358,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
             "execution_details",
             "completed_at",
             "updated_at",
+            "order",
         )
     )
     AuditEvent.objects.create(

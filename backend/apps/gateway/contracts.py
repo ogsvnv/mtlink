@@ -86,6 +86,35 @@ class BrokerGateway(Protocol):
         request_id: str,
     ) -> GatewayExecutionResult: ...
 
+    def place_pending_order(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        side: str,
+        order_type: str,
+        volume: Decimal,
+        price: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+        request_id: str,
+    ) -> GatewayExecutionResult: ...
+
+    def modify_pending_order(
+        self,
+        account: TradingAccount,
+        order: Order,
+        volume: Decimal,
+        price: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+    ) -> GatewayExecutionResult: ...
+
+    def cancel_pending_order(
+        self,
+        account: TradingAccount,
+        order: Order,
+    ) -> GatewayExecutionResult: ...
+
     def close_position(
         self,
         account: TradingAccount,

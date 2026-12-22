@@ -142,6 +142,14 @@
   let tradeVolume = $state("0.10");
   let tradeStopLoss = $state("");
   let tradeTakeProfit = $state("");
+  let pendingSide = $state("buy");
+  let pendingOrderType = $state("limit");
+  let pendingOrderPrice = $state("");
+  let editingOrderId = $state("");
+  let editingOrderVolume = $state("");
+  let editingOrderPrice = $state("");
+  let editingOrderStopLoss = $state("");
+  let editingOrderTakeProfit = $state("");
   let tradeSubmitting = $state(false);
   let tradePendingKey = "";
   let tradePendingFingerprint = "";
@@ -483,7 +491,7 @@
     await loadMarketBars(selectedAccountId);
   }
 
-  async function submitTrade(payload: Record<string, string>): Promise<void> {
+  async function submitTrade(payload: Record<string, string | null>): Promise<void> {
     tradeSubmitting = true;
     tradeError = "";
     tradeMessage = "";
@@ -524,13 +532,20 @@
         throw new Error(result.detail ?? "Не удалось отправить торговую команду.");
       }
 
+      const operation = String(payload.operation ?? "");
       tradeMessage = result.status === "risk_rejected"
         ? `Отклонено Risk Manager: ${result.risk_message} (${result.risk_code})`
-        : result.status === "filled"
-          ? "Демо-операция исполнена."
-          : result.status === "partially_filled"
-            ? "Часть позиции закрыта."
-            : `Статус команды: ${result.status}`;
+        : operation === "place_pending_order"
+          ? "Отложенная заявка создана и ожидает исполнения."
+          : operation === "modify_pending_order"
+            ? "Параметры отложенной заявки изменены."
+            : operation === "cancel_pending_order"
+              ? "Отложенная заявка отменена."
+              : result.status === "filled"
+                ? "Демо-операция исполнена."
+                : result.status === "partially_filled"
+                  ? "Часть позиции закрыта."
+                  : `Статус команды: ${result.status}`;
       await loadAccountData(selectedAccountId);
     } catch (error) {
       tradeError = error instanceof Error
@@ -553,6 +568,54 @@
         ? { take_profit: tradeTakeProfit.trim() }
         : {}),
     });
+  }
+
+  async function submitPendingOrder(): Promise<void> {
+    if (!pendingOrderPrice.trim()) {
+      tradeError = "Укажите цену отложенной заявки.";
+      return;
+    }
+    await submitTrade({
+      operation: "place_pending_order",
+      symbol: selectedSymbol,
+      side: pendingSide,
+      order_type: pendingOrderType,
+      volume: tradeVolume,
+      price: pendingOrderPrice.trim(),
+      ...(tradeStopLoss.trim() ? { stop_loss: tradeStopLoss.trim() } : {}),
+      ...(tradeTakeProfit.trim() ? { take_profit: tradeTakeProfit.trim() } : {}),
+    });
+  }
+
+  function beginOrderEdit(order: Order): void {
+    editingOrderId = order.id;
+    editingOrderVolume = order.volume;
+    editingOrderPrice = order.price;
+    editingOrderStopLoss = order.stop_loss ?? "";
+    editingOrderTakeProfit = order.take_profit ?? "";
+  }
+
+  async function saveOrderEdit(): Promise<void> {
+    if (!editingOrderId) return;
+    await submitTrade({
+      operation: "modify_pending_order",
+      order_id: editingOrderId,
+      volume: editingOrderVolume,
+      price: editingOrderPrice,
+      stop_loss: editingOrderStopLoss.trim() || null,
+      take_profit: editingOrderTakeProfit.trim() || null,
+    });
+    if (!tradeError && !tradeMessage.startsWith("Отклонено")) {
+      editingOrderId = "";
+    }
+  }
+
+  async function cancelPendingOrder(order: Order): Promise<void> {
+    await submitTrade({
+      operation: "cancel_pending_order",
+      order_id: order.id,
+    });
+    if (!tradeError && editingOrderId === order.id) editingOrderId = "";
   }
 
   async function closePosition(position: Position): Promise<void> {
@@ -970,6 +1033,33 @@
                 SELL · Продать
               </button>
             </div>
+            <div class="trade-controls pending-order-controls">
+              <label class="filter-field">
+                <span>Отложенная заявка</span>
+                <select bind:value={pendingSide}>
+                  <option value="buy">BUY</option>
+                  <option value="sell">SELL</option>
+                </select>
+              </label>
+              <label class="filter-field">
+                <span>Тип</span>
+                <select bind:value={pendingOrderType}>
+                  <option value="limit">LIMIT</option>
+                  <option value="stop">STOP</option>
+                </select>
+              </label>
+              <label class="filter-field">
+                <span>Цена заявки</span>
+                <input type="text" inputmode="decimal" placeholder="1.08000" bind:value={pendingOrderPrice} />
+              </label>
+              <button
+                class="secondary-button"
+                onclick={submitPendingOrder}
+                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
+              >
+                Разместить ордер
+              </button>
+            </div>
             {#if tradeMessage}
               <p class="trade-message">{tradeMessage}</p>
             {/if}
@@ -1137,6 +1227,39 @@
           </table>
         </div>
 
+        {#if editingOrderId}
+          <section class="trade-panel order-editor">
+            <div class="trade-panel-header">
+              <div>
+                <strong>Изменение отложенной заявки</strong>
+                <span>Изменения проверяются Risk Manager до передачи в Gateway</span>
+              </div>
+              <button class="secondary-button" onclick={() => editingOrderId = ""}>Закрыть</button>
+            </div>
+            <div class="trade-controls">
+              <label class="filter-field">
+                <span>Объём</span>
+                <input type="text" inputmode="decimal" bind:value={editingOrderVolume} />
+              </label>
+              <label class="filter-field">
+                <span>Цена</span>
+                <input type="text" inputmode="decimal" bind:value={editingOrderPrice} />
+              </label>
+              <label class="filter-field">
+                <span>Stop Loss</span>
+                <input type="text" inputmode="decimal" placeholder="Не задан" bind:value={editingOrderStopLoss} />
+              </label>
+              <label class="filter-field">
+                <span>Take Profit</span>
+                <input type="text" inputmode="decimal" placeholder="Не задан" bind:value={editingOrderTakeProfit} />
+              </label>
+              <button class="primary-button" onclick={saveOrderEdit} disabled={tradeSubmitting || riskProfile?.is_halted}>
+                Сохранить
+              </button>
+            </div>
+          </section>
+        {/if}
+
         <div class="section-heading monitor-heading">
           <div>
             <h2>Активные ордера <span class="count-badge">{filteredOrders.length}</span></h2>
@@ -1146,7 +1269,7 @@
         <div class="quote-table-wrap">
           <table class="quote-table data-table">
             <thead>
-              <tr><th>Инструмент</th><th>Направление</th><th>Тип</th><th>Объём</th><th>Цена</th><th>Stop Loss</th><th>Take Profit</th><th>Статус</th><th>Создан</th></tr>
+              <tr><th>Инструмент</th><th>Направление</th><th>Тип</th><th>Объём</th><th>Цена</th><th>Stop Loss</th><th>Take Profit</th><th>Статус</th><th>Создан</th><th>Действия</th></tr>
             </thead>
             <tbody>
               {#each filteredOrders as order (order.id)}
@@ -1160,9 +1283,13 @@
                   <td>{order.take_profit ?? "—"}</td>
                   <td>{formatStatus(order.status)}</td>
                   <td>{formatDateTime(order.created_at_broker)}</td>
+                  <td class="order-actions">
+                    <button class="secondary-button" onclick={() => beginOrderEdit(order)} disabled={tradeSubmitting || riskProfile?.is_halted}>Изменить</button>
+                    <button class="danger-button" onclick={() => cancelPendingOrder(order)} disabled={tradeSubmitting}>Отменить</button>
+                  </td>
                 </tr>
               {:else}
-                <tr><td colspan="9" class="table-empty">Активных ордеров нет</td></tr>
+                <tr><td colspan="10" class="table-empty">Активных ордеров нет</td></tr>
               {/each}
             </tbody>
           </table>

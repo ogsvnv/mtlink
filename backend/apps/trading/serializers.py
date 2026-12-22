@@ -81,6 +81,21 @@ class TradeRequestInputSerializer(serializers.Serializer):
     )
     symbol = serializers.CharField(max_length=32, required=False)
     position_id = serializers.UUIDField(required=False)
+    order_id = serializers.UUIDField(required=False)
+    side = serializers.ChoiceField(choices=Order.Side.choices, required=False)
+    order_type = serializers.ChoiceField(
+        choices=(
+            (Order.OrderType.LIMIT, Order.OrderType.LIMIT.label),
+            (Order.OrderType.STOP, Order.OrderType.STOP.label),
+        ),
+        required=False,
+    )
+    price = serializers.DecimalField(
+        max_digits=24,
+        decimal_places=10,
+        min_value=0,
+        required=False,
+    )
     volume = serializers.DecimalField(
         max_digits=20,
         decimal_places=8,
@@ -116,26 +131,73 @@ class TradeRequestInputSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"volume": "A positive volume is required."}
                 )
-            if attrs.get("position_id"):
+            if attrs.get("position_id") or attrs.get("order_id"):
                 raise serializers.ValidationError(
-                    {"position_id": "Position ID is valid only for close requests."}
+                    "Position and order IDs are not accepted for market orders."
                 )
-        else:
+        elif operation == TradeRequest.Operation.CLOSE_POSITION:
             if not attrs.get("position_id"):
                 raise serializers.ValidationError(
                     {"position_id": "A position ID is required to close a position."}
                 )
             if (
                 attrs.get("symbol")
+                or attrs.get("order_id")
+                or attrs.get("side")
+                or attrs.get("order_type")
+                or attrs.get("price") is not None
                 or attrs.get("stop_loss") is not None
                 or attrs.get("take_profit") is not None
             ):
                 raise serializers.ValidationError(
-                    "Symbol and protective prices are not accepted for close requests."
+                    "Only position_id and optional volume are accepted for close requests."
                 )
             if attrs.get("volume") is not None and attrs["volume"] <= 0:
                 raise serializers.ValidationError(
                     {"volume": "Close volume must be positive."}
+                )
+        elif operation == TradeRequest.Operation.PLACE_PENDING_ORDER:
+            required = ("symbol", "side", "order_type", "price", "volume")
+            missing = [field for field in required if attrs.get(field) is None]
+            if missing:
+                raise serializers.ValidationError({
+                    field: "This field is required for a pending order."
+                    for field in missing
+                })
+            if not attrs["symbol"] or attrs["price"] <= 0 or attrs["volume"] <= 0:
+                raise serializers.ValidationError(
+                    "Pending order symbol, price and volume must be positive."
+                )
+            if attrs.get("order_id") or attrs.get("position_id"):
+                raise serializers.ValidationError(
+                    "Order and position IDs are not accepted when placing an order."
+                )
+        elif operation == TradeRequest.Operation.MODIFY_PENDING_ORDER:
+            if not attrs.get("order_id"):
+                raise serializers.ValidationError(
+                    {"order_id": "An order ID is required to modify an order."}
+                )
+            fields = ("volume", "price", "stop_loss", "take_profit")
+            if not any(field in attrs for field in fields):
+                raise serializers.ValidationError(
+                    "At least one order field must be supplied for modification."
+                )
+            if attrs.get("volume") is not None and attrs["volume"] <= 0:
+                raise serializers.ValidationError(
+                    {"volume": "Order volume must be positive."}
+                )
+            if attrs.get("price") is not None and attrs["price"] <= 0:
+                raise serializers.ValidationError(
+                    {"price": "Order price must be positive."}
+                )
+        elif operation == TradeRequest.Operation.CANCEL_PENDING_ORDER:
+            if not attrs.get("order_id"):
+                raise serializers.ValidationError(
+                    {"order_id": "An order ID is required to cancel an order."}
+                )
+            if len(attrs) != 2:
+                raise serializers.ValidationError(
+                    "Only operation and order_id are accepted for cancellation."
                 )
         return attrs
 
@@ -156,6 +218,10 @@ class TradeRequestSerializer(serializers.ModelSerializer):
             "source",
             "symbol",
             "position",
+            "order",
+            "side",
+            "order_type",
+            "price",
             "volume",
             "stop_loss",
             "take_profit",
