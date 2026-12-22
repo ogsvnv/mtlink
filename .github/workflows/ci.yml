@@ -36,6 +36,27 @@ jobs:
       - name: Tests
         run: python manage.py test
 
+  mt5-adapter:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/mt5-adapter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+          cache-dependency-path: services/mt5-adapter/go.mod
+      - name: Download Go modules
+        run: go mod download
+      - name: Tests
+        run: go test ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Static build
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" ./...
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -62,4 +83,5 @@ jobs:
       - name: Validate Docker Compose
         run: |
           cp .env.example .env
+          sed -i 's/replace-this-with-openssl-rand-hex-32/ci-only-internal-adapter-token-0123456789abcdef0123456789abcdef/' .env
           docker compose config --quiet
