@@ -3,8 +3,8 @@
 
   type ServiceStatus = "checking" | "online" | "error";
 
-  let apiStatus: ServiceStatus = "checking";
-  let databaseStatus: ServiceStatus = "checking";
+  let apiStatus = $state<ServiceStatus>("checking");
+  let databaseStatus = $state<ServiceStatus>("checking");
 
   const today = new Intl.DateTimeFormat("ru-RU", {
     day: "numeric",
@@ -20,6 +20,12 @@
     { label: "Советники", active: false, icon: "⌘" },
     { label: "Риск-контроль", active: false, icon: "◇" },
   ];
+
+  function getStatusClass(status: ServiceStatus): string {
+    if (status === "online") return "online";
+    if (status === "error") return "error";
+    return "";
+  }
 
   onMount(async () => {
     try {
@@ -59,7 +65,7 @@
     <div class="workspace-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
     <nav aria-label="Основная навигация">
       {#each navigation as item}
-        <div class:active={item.active} class="nav-item">
+        <div class={item.active ? "nav-item active" : "nav-item"}>
           <span class="nav-icon">{item.icon}</span>
           <span>{item.label}</span>
           {#if item.label !== "Обзор"}
@@ -125,7 +131,7 @@
         <article class="status-card">
           <div class="status-card-top">
             <span class="status-icon api-icon">API</span>
-            <span class:online={apiStatus === "online"} class:error={apiStatus === "error"} class="status-pill">
+            <span class={`status-pill ${getStatusClass(apiStatus)}`}>
               {apiStatus === "online" ? "Работает" : apiStatus === "error" ? "Недоступен" : "Проверка"}
             </span>
           </div>
@@ -136,7 +142,7 @@
         <article class="status-card">
           <div class="status-card-top">
             <span class="status-icon db-icon">DB</span>
-            <span class:online={databaseStatus === "online"} class:error={databaseStatus === "error"} class="status-pill">
+            <span class={`status-pill ${getStatusClass(databaseStatus)}`}>
               {databaseStatus === "online" ? "Работает" : databaseStatus === "error" ? "Недоступна" : "Проверка"}
             </span>
           </div>
