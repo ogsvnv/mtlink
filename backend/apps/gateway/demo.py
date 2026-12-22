@@ -592,40 +592,6 @@ class DemoGateway:
         return True
 
     @transaction.atomic
-    def modify_position_protection(
-        self,
-        account: TradingAccount,
-        position: Position,
-        stop_loss: Decimal | None,
-        take_profit: Decimal | None,
-    ) -> GatewayExecutionResult:
-        self._validate_account(account)
-        position = Position.objects.select_for_update().filter(
-            pk=position.pk,
-            account=account,
-            status=Position.Status.OPEN,
-        ).first()
-        if position is None:
-            raise GatewayUnavailable("Only an open position can be modified.")
-
-        position.stop_loss = stop_loss
-        position.take_profit = take_profit
-        position.save(
-            update_fields=("stop_loss", "take_profit", "updated_at")
-        )
-        return GatewayExecutionResult(
-            status="filled",
-            external_id=position.external_id,
-            details={
-                "position_id": str(position.pk),
-                "stop_loss": str(stop_loss) if stop_loss is not None else None,
-                "take_profit": (
-                    str(take_profit) if take_profit is not None else None
-                ),
-            },
-        )
-
-    @transaction.atomic
     def close_position(
         self,
         account: TradingAccount,

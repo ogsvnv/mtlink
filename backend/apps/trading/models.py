@@ -267,10 +267,6 @@ class TradeRequest(UUIDTimeStampedModel):
         PLACE_PENDING_ORDER = "place_pending_order", "Place Pending Order"
         MODIFY_PENDING_ORDER = "modify_pending_order", "Modify Pending Order"
         CANCEL_PENDING_ORDER = "cancel_pending_order", "Cancel Pending Order"
-        MODIFY_POSITION_PROTECTION = (
-            "modify_position_protection",
-            "Modify Position Protection",
-        )
 
     class Source(models.TextChoices):
         MANUAL = "manual", "Manual"
@@ -314,7 +310,7 @@ class TradeRequest(UUIDTimeStampedModel):
         null=True,
         blank=True,
     )
-    operation = models.CharField(max_length=32, choices=Operation.choices)
+    operation = models.CharField(max_length=24, choices=Operation.choices)
     source = models.CharField(
         max_length=12,
         choices=Source.choices,

@@ -191,25 +191,6 @@ class TradeRequestInputSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     {"price": "Order price must be positive."}
                 )
-        elif operation == TradeRequest.Operation.MODIFY_POSITION_PROTECTION:
-            if not attrs.get("position_id"):
-                raise serializers.ValidationError(
-                    {"position_id": "A position ID is required to modify protection."}
-                )
-            if not any(field in attrs for field in ("stop_loss", "take_profit")):
-                raise serializers.ValidationError(
-                    "At least one protective level must be supplied."
-                )
-            unexpected = set(attrs) - {
-                "operation",
-                "position_id",
-                "stop_loss",
-                "take_profit",
-            }
-            if unexpected:
-                raise serializers.ValidationError(
-                    "Only position_id, stop_loss and take_profit are accepted."
-                )
         elif operation == TradeRequest.Operation.CANCEL_PENDING_ORDER:
             if not attrs.get("order_id"):
                 raise serializers.ValidationError(

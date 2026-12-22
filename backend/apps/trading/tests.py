@@ -1616,19 +1616,23 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(position.stop_loss, Decimal("1.07800"))
 
     def test_position_protection_does_not_allow_cross_account_access(self):
-        position = Position.objects.get(external_id="DEMO-POS-1001")
         other_account, _ = create_demo_account(self.other_user)
-        self.account = other_account
-        self.url = f"/api/v1/accounts/{other_account.pk}/trade-requests/"
+        foreign_position = Position.objects.get(
+            account=other_account,
+            external_id="DEMO-POS-1001",
+        )
 
         response = self.modify_position_protection(
-            position,
+            foreign_position,
             "foreign-position-protection",
             stop_loss="1.08000",
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(response.data["detail"], "Position not found for this account.")
+        self.assertEqual(
+            response.data["detail"],
+            "Position not found for this account.",
+        )
 
     def test_position_protection_is_idempotent(self):
         position = Position.objects.get(external_id="DEMO-POS-1001")

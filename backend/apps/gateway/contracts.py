@@ -121,14 +121,6 @@ class BrokerGateway(Protocol):
         instrument: TradingInstrument,
     ) -> int: ...
 
-    def modify_position_protection(
-        self,
-        account: TradingAccount,
-        position: Position,
-        stop_loss: Decimal | None,
-        take_profit: Decimal | None,
-    ) -> GatewayExecutionResult: ...
-
     def close_position(
         self,
         account: TradingAccount,

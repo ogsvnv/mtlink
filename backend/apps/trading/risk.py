@@ -666,12 +666,18 @@ class RiskManager:
         if invalid_stop:
             return self._reject(
                 "invalid_stop_loss",
-                "Stop Loss must remain beyond the current market in the loss direction.",
+                (
+                    "Stop Loss must remain beyond the current market "
+                    "in the loss direction."
+                ),
             )
         if invalid_target:
             return self._reject(
                 "invalid_take_profit",
-                "Take Profit must remain beyond the current market in the profit direction.",
+                (
+                    "Take Profit must remain beyond the current market "
+                    "in the profit direction."
+                ),
             )
 
         restricted = not profile.trading_enabled or profile.is_halted
