@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from apps.trading.models import (
+    AccountRiskState,
     AuditEvent,
     Deal,
     Order,
@@ -45,8 +46,37 @@ class RiskProfileAdmin(admin.ModelAdmin):
         "max_order_volume",
         "max_open_positions",
         "max_spread_points",
+        "max_daily_loss",
+        "max_drawdown_percent",
+        "require_stop_loss",
+        "require_take_profit",
     )
-    list_filter = ("trading_enabled", "is_halted")
+    list_filter = (
+        "trading_enabled",
+        "is_halted",
+        "require_stop_loss",
+        "require_take_profit",
+    )
+
+
+@admin.register(AccountRiskState)
+class AccountRiskStateAdmin(admin.ModelAdmin):
+    list_display = (
+        "account",
+        "trading_date",
+        "day_start_equity",
+        "equity_peak",
+        "updated_at",
+    )
+    readonly_fields = tuple(
+        field.name for field in AccountRiskState._meta.fields
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(TradeRequest)

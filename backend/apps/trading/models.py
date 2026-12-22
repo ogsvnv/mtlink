@@ -204,6 +204,18 @@ class RiskProfile(UUIDTimeStampedModel):
     max_spread_points = models.PositiveIntegerField(default=50)
     max_quote_age_seconds = models.PositiveIntegerField(default=300)
     allowed_symbols = models.JSONField(default=list, blank=True)
+    max_daily_loss = models.DecimalField(
+        max_digits=24,
+        decimal_places=8,
+        default=0,
+    )
+    max_drawdown_percent = models.DecimalField(
+        max_digits=7,
+        decimal_places=4,
+        default=0,
+    )
+    require_stop_loss = models.BooleanField(default=False)
+    require_take_profit = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -215,10 +227,35 @@ class RiskProfile(UUIDTimeStampedModel):
                 condition=Q(max_open_positions__gt=0),
                 name="risk_profile_max_positions_gt_zero",
             ),
+            models.CheckConstraint(
+                condition=Q(max_daily_loss__gte=0),
+                name="risk_profile_daily_loss_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    max_drawdown_percent__gte=0,
+                    max_drawdown_percent__lte=100,
+                ),
+                name="risk_profile_drawdown_percent_range",
+            ),
         ]
 
     def __str__(self):
         return f"Risk profile: {self.account}"
+
+
+class AccountRiskState(UUIDTimeStampedModel):
+    account = models.OneToOneField(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="risk_state",
+    )
+    trading_date = models.DateField()
+    day_start_equity = models.DecimalField(max_digits=24, decimal_places=8)
+    equity_peak = models.DecimalField(max_digits=24, decimal_places=8)
+
+    def __str__(self):
+        return f"Risk state: {self.account}"
 
 
 class TradeRequest(UUIDTimeStampedModel):

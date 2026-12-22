@@ -1,12 +1,18 @@
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import timedelta, timezone as dt_timezone
 from decimal import Decimal
 
 from django.utils import timezone
 
 from apps.accounts.models import TradingAccount
 from apps.market.models import Quote
-from apps.trading.models import Position, RiskProfile, TradeRequest
+from apps.trading.models import (
+    AccountRiskState,
+    AuditEvent,
+    Position,
+    RiskProfile,
+    TradeRequest,
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,13 @@ class RiskManager:
                 "trading_halted",
                 profile.halt_reason or "Trading is halted for this account.",
             )
+
+        account_limit_decision = self._evaluate_account_limits(
+            trade_request,
+            profile,
+        )
+        if account_limit_decision is not None:
+            return account_limit_decision
 
         instrument = trade_request.instrument
         if instrument is None or not instrument.is_active:
@@ -154,6 +167,17 @@ class RiskManager:
             )
 
         is_buy = trade_request.operation == TradeRequest.Operation.MARKET_BUY
+        if profile.require_stop_loss and trade_request.stop_loss is None:
+            return self._reject(
+                "stop_loss_required",
+                "A Stop Loss is required by the account risk profile.",
+            )
+        if profile.require_take_profit and trade_request.take_profit is None:
+            return self._reject(
+                "take_profit_required",
+                "A Take Profit is required by the account risk profile.",
+            )
+
         if trade_request.stop_loss is not None:
             invalid_stop = (
                 trade_request.stop_loss >= quote.bid
@@ -208,6 +232,122 @@ class RiskManager:
                 "spread_points": str(spread_points),
                 "required_margin": str(required_margin),
             },
+        )
+
+    def _evaluate_account_limits(
+        self,
+        trade_request: TradeRequest,
+        profile: RiskProfile,
+    ) -> RiskDecision | None:
+        if profile.max_daily_loss <= 0 and profile.max_drawdown_percent <= 0:
+            return None
+
+        account = trade_request.account
+        snapshot = account.snapshots.order_by("-observed_at").first()
+        if snapshot is None:
+            return self._reject(
+                "account_snapshot_unavailable",
+                "Account equity is unavailable for risk checks.",
+            )
+
+        now = timezone.now()
+        trading_date = now.astimezone(dt_timezone.utc).date()
+        state, created = AccountRiskState.objects.select_for_update().get_or_create(
+            account=account,
+            defaults={
+                "trading_date": trading_date,
+                "day_start_equity": snapshot.equity,
+                "equity_peak": snapshot.equity,
+            },
+        )
+
+        if not created:
+            changed_fields = []
+            if state.trading_date != trading_date:
+                state.trading_date = trading_date
+                state.day_start_equity = snapshot.equity
+                changed_fields.extend(("trading_date", "day_start_equity"))
+            if snapshot.equity > state.equity_peak:
+                state.equity_peak = snapshot.equity
+                changed_fields.append("equity_peak")
+            if changed_fields:
+                state.save(update_fields=(*changed_fields, "updated_at"))
+
+        daily_loss = max(
+            state.day_start_equity - snapshot.equity,
+            Decimal("0"),
+        )
+        if state.equity_peak > 0:
+            drawdown_percent = max(
+                (state.equity_peak - snapshot.equity)
+                * Decimal("100")
+                / state.equity_peak,
+                Decimal("0"),
+            )
+        else:
+            drawdown_percent = (
+                Decimal("100")
+                if snapshot.equity < state.equity_peak
+                else Decimal("0")
+            )
+
+        details = {
+            "equity": str(snapshot.equity),
+            "trading_date": state.trading_date.isoformat(),
+            "day_start_equity": str(state.day_start_equity),
+            "daily_loss": str(daily_loss),
+            "max_daily_loss": str(profile.max_daily_loss),
+            "equity_peak": str(state.equity_peak),
+            "drawdown_percent": str(drawdown_percent),
+            "max_drawdown_percent": str(profile.max_drawdown_percent),
+        }
+        daily_limit_exceeded = (
+            profile.max_daily_loss > 0
+            and daily_loss >= profile.max_daily_loss
+        )
+        drawdown_exceeded = (
+            profile.max_drawdown_percent > 0
+            and drawdown_percent >= profile.max_drawdown_percent
+        )
+        if not daily_limit_exceeded and not drawdown_exceeded:
+            return None
+
+        breaches = []
+        if daily_limit_exceeded:
+            breaches.append("daily_loss")
+        if drawdown_exceeded:
+            breaches.append("drawdown")
+
+        if daily_limit_exceeded and drawdown_exceeded:
+            code = "account_loss_limits_exceeded"
+            message = "The daily loss and drawdown limits have been exceeded."
+            reason = "Daily loss and maximum drawdown limits exceeded."
+        elif daily_limit_exceeded:
+            code = "daily_loss_limit_exceeded"
+            message = "The account daily loss limit has been reached."
+            reason = "Daily loss limit exceeded."
+        else:
+            code = "max_drawdown_exceeded"
+            message = "The account maximum drawdown limit has been reached."
+            reason = "Maximum drawdown limit exceeded."
+
+        profile.is_halted = True
+        profile.halt_reason = reason
+        profile.halted_at = now
+        profile.save(
+            update_fields=("is_halted", "halt_reason", "halted_at", "updated_at")
+        )
+        AuditEvent.objects.create(
+            account=account,
+            actor=trade_request.user,
+            trade_request=trade_request,
+            event_type="risk_limit_halt",
+            details={**details, "breaches": breaches},
+        )
+        return self._reject(
+            code,
+            message,
+            {**details, "breaches": breaches},
         )
 
     def _evaluate_close(self, trade_request: TradeRequest) -> RiskDecision:

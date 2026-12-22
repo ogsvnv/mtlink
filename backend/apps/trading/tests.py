@@ -1,4 +1,6 @@
+from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -6,7 +8,9 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import TradingAccount
 from apps.accounts.services import create_demo_account
+from apps.market.models import Quote
 from apps.trading.models import (
+    AccountRiskState,
     AuditEvent,
     Deal,
     Position,
@@ -539,6 +543,266 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertEqual(first.data["id"], second.data["id"])
         self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+
+    def test_daily_loss_limit_halts_new_entries_at_exact_threshold(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("10.00")
+        )
+        first = self.submit(key="daily-loss-baseline")
+        self.assertEqual(first.data["status"], TradeRequest.Status.FILLED)
+
+        snapshot = self.account.snapshots.first()
+        baseline = snapshot.equity
+        snapshot.equity = baseline - Decimal("10.00")
+        snapshot.save(update_fields=("equity",))
+
+        before_positions = Position.objects.filter(account=self.account).count()
+        response = self.submit(key="daily-loss-breach")
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+        self.assertEqual(
+            Position.objects.filter(account=self.account).count(),
+            before_positions,
+        )
+        profile = RiskProfile.objects.get(account=self.account)
+        self.assertTrue(profile.is_halted)
+        self.assertIn("Daily loss", profile.halt_reason)
+        event = AuditEvent.objects.get(
+            trade_request_id=response.data["id"],
+            event_type="risk_limit_halt",
+        )
+        self.assertEqual(event.details["daily_loss"], "10.00000000")
+        self.assertEqual(event.details["breaches"], ["daily_loss"])
+
+    def test_drawdown_is_measured_from_persisted_high_water_mark(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_drawdown_percent=Decimal("10.0000")
+        )
+        first = self.submit(key="drawdown-baseline")
+        self.assertEqual(first.data["status"], TradeRequest.Status.FILLED)
+
+        snapshot = self.account.snapshots.first()
+        state = AccountRiskState.objects.get(account=self.account)
+        first_peak = snapshot.equity
+        self.assertEqual(state.equity_peak, first_peak)
+
+        snapshot.equity = first_peak + Decimal("1000")
+        snapshot.save(update_fields=("equity",))
+        second = self.submit(key="drawdown-new-peak")
+        self.assertEqual(second.data["status"], TradeRequest.Status.FILLED)
+
+        state.refresh_from_db()
+        self.assertEqual(state.equity_peak, first_peak + Decimal("1000"))
+        snapshot.equity = state.equity_peak * Decimal("0.90")
+        snapshot.save(update_fields=("equity",))
+
+        response = self.submit(key="drawdown-breach")
+
+        self.assertEqual(response.data["risk_code"], "max_drawdown_exceeded")
+        self.assertEqual(
+            Decimal(response.data["risk_details"]["drawdown_percent"]),
+            Decimal("10"),
+        )
+        state.refresh_from_db()
+        self.assertEqual(state.equity_peak, first_peak + Decimal("1000"))
+
+    def test_daily_baseline_rolls_over_in_utc_and_preserves_equity_peak(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("250.00"),
+        )
+        snapshot = self.account.snapshots.first()
+        day_one = datetime.now(dt_timezone.utc).replace(
+            hour=23, minute=59, second=0, microsecond=0
+        )
+        day_two = day_one + timedelta(minutes=2)
+        Quote.objects.filter(account=self.account).update(
+            observed_at=day_one
+        )
+
+        with patch("apps.trading.risk.timezone.now", return_value=day_one):
+            first = self.submit(key="utc-day-one")
+        self.assertEqual(first.data["status"], TradeRequest.Status.FILLED, first.data)
+
+        snapshot.refresh_from_db()
+        snapshot.equity += Decimal("1000")
+        snapshot.save(update_fields=("equity",))
+        with patch("apps.trading.risk.timezone.now", return_value=day_one):
+            second = self.submit(key="utc-day-one-peak")
+        self.assertEqual(second.data["status"], TradeRequest.Status.FILLED)
+
+        snapshot.refresh_from_db()
+        snapshot.equity -= Decimal("500")
+        snapshot.save(update_fields=("equity",))
+        with patch("apps.trading.risk.timezone.now", return_value=day_two):
+            third = self.submit(key="utc-day-two")
+        self.assertEqual(third.data["status"], TradeRequest.Status.FILLED)
+
+        state = AccountRiskState.objects.get(account=self.account)
+        self.assertEqual(state.trading_date.isoformat(), "2026-12-23")
+        self.assertEqual(state.day_start_equity, snapshot.equity)
+        self.assertEqual(state.equity_peak, snapshot.equity + Decimal("500"))
+
+        snapshot.equity -= Decimal("250")
+        snapshot.save(update_fields=("equity",))
+        with patch("apps.trading.risk.timezone.now", return_value=day_two):
+            breach = self.submit(key="utc-day-two-limit")
+        self.assertEqual(
+            breach.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+
+    def test_loss_limits_fail_closed_without_account_snapshot(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("100")
+        )
+        self.account.snapshots.all().delete()
+
+        response = self.submit(key="missing-risk-snapshot")
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "account_snapshot_unavailable",
+        )
+        self.assertFalse(
+            AccountRiskState.objects.filter(account=self.account).exists()
+        )
+        self.assertEqual(
+            Position.objects.filter(account=self.account).count(),
+            2,
+        )
+
+    def test_required_stop_loss_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            require_stop_loss=True
+        )
+
+        missing = self.submit(key="required-stop-missing")
+        self.assertEqual(missing.data["risk_code"], "stop_loss_required")
+
+        valid = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+                "stop_loss": "1.08000",
+            },
+            key="required-stop-present",
+        )
+        self.assertEqual(valid.data["status"], TradeRequest.Status.FILLED)
+
+    def test_required_take_profit_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            require_take_profit=True
+        )
+
+        missing = self.submit(key="required-target-missing")
+        self.assertEqual(missing.data["risk_code"], "take_profit_required")
+
+        valid = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+                "take_profit": "1.09000",
+            },
+            key="required-target-present",
+        )
+        self.assertEqual(valid.data["status"], TradeRequest.Status.FILLED)
+
+    def test_close_remains_available_during_automatic_loss_halt(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("1.00")
+        )
+        baseline_trade = self.submit(key="auto-halt-baseline")
+        self.assertEqual(
+            baseline_trade.data["status"],
+            TradeRequest.Status.FILLED,
+        )
+        RiskProfile.objects.filter(account=self.account).update(
+            require_stop_loss=True,
+            require_take_profit=True,
+        )
+
+        snapshot = self.account.snapshots.first()
+        snapshot.equity -= Decimal("1.00")
+        snapshot.save(update_fields=("equity",))
+        blocked = self.submit(key="auto-halt-trigger")
+        self.assertEqual(
+            blocked.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+
+        position = Position.objects.get(
+            account=self.account,
+            external_id="DEMO-POS-1001",
+        )
+        closed = self.submit(
+            {
+                "operation": "close_position",
+                "position_id": str(position.pk),
+            },
+            key="auto-halt-close",
+        )
+        self.assertEqual(closed.data["status"], TradeRequest.Status.FILLED)
+
+    def test_resume_does_not_bypass_a_still_breached_loss_limit(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("1.00")
+        )
+        first = self.submit(key="resume-breach-baseline")
+        self.assertEqual(first.data["status"], TradeRequest.Status.FILLED)
+
+        snapshot = self.account.snapshots.first()
+        snapshot.equity -= Decimal("1.00")
+        snapshot.save(update_fields=("equity",))
+        blocked = self.submit(key="resume-breach-trigger")
+        self.assertEqual(
+            blocked.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+
+        resumed = self.client.post(
+            f"/api/v1/accounts/{self.account.pk}/risk/resume/",
+            {},
+            format="json",
+        )
+        self.assertEqual(resumed.status_code, 200)
+        self.assertFalse(resumed.data["is_halted"])
+
+        before_positions = Position.objects.filter(account=self.account).count()
+        blocked_again = self.submit(key="resume-breach-retry")
+        self.assertEqual(
+            blocked_again.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+        self.assertEqual(
+            Position.objects.filter(account=self.account).count(),
+            before_positions,
+        )
+        self.assertTrue(
+            RiskProfile.objects.get(account=self.account).is_halted
+        )
+
+    def test_risk_profile_api_exposes_new_settings(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("125.50"),
+            max_drawdown_percent=Decimal("12.5000"),
+            require_stop_loss=True,
+            require_take_profit=False,
+        )
+
+        response = self.client.get(
+            f"/api/v1/accounts/{self.account.pk}/risk/"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["max_daily_loss"], "125.50000000")
+        self.assertEqual(response.data["max_drawdown_percent"], "12.5000")
+        self.assertTrue(response.data["require_stop_loss"])
+        self.assertFalse(response.data["require_take_profit"])
 
     def test_new_risk_profile_defaults_to_disabled(self):
         self.account.risk_profile.delete()

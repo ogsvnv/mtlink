@@ -99,6 +99,10 @@
     max_spread_points: number;
     max_quote_age_seconds: number;
     allowed_symbols: string[];
+    max_daily_loss: string;
+    max_drawdown_percent: string;
+    require_stop_loss: boolean;
+    require_take_profit: boolean;
   };
 
   type TradeRequestView = {
@@ -136,6 +140,8 @@
   let riskProfile = $state<RiskProfile | null>(null);
   let tradeRequests = $state<TradeRequestView[]>([]);
   let tradeVolume = $state("0.10");
+  let tradeStopLoss = $state("");
+  let tradeTakeProfit = $state("");
   let tradeSubmitting = $state(false);
   let tradePendingKey = "";
   let tradePendingFingerprint = "";
@@ -540,6 +546,12 @@
       operation,
       symbol: selectedSymbol,
       volume: tradeVolume,
+      ...(tradeStopLoss.trim()
+        ? { stop_loss: tradeStopLoss.trim() }
+        : {}),
+      ...(tradeTakeProfit.trim()
+        ? { take_profit: tradeTakeProfit.trim() }
+        : {}),
     });
   }
 
@@ -885,6 +897,16 @@
                   До {riskProfile.max_open_positions} позиций ·
                   Спред до {riskProfile.max_spread_points} пунктов
                 </span>
+                <span>
+                  Дневной убыток: {Number(riskProfile.max_daily_loss) > 0
+                    ? riskProfile.max_daily_loss
+                    : "выкл."} ·
+                  Просадка: {Number(riskProfile.max_drawdown_percent) > 0
+                    ? `${riskProfile.max_drawdown_percent}%`
+                    : "выкл."} ·
+                  SL: {riskProfile.require_stop_loss ? "обязателен" : "не требуется"} ·
+                  TP: {riskProfile.require_take_profit ? "обязателен" : "не требуется"}
+                </span>
               </div>
               <button
                 class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
@@ -906,6 +928,32 @@
               <label class="filter-field">
                 <span>Объём</span>
                 <input type="number" min="0.01" step="0.01" bind:value={tradeVolume} />
+              </label>
+              <label class="filter-field">
+                <span>
+                  {riskProfile.require_stop_loss
+                    ? "Stop Loss · обязательно"
+                    : "Stop Loss · опционально"}
+                </span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="Не задан"
+                  bind:value={tradeStopLoss}
+                />
+              </label>
+              <label class="filter-field">
+                <span>
+                  {riskProfile.require_take_profit
+                    ? "Take Profit · обязательно"
+                    : "Take Profit · опционально"}
+                </span>
+                <input
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="Не задан"
+                  bind:value={tradeTakeProfit}
+                />
               </label>
               <button
                 class="trade-buy-button"
