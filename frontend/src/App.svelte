@@ -72,7 +72,7 @@
     <div class="sidebar-bottom">
       <div class="environment">
         <span class="environment-dot"></span>
-        <span>DEMO ENVIRONMENT</span>
+        <span>CORE PREVIEW</span>
       </div>
       <div class="sidebar-version">MT Link · 0.1.0</div>
     </div>
@@ -82,7 +82,7 @@
     <header class="topbar">
       <div class="breadcrumbs">Рабочее пространство <span>/</span> Обзор</div>
       <div class="topbar-right">
-        <span class="mode-badge">ДЕМО-РЕЖИМ</span>
+        <span class="mode-badge">ПРЕДПРОСМОТР</span>
         <div class="avatar" aria-label="Пользователь">U</div>
       </div>
     </header>

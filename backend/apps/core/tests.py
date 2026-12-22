@@ -1,3 +1,6 @@
+from unittest.mock import patch
+
+from django.db import OperationalError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -19,4 +22,14 @@ class HealthEndpointTests(TestCase):
         self.assertEqual(
             response.json(),
             {"status": "ready", "database": "available"},
+        )
+
+    @patch("apps.core.views.connection.cursor", side_effect=OperationalError)
+    def test_ready_reports_database_failure(self, _cursor):
+        response = self.client.get(reverse("ready"))
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json(),
+            {"status": "not_ready", "database": "unavailable"},
         )
