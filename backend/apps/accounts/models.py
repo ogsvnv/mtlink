@@ -59,6 +59,18 @@ class TradingAccount(UUIDTimeStampedModel):
         return f"{self.name} ({self.broker.slug})"
 
 
+class AccountCredential(UUIDTimeStampedModel):
+    account = models.OneToOneField(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="credentials",
+    )
+    password_encrypted = models.TextField()
+
+    def __str__(self):
+        return f"Credentials: {self.account}"
+
+
 class AccountConnection(UUIDTimeStampedModel):
     class Status(models.TextChoices):
         CONNECTED = "connected", "Connected"
@@ -94,7 +106,12 @@ class AccountSnapshot(UUIDTimeStampedModel):
     balance = models.DecimalField(max_digits=24, decimal_places=8)
     equity = models.DecimalField(max_digits=24, decimal_places=8)
     margin = models.DecimalField(max_digits=24, decimal_places=8)
-    free_margin = models.DecimalField(max_digits=24, decimal_places=8)
+    free_margin = models.DecimalField(
+        max_digits=24,
+        decimal_places=8,
+        null=True,
+        blank=True,
+    )
     credit = models.DecimalField(max_digits=24, decimal_places=8, default=0)
     currency = models.CharField(max_length=8)
 
