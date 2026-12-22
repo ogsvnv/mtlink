@@ -171,21 +171,21 @@
       </div>
 
       <section class="roadmap-list">
-        <div class="roadmap-item current">
+        <div class="roadmap-item completed">
           <span class="roadmap-number">01</span>
           <div class="roadmap-copy">
             <strong>Основа платформы</strong>
             <span>Django, Svelte, PostgreSQL, Docker Compose и CI</span>
           </div>
-          <span class="roadmap-state in-progress">В работе</span>
+          <span class="roadmap-state complete">Готово</span>
         </div>
-        <div class="roadmap-item">
+        <div class="roadmap-item current">
           <span class="roadmap-number">02</span>
           <div class="roadmap-copy">
             <strong>Доменная модель и Demo Gateway</strong>
             <span>Счета, инструменты, позиции и демонстрационные данные</span>
           </div>
-          <span class="roadmap-state planned">Запланировано</span>
+          <span class="roadmap-state in-progress">Следующий этап</span>
         </div>
         <div class="roadmap-item">
           <span class="roadmap-number">03</span>

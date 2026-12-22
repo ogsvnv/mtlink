@@ -2,7 +2,7 @@
 
 **Версия:** 1.1  
 **Дата:** 23 декабря 2026 г.  
-**Статус:** активен этап 0 — создание ядра MT Link.
+**Статус:** этап 0 завершён; следующий этап — доменная модель и Demo Gateway.
 
 ## 1. Цель
 
@@ -39,22 +39,22 @@ Django управляет пользователями, счетами, стра
 
 ## 3. Этапы
 
-### Этап 0. Основа платформы MT Link — ACTIVE
+### Этап 0. Основа платформы MT Link — DONE
 
 Цель: создать запускаемый backend/frontend проект с базой данных, окружением разработки и CI.
 
-- [ ] Django + DRF, конфигурация через environment.
-- [ ] Svelte + TypeScript, базовый dashboard.
-- [ ] PostgreSQL и Docker Compose.
-- [ ] `.env.example` и безопасные настройки.
-- [ ] Пользовательская модель с UUID.
-- [ ] Health/readiness endpoints.
-- [ ] Backend/frontend checks в GitHub Actions.
-- [ ] Документация локального запуска.
+- [x] Django + DRF, конфигурация через environment.
+- [x] Svelte + TypeScript, базовый dashboard.
+- [x] PostgreSQL и Docker Compose.
+- [x] `.env.example` и безопасные настройки.
+- [x] Пользовательская модель с UUID.
+- [x] Health/readiness endpoints.
+- [x] Backend/frontend checks в GitHub Actions.
+- [x] Документация локального запуска.
 
-**Выход:** проект запускается локально; backend подключается к PostgreSQL; frontend обращается к API; тесты, проверки миграций и production build проходят в CI.
+**Выход — выполнен:** Docker Compose запускает PostgreSQL, Django API и Svelte frontend. Проверены `manage.py check`, `makemigrations --check`, четыре backend-теста, Svelte type-check без ошибок/предупреждений, production build и ответы health/readiness.
 
-### Этап 1. Доменная модель и Demo Gateway
+### Этап 1. Доменная модель и Demo Gateway — NEXT
 
 - [ ] Модели Broker, TradingAccount и AccountConnection.
 - [ ] Нормализованные AccountSnapshot, Instrument, Quote, Position, Order и Deal.
@@ -179,8 +179,8 @@ Django управляет пользователями, счетами, стра
 
 - [x] Изучены AGENTS.md, README, спецификация, архитектура и API.
 - [x] Решено: сначала ядро MT Link и Demo Gateway, затем реальные адаптеры.
-- [ ] Завершить Django/Svelte scaffold, Compose и CI.
-- [ ] Реализовать доменную модель и Demo Gateway.
+- [x] Завершить Django/Svelte scaffold, Compose и CI.
+- [ ] Реализовать доменную модель и Demo Gateway (Issue #4).
 - [ ] Реализовать кабинет счетов и мониторинг.
 
 **Ближайший результат:** запускаемый MT Link с Django, Svelte, PostgreSQL, dashboard и CI.
