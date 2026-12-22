@@ -19,6 +19,7 @@ class TradingInstrumentSerializer(serializers.ModelSerializer):
             "digits",
             "point",
             "contract_size",
+            "is_active",
         )
         read_only_fields = fields
 
@@ -28,5 +29,21 @@ class QuoteSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Quote
-        fields = ("id", "symbol", "bid", "ask", "source", "observed_at")
+        fields = (
+            "id",
+            "symbol",
+            "source",
+            "bid",
+            "ask",
+            "observed_at",
+        )
         read_only_fields = fields
+
+
+class MarketBarSerializer(serializers.Serializer):
+    time = serializers.DateTimeField()
+    open = serializers.DecimalField(max_digits=24, decimal_places=10)
+    high = serializers.DecimalField(max_digits=24, decimal_places=10)
+    low = serializers.DecimalField(max_digits=24, decimal_places=10)
+    close = serializers.DecimalField(max_digits=24, decimal_places=10)
+    volume = serializers.DecimalField(max_digits=24, decimal_places=8)

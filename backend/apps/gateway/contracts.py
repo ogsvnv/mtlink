@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Protocol
 
 from apps.accounts.models import AccountSnapshot, TradingAccount
@@ -12,6 +13,8 @@ class GatewayCapabilities:
     account_info: bool = False
     instruments: bool = False
     quotes: bool = False
+    historical_data: bool = False
+    synthetic_data: bool = False
     positions: bool = False
     orders: bool = False
     deal_history: bool = False
@@ -25,6 +28,16 @@ class GatewayHealth:
     checked_at: datetime
     source: str
     error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class MarketBar:
+    time: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal
 
 
 class BrokerGateway(Protocol):
@@ -44,6 +57,16 @@ class BrokerGateway(Protocol):
     ) -> list[TradingInstrument]: ...
 
     def list_quotes(self, account: TradingAccount) -> list[Quote]: ...
+
+    def list_bars(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[MarketBar]: ...
 
     def list_positions(self, account: TradingAccount) -> list[Position]: ...
 
