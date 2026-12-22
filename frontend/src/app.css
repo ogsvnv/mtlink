@@ -102,6 +102,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .roadmap-item { display: flex; min-height: 65px; align-items: center; gap: 15px; padding: 11px 17px; border-bottom: 1px solid rgba(133,155,184,.11); }
 .roadmap-item:last-child { border-bottom: 0; }
 .roadmap-item.current { background: rgba(84,212,178,.035); }
+.roadmap-item.completed .roadmap-number, .roadmap-state.complete { color: #70dabc; }
 .roadmap-number { color: #65768f; font-size: 11px; font-weight: 800; }
 .current .roadmap-number { color: #67d9ba; }
 .roadmap-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; }
