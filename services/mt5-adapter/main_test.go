@@ -61,7 +61,7 @@ func TestPrivateAPIAcceptsValidBearerToken(t *testing.T) {
 func TestMissingSessionReturnsNotFound(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodGet,
-		"/v1/sessions/123456/account?server=AlfaForex-Demo",
+		"/v1/sessions/123456/account?server=test-server",
 		nil,
 	)
 	request.Header.Set("Authorization", "Bearer test-internal-token")
@@ -95,7 +95,7 @@ func TestConnectRejectsUnknownJSONFields(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/v1/sessions",
-		bytes.NewBufferString(`{"login":123456,"password":"secret","server":"AlfaForex-Demo","unexpected":true}`),
+		bytes.NewBufferString(`{"login":123456,"password":"secret","server":"test-server","unexpected":true}`),
 	)
 	request.Header.Set("Authorization", "Bearer test-internal-token")
 	request.Header.Set("Content-Type", "application/json")
@@ -111,7 +111,7 @@ func TestConnectRejectsUnknownJSONFields(t *testing.T) {
 func TestDealsRejectsInvalidTimeRange(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodGet,
-		"/v1/sessions/123456/deals?server=AlfaForex-Demo&from=2026-12-23T12:00:00Z&to=2026-12-22T12:00:00Z",
+		"/v1/sessions/123456/deals?server=test-server&from=2026-12-23T12:00:00Z&to=2026-12-22T12:00:00Z",
 		nil,
 	)
 	request.Header.Set("Authorization", "Bearer test-internal-token")
@@ -127,7 +127,7 @@ func TestDealsRejectsInvalidTimeRange(t *testing.T) {
 func TestTradingMethodIsNotExposed(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
-		"/v1/sessions/123456/positions?server=AlfaForex-Demo",
+		"/v1/sessions/123456/positions?server=test-server",
 		strings.NewReader(`{}`),
 	)
 	request.Header.Set("Authorization", "Bearer test-internal-token")
