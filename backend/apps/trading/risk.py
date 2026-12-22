@@ -9,6 +9,7 @@ from apps.market.models import Quote
 from apps.trading.models import (
     AccountRiskState,
     AuditEvent,
+    Order,
     Position,
     RiskProfile,
     TradeRequest,
@@ -47,6 +48,18 @@ class RiskManager:
                 "quotes_not_supported",
                 "The configured gateway does not provide executable quotes.",
             )
+        if (
+            trade_request.operation in (
+                TradeRequest.Operation.PLACE_PENDING_ORDER,
+                TradeRequest.Operation.MODIFY_PENDING_ORDER,
+                TradeRequest.Operation.CANCEL_PENDING_ORDER,
+            )
+            and not gateway.capabilities.orders
+        ):
+            return self._reject(
+                "orders_not_supported",
+                "The configured gateway does not support pending orders.",
+            )
         if not gateway.capabilities.positions:
             return self._reject(
                 "positions_not_supported",
@@ -55,6 +68,8 @@ class RiskManager:
 
         if trade_request.operation == TradeRequest.Operation.CLOSE_POSITION:
             return self._evaluate_close(trade_request)
+        if trade_request.operation == TradeRequest.Operation.CANCEL_PENDING_ORDER:
+            return self._evaluate_cancel_pending_order(trade_request)
 
         if not profile.trading_enabled:
             return self._reject(
@@ -73,6 +88,12 @@ class RiskManager:
         )
         if account_limit_decision is not None:
             return account_limit_decision
+
+        if trade_request.operation in (
+            TradeRequest.Operation.PLACE_PENDING_ORDER,
+            TradeRequest.Operation.MODIFY_PENDING_ORDER,
+        ):
+            return self._evaluate_pending_order(trade_request, profile)
 
         instrument = trade_request.instrument
         if instrument is None or not instrument.is_active:
@@ -229,6 +250,225 @@ class RiskManager:
             details={
                 "symbol": instrument.symbol,
                 "volume": str(volume),
+                "spread_points": str(spread_points),
+                "required_margin": str(required_margin),
+            },
+        )
+
+    def _evaluate_cancel_pending_order(
+        self,
+        trade_request: TradeRequest,
+    ) -> RiskDecision:
+        order = trade_request.order
+        if (
+            order is None
+            or order.account_id != trade_request.account_id
+            or order.status != Order.Status.PENDING
+        ):
+            return self._reject(
+                "order_unavailable",
+                "Only an active pending order can be cancelled.",
+            )
+        return RiskDecision(
+            approved=True,
+            code="approved",
+            message="The cancellation request passed validation.",
+            details={
+                "order_id": str(order.pk),
+                "order_status": order.status,
+                "trading_halt_ignored": True,
+            },
+        )
+
+    def _evaluate_pending_order(
+        self,
+        trade_request: TradeRequest,
+        profile: RiskProfile,
+    ) -> RiskDecision:
+        instrument = trade_request.instrument
+        if instrument is None or not instrument.is_active:
+            return self._reject(
+                "instrument_unavailable",
+                "The selected instrument is not available.",
+            )
+        if instrument.broker_id != trade_request.account.broker_id:
+            return self._reject(
+                "instrument_broker_mismatch",
+                "The instrument does not belong to this account broker.",
+            )
+        if (
+            profile.allowed_symbols
+            and instrument.symbol not in profile.allowed_symbols
+        ):
+            return self._reject(
+                "instrument_not_allowed",
+                "The instrument is not allowed by the risk profile.",
+                {"symbol": instrument.symbol},
+            )
+        if trade_request.order_type not in (
+            Order.OrderType.LIMIT,
+            Order.OrderType.STOP,
+        ):
+            return self._reject(
+                "unsupported_order_type",
+                "Only LIMIT and STOP pending orders are supported.",
+            )
+
+        if (
+            trade_request.operation == TradeRequest.Operation.MODIFY_PENDING_ORDER
+            and (
+                trade_request.order is None
+                or trade_request.order.account_id != trade_request.account_id
+                or trade_request.order.status != Order.Status.PENDING
+            )
+        ):
+            return self._reject(
+                "order_unavailable",
+                "Only an active pending order can be modified.",
+            )
+
+        volume_error = self._validate_volume(instrument, trade_request.volume)
+        if volume_error:
+            return volume_error
+        if trade_request.volume > profile.max_order_volume:
+            return self._reject(
+                "max_order_volume_exceeded",
+                "The requested volume exceeds the account risk limit.",
+                {
+                    "limit": str(profile.max_order_volume),
+                    "requested": str(trade_request.volume),
+                },
+            )
+        if trade_request.price is None or trade_request.price <= 0:
+            return self._reject(
+                "invalid_order_price",
+                "A positive pending order price is required.",
+            )
+
+        quote = Quote.objects.select_for_update().filter(
+            account=trade_request.account,
+            instrument=instrument,
+        ).first()
+        if quote is None:
+            return self._reject(
+                "quote_unavailable",
+                "No quote is available for the selected instrument.",
+            )
+        quote_age = timezone.now() - quote.observed_at
+        if quote_age > timedelta(seconds=profile.max_quote_age_seconds):
+            return self._reject(
+                "quote_stale",
+                "The latest quote is too old to place or modify an order.",
+                {"age_seconds": int(quote_age.total_seconds())},
+            )
+        if quote.bid <= 0 or quote.ask <= 0:
+            return self._reject(
+                "invalid_quote",
+                "The current quote contains a non-positive price.",
+            )
+
+        spread_points = (quote.ask - quote.bid) / instrument.point
+        if spread_points > Decimal(profile.max_spread_points):
+            return self._reject(
+                "max_spread_exceeded",
+                "The current spread exceeds the account risk limit.",
+                {
+                    "limit_points": profile.max_spread_points,
+                    "current_points": str(spread_points),
+                },
+            )
+
+        if trade_request.side not in (Order.Side.BUY, Order.Side.SELL):
+            return self._reject(
+                "invalid_order_side",
+                "The pending order side is invalid.",
+            )
+        is_buy = trade_request.side == Order.Side.BUY
+        if trade_request.order_type == Order.OrderType.LIMIT:
+            invalid_price = (
+                trade_request.price >= quote.ask
+                if is_buy
+                else trade_request.price <= quote.bid
+            )
+            expected = "below Ask" if is_buy else "above Bid"
+        else:
+            invalid_price = (
+                trade_request.price <= quote.ask
+                if is_buy
+                else trade_request.price >= quote.bid
+            )
+            expected = "above Ask" if is_buy else "below Bid"
+        if invalid_price:
+            return self._reject(
+                "invalid_pending_order_price",
+                f"{trade_request.side.upper()} {trade_request.order_type.upper()} price must be {expected}.",
+                {
+                    "price": str(trade_request.price),
+                    "bid": str(quote.bid),
+                    "ask": str(quote.ask),
+                },
+            )
+
+        if profile.require_stop_loss and trade_request.stop_loss is None:
+            return self._reject(
+                "stop_loss_required",
+                "A Stop Loss is required by the account risk profile.",
+            )
+        if profile.require_take_profit and trade_request.take_profit is None:
+            return self._reject(
+                "take_profit_required",
+                "A Take Profit is required by the account risk profile.",
+            )
+        if trade_request.stop_loss is not None:
+            invalid_stop = (
+                trade_request.stop_loss >= trade_request.price
+                if is_buy
+                else trade_request.stop_loss <= trade_request.price
+            )
+            if invalid_stop:
+                return self._reject(
+                    "invalid_stop_loss",
+                    "Stop Loss must be beyond the pending entry price in the loss direction.",
+                )
+        if trade_request.take_profit is not None:
+            invalid_target = (
+                trade_request.take_profit <= trade_request.price
+                if is_buy
+                else trade_request.take_profit >= trade_request.price
+            )
+            if invalid_target:
+                return self._reject(
+                    "invalid_take_profit",
+                    "Take Profit must be beyond the pending entry price in the profit direction.",
+                )
+
+        snapshot = trade_request.account.snapshots.order_by("-observed_at").first()
+        required_margin = (
+            trade_request.volume
+            * instrument.contract_size
+            * trade_request.price
+            / Decimal(trade_request.account.leverage or 1)
+        )
+        if snapshot is None or required_margin > snapshot.free_margin:
+            return self._reject(
+                "insufficient_free_margin",
+                "There is not enough free margin for this pending order.",
+                {
+                    "required_margin": str(required_margin),
+                    "free_margin": str(snapshot.free_margin) if snapshot else None,
+                },
+            )
+
+        return RiskDecision(
+            approved=True,
+            code="approved",
+            message="The pending order passed all risk checks.",
+            details={
+                "symbol": instrument.symbol,
+                "side": trade_request.side,
+                "order_type": trade_request.order_type,
+                "volume": str(trade_request.volume),
+                "price": str(trade_request.price),
                 "spread_points": str(spread_points),
                 "required_margin": str(required_margin),
             },

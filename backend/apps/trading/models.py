@@ -263,6 +263,9 @@ class TradeRequest(UUIDTimeStampedModel):
         MARKET_BUY = "market_buy", "Market Buy"
         MARKET_SELL = "market_sell", "Market Sell"
         CLOSE_POSITION = "close_position", "Close Position"
+        PLACE_PENDING_ORDER = "place_pending_order", "Place Pending Order"
+        MODIFY_PENDING_ORDER = "modify_pending_order", "Modify Pending Order"
+        CANCEL_PENDING_ORDER = "cancel_pending_order", "Cancel Pending Order"
 
     class Source(models.TextChoices):
         MANUAL = "manual", "Manual"
@@ -299,11 +302,30 @@ class TradeRequest(UUIDTimeStampedModel):
         null=True,
         blank=True,
     )
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.SET_NULL,
+        related_name="trade_requests",
+        null=True,
+        blank=True,
+    )
     operation = models.CharField(max_length=24, choices=Operation.choices)
     source = models.CharField(
         max_length=12,
         choices=Source.choices,
         default=Source.MANUAL,
+    )
+    side = models.CharField(max_length=4, choices=Order.Side.choices, blank=True)
+    order_type = models.CharField(
+        max_length=16,
+        choices=Order.OrderType.choices,
+        blank=True,
+    )
+    price = models.DecimalField(
+        max_digits=24,
+        decimal_places=10,
+        null=True,
+        blank=True,
     )
     volume = models.DecimalField(max_digits=20, decimal_places=8)
     stop_loss = models.DecimalField(

@@ -231,6 +231,123 @@ class DemoGateway:
         )
 
     @transaction.atomic
+    def place_pending_order(
+        self,
+        account: TradingAccount,
+        instrument: TradingInstrument,
+        side: str,
+        order_type: str,
+        volume: Decimal,
+        price: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+        request_id: str,
+    ) -> GatewayExecutionResult:
+        self._validate_account(account)
+        if (
+            instrument.broker_id != account.broker_id
+            or not instrument.is_active
+            or side not in (Order.Side.BUY, Order.Side.SELL)
+            or order_type not in (Order.OrderType.LIMIT, Order.OrderType.STOP)
+            or volume <= 0
+            or price <= 0
+        ):
+            raise GatewayUnavailable("The requested pending order is invalid.")
+
+        order = Order.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id=f"DEMO-ORD-{request_id[:12].upper()}",
+            side=side,
+            order_type=order_type,
+            status=Order.Status.PENDING,
+            volume=volume,
+            price=price,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            created_at_broker=timezone.now(),
+        )
+        return GatewayExecutionResult(
+            status="filled",
+            external_id=order.external_id,
+            details={
+                "order_id": str(order.pk),
+                "order_status": order.status,
+                "volume": str(order.volume),
+                "price": str(order.price),
+            },
+        )
+
+    @transaction.atomic
+    def modify_pending_order(
+        self,
+        account: TradingAccount,
+        order: Order,
+        volume: Decimal,
+        price: Decimal,
+        stop_loss: Decimal | None,
+        take_profit: Decimal | None,
+    ) -> GatewayExecutionResult:
+        self._validate_account(account)
+        order = Order.objects.select_for_update().filter(
+            pk=order.pk,
+            account=account,
+        ).first()
+        if order is None or order.status != Order.Status.PENDING:
+            raise GatewayUnavailable("Only an active pending order can be modified.")
+        if volume <= 0 or price <= 0:
+            raise GatewayUnavailable("Pending order volume and price must be positive.")
+
+        order.volume = volume
+        order.price = price
+        order.stop_loss = stop_loss
+        order.take_profit = take_profit
+        order.save(
+            update_fields=(
+                "volume",
+                "price",
+                "stop_loss",
+                "take_profit",
+                "updated_at",
+            )
+        )
+        return GatewayExecutionResult(
+            status="filled",
+            external_id=order.external_id,
+            details={
+                "order_id": str(order.pk),
+                "order_status": order.status,
+                "volume": str(order.volume),
+                "price": str(order.price),
+            },
+        )
+
+    @transaction.atomic
+    def cancel_pending_order(
+        self,
+        account: TradingAccount,
+        order: Order,
+    ) -> GatewayExecutionResult:
+        self._validate_account(account)
+        order = Order.objects.select_for_update().filter(
+            pk=order.pk,
+            account=account,
+        ).first()
+        if order is None or order.status != Order.Status.PENDING:
+            raise GatewayUnavailable("Only an active pending order can be cancelled.")
+
+        order.status = Order.Status.CANCELLED
+        order.save(update_fields=("status", "updated_at"))
+        return GatewayExecutionResult(
+            status="filled",
+            external_id=order.external_id,
+            details={
+                "order_id": str(order.pk),
+                "order_status": order.status,
+            },
+        )
+
+    @transaction.atomic
     def close_position(
         self,
         account: TradingAccount,
