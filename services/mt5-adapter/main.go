@@ -14,8 +14,8 @@ import (
 	"os/signal"
 	"sort"
 	"strconv"
-	"sync"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -118,14 +118,11 @@ type positionResponse struct {
 }
 
 type orderResponse struct {
-	Ticket  int64     `json:"ticket"`
-	Symbol  string    `json:"symbol"`
-	Type    string    `json:"type"`
-	Status  int       `json:"status"`
-	Volume  float64   `json:"volume"`
-	Price   float64   `json:"price"`
-	Comment string    `json:"comment"`
-	Created time.Time `json:"created_at"`
+	Ticket int64   `json:"ticket"`
+	Symbol string  `json:"symbol"`
+	Type   string  `json:"type"`
+	Volume float64 `json:"volume"`
+	Price  float64 `json:"price"`
 }
 
 type dealResponse struct {
@@ -180,7 +177,7 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -503,14 +500,11 @@ func (s *apiServer) orders(w http.ResponseWriter, r *http.Request) {
 	result := make([]orderResponse, 0, len(orders))
 	for _, order := range orders {
 		result = append(result, orderResponse{
-			Ticket:  order.Ticket,
-			Symbol:  order.Symbol,
-			Type:    orderTypeName(order.Type),
-			Status:  order.Status,
-			Volume:  order.Volume,
-			Price:   order.Price,
-			Comment: order.Comment,
-			Created: order.Time,
+			Ticket: order.Ticket,
+			Symbol: order.Symbol,
+			Type:   orderTypeName(order.Type),
+			Volume: order.Volume,
+			Price:  order.Price,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": result})
