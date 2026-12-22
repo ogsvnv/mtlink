@@ -86,6 +86,7 @@ class TradeRequestAdmin(admin.ModelAdmin):
         "user",
         "account",
         "operation",
+        "order",
         "volume",
         "status",
         "risk_code",

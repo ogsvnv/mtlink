@@ -13,6 +13,7 @@ from apps.trading.models import (
     AccountRiskState,
     AuditEvent,
     Deal,
+    Order,
     Position,
     RiskProfile,
     TradeRequest,
@@ -803,6 +804,383 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(response.data["max_drawdown_percent"], "12.5000")
         self.assertTrue(response.data["require_stop_loss"])
         self.assertFalse(response.data["require_take_profit"])
+
+
+    def test_pending_limit_order_is_created_through_risk_manager(self):
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+                "stop_loss": "1.07000",
+                "take_profit": "1.09000",
+            },
+            key="pending-limit-create",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        order = Order.objects.get(pk=response.data["order"])
+        self.assertEqual(order.status, Order.Status.PENDING)
+        self.assertEqual(order.order_type, Order.OrderType.LIMIT)
+        self.assertEqual(order.price, Decimal("1.08000"))
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                trade_request_id=response.data["id"],
+                event_type="trade_executed",
+            ).exists()
+        )
+
+    def test_pending_stop_order_sell_uses_below_bid_price(self):
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "sell",
+                "order_type": "stop",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-sell-stop",
+        )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        order = Order.objects.get(pk=response.data["order"])
+        self.assertEqual(order.side, Order.Side.SELL)
+        self.assertEqual(order.status, Order.Status.PENDING)
+
+    def test_pending_limit_order_with_wrong_side_of_market_is_rejected(self):
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.09000",
+            },
+            key="pending-invalid-limit",
+        )
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "invalid_pending_order_price",
+        )
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+
+    def test_stop_limit_order_type_is_explicitly_unsupported(self):
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "stop_limit",
+                "volume": "0.10",
+                "price": "1.09000",
+            },
+            key="pending-stop-limit",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+
+    def test_pending_order_volume_limit_is_enforced(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_order_volume=Decimal("0.05")
+        )
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-volume-limit",
+        )
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "max_order_volume_exceeded",
+        )
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+
+    def test_pending_order_respects_daily_loss_limit(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            max_daily_loss=Decimal("10.00")
+        )
+        first = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-loss-baseline",
+        )
+        self.assertEqual(first.data["status"], TradeRequest.Status.FILLED)
+
+        snapshot = self.account.snapshots.first()
+        snapshot.equity -= Decimal("10.00")
+        snapshot.save(update_fields=("equity",))
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-daily-loss",
+        )
+
+        self.assertEqual(
+            response.data["risk_code"],
+            "daily_loss_limit_exceeded",
+        )
+        self.assertTrue(RiskProfile.objects.get(account=self.account).is_halted)
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 1)
+
+    def test_pending_order_requires_protective_levels(self):
+        RiskProfile.objects.filter(account=self.account).update(
+            require_stop_loss=True,
+            require_take_profit=True,
+        )
+        response = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+                "stop_loss": "1.07000",
+            },
+            key="pending-required-protection",
+        )
+
+        self.assertEqual(response.data["risk_code"], "take_profit_required")
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+
+    def test_pending_order_can_be_modified(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-modify-create",
+        )
+        order_id = created.data["order"]
+
+        modified = self.submit(
+            {
+                "operation": "modify_pending_order",
+                "order_id": order_id,
+                "volume": "0.20",
+                "price": "1.08100",
+                "stop_loss": "1.07000",
+                "take_profit": "1.09000",
+            },
+            key="pending-modify",
+        )
+
+        self.assertEqual(modified.data["status"], TradeRequest.Status.FILLED)
+        order = Order.objects.get(pk=order_id)
+        self.assertEqual(order.volume, Decimal("0.20"))
+        self.assertEqual(order.price, Decimal("1.08100"))
+        self.assertEqual(order.stop_loss, Decimal("1.07000"))
+        self.assertEqual(order.take_profit, Decimal("1.09000"))
+
+    def test_pending_order_modification_can_clear_protective_prices(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+                "stop_loss": "1.07000",
+            },
+            key="pending-clear-create",
+        )
+        order_id = created.data["order"]
+
+        modified = self.submit(
+            {
+                "operation": "modify_pending_order",
+                "order_id": order_id,
+                "stop_loss": None,
+            },
+            key="pending-clear-stop",
+        )
+
+        self.assertEqual(modified.data["status"], TradeRequest.Status.FILLED)
+        self.assertIsNone(Order.objects.get(pk=order_id).stop_loss)
+
+    def test_pending_order_cancel_is_available_during_halt(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-cancel-create",
+        )
+        order_id = created.data["order"]
+        self.client.post(
+            f"/api/v1/accounts/{self.account.pk}/risk/halt/",
+            {"reason": "Emergency stop"},
+            format="json",
+        )
+
+        cancelled = self.submit(
+            {
+                "operation": "cancel_pending_order",
+                "order_id": order_id,
+            },
+            key="pending-cancel",
+        )
+
+        self.assertEqual(cancelled.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(
+            Order.objects.get(pk=order_id).status,
+            Order.Status.CANCELLED,
+        )
+
+    def test_pending_order_modification_is_blocked_during_halt(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-halt-modify-create",
+        )
+        order_id = created.data["order"]
+        self.client.post(
+            f"/api/v1/accounts/{self.account.pk}/risk/halt/",
+            {"reason": "Emergency stop"},
+            format="json",
+        )
+
+        response = self.submit(
+            {
+                "operation": "modify_pending_order",
+                "order_id": order_id,
+                "price": "1.08100",
+            },
+            key="pending-halt-modify",
+        )
+
+        self.assertEqual(response.data["risk_code"], "trading_halted")
+        self.assertEqual(
+            Order.objects.get(pk=order_id).price,
+            Decimal("1.08000"),
+        )
+
+    def test_pending_order_cancel_is_idempotent(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-idempotent-create",
+        )
+        order_id = created.data["order"]
+        payload = {
+            "operation": "cancel_pending_order",
+            "order_id": order_id,
+        }
+
+        first = self.submit(payload, key="pending-idempotent-cancel")
+        second = self.submit(payload, key="pending-idempotent-cancel")
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.data["id"], second.data["id"])
+        self.assertEqual(
+            Order.objects.filter(
+                account=self.account,
+                status=Order.Status.CANCELLED,
+            ).count(),
+            1,
+        )
+
+    def test_pending_order_cannot_be_modified_after_cancellation(self):
+        created = self.submit(
+            {
+                "operation": "place_pending_order",
+                "symbol": "EURUSD",
+                "side": "buy",
+                "order_type": "limit",
+                "volume": "0.10",
+                "price": "1.08000",
+            },
+            key="pending-inactive-create",
+        )
+        order_id = created.data["order"]
+        self.submit(
+            {
+                "operation": "cancel_pending_order",
+                "order_id": order_id,
+            },
+            key="pending-inactive-cancel",
+        )
+
+        response = self.submit(
+            {
+                "operation": "modify_pending_order",
+                "order_id": order_id,
+                "price": "1.08100",
+            },
+            key="pending-inactive-modify",
+        )
+
+        self.assertEqual(response.data["risk_code"], "order_unavailable")
+
+    def test_pending_order_gateway_failure_does_not_leave_an_order(self):
+        from apps.gateway.exceptions import GatewayUnavailable
+
+        with patch(
+            "apps.gateway.demo.DemoGateway.place_pending_order",
+            side_effect=GatewayUnavailable("Demo order failure"),
+        ):
+            response = self.submit(
+                {
+                    "operation": "place_pending_order",
+                    "symbol": "EURUSD",
+                    "side": "buy",
+                    "order_type": "limit",
+                    "volume": "0.10",
+                    "price": "1.08000",
+                },
+                key="pending-gateway-failure",
+            )
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.FAILED)
+        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
 
     def test_new_risk_profile_defaults_to_disabled(self):
         self.account.risk_profile.delete()
