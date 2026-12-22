@@ -498,10 +498,6 @@ func (s *apiServer) orders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
-	worker, ok := s.worker(w, r)
-	if !ok {
-		return
-	}
 	from, err := parseTime(r.URL.Query().Get("from"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_from", "from must be an RFC3339 timestamp")
@@ -520,6 +516,10 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
 	ctx, cancel := requestContext(r)
 	defer cancel()
 	deals, err := worker.Deals(ctx, from, to)
