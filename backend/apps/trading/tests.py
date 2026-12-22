@@ -853,6 +853,7 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(order.status, Order.Status.PENDING)
 
     def test_pending_limit_order_with_wrong_side_of_market_is_rejected(self):
+        existing_orders = Order.objects.filter(account=self.account).count()
         response = self.submit(
             {
                 "operation": "place_pending_order",
@@ -869,9 +870,13 @@ class TradeRequestApiTests(TestCase):
             response.data["risk_code"],
             "invalid_pending_order_price",
         )
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders,
+        )
 
     def test_stop_limit_order_type_is_explicitly_unsupported(self):
+        existing_orders = Order.objects.filter(account=self.account).count()
         response = self.submit(
             {
                 "operation": "place_pending_order",
@@ -885,7 +890,10 @@ class TradeRequestApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders,
+        )
 
     def test_pending_order_rejects_invalid_instrument_specification(self):
         instrument = TradingInstrument.objects.get(
@@ -918,6 +926,7 @@ class TradeRequestApiTests(TestCase):
                 instrument.save(update_fields=(field,))
 
     def test_pending_order_volume_limit_is_enforced(self):
+        existing_orders = Order.objects.filter(account=self.account).count()
         RiskProfile.objects.filter(account=self.account).update(
             max_order_volume=Decimal("0.05")
         )
@@ -937,9 +946,13 @@ class TradeRequestApiTests(TestCase):
             response.data["risk_code"],
             "max_order_volume_exceeded",
         )
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders,
+        )
 
     def test_pending_order_respects_daily_loss_limit(self):
+        existing_orders = Order.objects.filter(account=self.account).count()
         RiskProfile.objects.filter(account=self.account).update(
             max_daily_loss=Decimal("10.00")
         )
@@ -955,6 +968,10 @@ class TradeRequestApiTests(TestCase):
             key="pending-loss-baseline",
         )
         self.assertEqual(first.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders + 1,
+        )
 
         snapshot = self.account.snapshots.first()
         snapshot.equity -= Decimal("10.00")
@@ -976,9 +993,13 @@ class TradeRequestApiTests(TestCase):
             "daily_loss_limit_exceeded",
         )
         self.assertTrue(RiskProfile.objects.get(account=self.account).is_halted)
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 1)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders + 1,
+        )
 
     def test_pending_order_requires_protective_levels(self):
+        existing_orders = Order.objects.filter(account=self.account).count()
         RiskProfile.objects.filter(account=self.account).update(
             require_stop_loss=True,
             require_take_profit=True,
@@ -997,7 +1018,10 @@ class TradeRequestApiTests(TestCase):
         )
 
         self.assertEqual(response.data["risk_code"], "take_profit_required")
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders,
+        )
 
     def test_pending_order_can_be_modified(self):
         created = self.submit(
@@ -1193,6 +1217,7 @@ class TradeRequestApiTests(TestCase):
     def test_pending_order_gateway_failure_does_not_leave_an_order(self):
         from apps.gateway.exceptions import GatewayUnavailable
 
+        existing_orders = Order.objects.filter(account=self.account).count()
         with patch(
             "apps.gateway.demo.DemoGateway.place_pending_order",
             side_effect=GatewayUnavailable("Demo order failure"),
@@ -1210,7 +1235,10 @@ class TradeRequestApiTests(TestCase):
             )
 
         self.assertEqual(response.data["status"], TradeRequest.Status.FAILED)
-        self.assertEqual(Order.objects.filter(account=self.account).count(), 0)
+        self.assertEqual(
+            Order.objects.filter(account=self.account).count(),
+            existing_orders,
+        )
 
     def test_new_risk_profile_defaults_to_disabled(self):
         self.account.risk_profile.delete()
