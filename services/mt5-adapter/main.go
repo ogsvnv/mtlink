@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"sort"
 	"strconv"
+	"sync"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,8 @@ type apiServer struct {
 	pool          *workers.Pool
 	directory     *mtapi.DirectoryCache
 	tlsServerName string
+	mu            sync.Mutex
+	connecting    map[workers.Key]struct{}
 }
 
 type apiError struct {
@@ -207,6 +210,7 @@ func newHandler(
 		pool:          pool,
 		directory:     directory,
 		tlsServerName: tlsServerName,
+		connecting:    make(map[workers.Key]struct{}),
 	}
 
 	protected := http.NewServeMux()
@@ -277,14 +281,29 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := workers.Key{Login: input.Login, Server: input.Server}
+	s.mu.Lock()
+	if _, pending := s.connecting[key]; pending {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "session_connecting", "a connection attempt for this account is already in progress")
+		return
+	}
 	if _, exists := s.pool.Get(key); exists {
+		s.mu.Unlock()
 		writeError(w, http.StatusConflict, "session_exists", "disconnect the existing session before reconnecting with new credentials")
 		return
 	}
-	if s.pool.Len() >= maxActiveSessions {
+	if s.pool.Len()+len(s.connecting) >= maxActiveSessions {
+		s.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "session_limit", "maximum number of active sessions reached")
 		return
 	}
+	s.connecting[key] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.connecting, key)
+		s.mu.Unlock()
+	}()
 
 	// Go's TLS defaults keep certificate and hostname verification enabled.
 	// ServerName only changes the hostname checked against the certificate.
