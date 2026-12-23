@@ -44,17 +44,23 @@ class TradingInstrument(UUIDTimeStampedModel):
     min_volume = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="0.01",
+        null=True,
+        blank=True,
+        default=None,
     )
     max_volume = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="100",
+        null=True,
+        blank=True,
+        default=None,
     )
     volume_step = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="0.01",
+        null=True,
+        blank=True,
+        default=None,
     )
     is_active = models.BooleanField(default=True)
 
