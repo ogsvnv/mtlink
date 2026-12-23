@@ -140,8 +140,13 @@ class MarketBarsApiTests(TestCase):
             "No gateway is registered for adapter 'missing-adapter'.",
         )
 
-    @patch("apps.market.views.get_gateway", side_effect=GatewayUnavailable("MT5 adapter is not configured."))
-    def test_market_api_returns_underlying_safe_gateway_diagnostic(self, get_gateway):
+    @patch(
+        "apps.market.views.get_gateway",
+        side_effect=GatewayUnavailable("MT5 adapter is not configured."),
+    )
+    def test_market_api_returns_underlying_safe_gateway_diagnostic(
+        self, get_gateway
+    ):
         response = self.get_bars()
 
         self.assertEqual(response.status_code, 503)
