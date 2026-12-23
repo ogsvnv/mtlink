@@ -12,14 +12,18 @@ from apps.accounts.models import (
 class BrokerServerInline(admin.TabularInline):
     model = BrokerServer
     extra = 0
+    fields = (
+        "name", "is_demo", "is_default", "ws_host", "tls_server_name",
+        "server_time_offset_seconds", "is_active",
+    )
 
 
 @admin.register(Broker)
 class BrokerAdmin(admin.ModelAdmin):
     inlines = (BrokerServerInline,)
-    list_display = ("name", "slug", "adapter_key", "is_active")
+    list_display = ("name", "slug", "adapter_key", "web_terminal_url", "is_active")
     list_filter = ("is_active",)
-    search_fields = ("name", "slug")
+    search_fields = ("name", "slug", "web_terminal_url")
 
 
 @admin.register(TradingAccount)

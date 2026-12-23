@@ -2,9 +2,10 @@ from dataclasses import dataclass
 from datetime import timedelta, timezone as dt_timezone
 from decimal import Decimal
 
+from apps.accounts.models import TradingAccount
+
 from django.utils import timezone
 
-from apps.accounts.models import TradingAccount
 from apps.market.models import Quote
 from apps.trading.models import (
     AccountRiskState,
@@ -33,10 +34,13 @@ class RiskManager:
         account = trade_request.account
         profile = RiskProfile.objects.select_for_update().get(account=account)
 
-        if account.environment != TradingAccount.Environment.DEMO:
+        if (
+            account.environment == TradingAccount.Environment.REAL
+            and account.broker.adapter_key != "mt5"
+        ):
             return self._reject(
-                "demo_only",
-                "Trading is currently available only for Demo accounts.",
+                "real_account_gateway_unsupported",
+                "This gateway cannot execute real-account trades.",
             )
         if not gateway.capabilities.trading:
             return self._reject(
@@ -59,6 +63,15 @@ class RiskManager:
             return self._reject(
                 "orders_not_supported",
                 "The configured gateway does not support pending orders.",
+            )
+
+        if (
+            trade_request.operation == TradeRequest.Operation.MODIFY_PENDING_ORDER
+            and not gateway.capabilities.pending_order_modification
+        ):
+            return self._reject(
+                "pending_order_modification_not_supported",
+                "The configured gateway cannot safely modify pending orders.",
             )
         if not gateway.capabilities.positions:
             return self._reject(
@@ -233,14 +246,20 @@ class RiskManager:
             / Decimal(account.leverage or 1)
         )
         snapshot = account.snapshots.order_by("-observed_at").first()
-        if snapshot is None or required_margin > snapshot.free_margin:
+        if (
+            snapshot is None
+            or snapshot.free_margin is None
+            or required_margin > snapshot.free_margin
+        ):
             return self._reject(
                 "insufficient_free_margin",
                 "There is not enough free margin for this order.",
                 {
                     "required_margin": str(required_margin),
                     "free_margin": (
-                        str(snapshot.free_margin) if snapshot else None
+                        str(snapshot.free_margin)
+                        if snapshot and snapshot.free_margin is not None
+                        else None
                     ),
                 },
             )

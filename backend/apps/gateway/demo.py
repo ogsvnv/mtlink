@@ -39,6 +39,7 @@ class DemoGateway:
         orders=True,
         deal_history=True,
         trading=True,
+        pending_order_modification=True,
     )
 
     def _validate_account(self, account):

@@ -8,6 +8,7 @@ from apps.core.models import UUIDTimeStampedModel
 class Broker(UUIDTimeStampedModel):
     slug = models.SlugField(max_length=64, unique=True)
     name = models.CharField(max_length=120)
+    web_terminal_url = models.URLField(max_length=500, blank=True)
     description = models.TextField(blank=True)
     adapter_key = models.CharField(max_length=64)
     capabilities = models.JSONField(default=dict)
@@ -30,6 +31,8 @@ class BrokerServer(UUIDTimeStampedModel):
     ws_host = models.CharField(max_length=255, blank=True)
     tls_server_name = models.CharField(max_length=255, blank=True)
     server_time_offset_seconds = models.IntegerField(default=0)
+    is_demo = models.BooleanField(default=False)
+    is_default = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -45,6 +48,11 @@ class BrokerServer(UUIDTimeStampedModel):
                     & Q(server_time_offset_seconds__lte=50400)
                 ),
                 name="broker_server_time_offset_bounds",
+            ),
+            models.UniqueConstraint(
+                fields=("broker",),
+                condition=Q(is_default=True),
+                name="unique_default_broker_server",
             ),
         ]
 

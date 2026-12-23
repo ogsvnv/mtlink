@@ -4,7 +4,10 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.accounts.models import TradingAccount
-from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.exceptions import (
+    GatewayExecutionUnknown,
+    GatewayUnavailable,
+)
 from apps.gateway.registry import get_gateway
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
@@ -331,7 +334,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     account=account,
                     order=trade_request.order,
                 )
-            if result.status not in ("filled", "partially_filled"):
+            if result.status not in ("filled", "partially_filled", "placed"):
                 raise GatewayUnavailable(
                     "Gateway returned an unsupported execution status."
                 )
@@ -340,6 +343,37 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     pk=result.details["order_id"],
                     account=account,
                 )
+    except GatewayExecutionUnknown as error:
+        trade_request.status = TradeRequest.Status.UNKNOWN
+        trade_request.risk_code = "execution_outcome_unknown"
+        trade_request.risk_message = str(error)
+        trade_request.completed_at = timezone.now()
+        trade_request.save(
+            update_fields=(
+                "status",
+                "risk_code",
+                "risk_message",
+                "completed_at",
+                "updated_at",
+            )
+        )
+        profile = RiskProfile.objects.select_for_update().get(account=account)
+        profile.is_halted = True
+        profile.halt_reason = (
+            "A trade result is unconfirmed. Reconcile positions and deal history before resuming."
+        )
+        profile.halted_at = timezone.now()
+        profile.save(
+            update_fields=("is_halted", "halt_reason", "halted_at", "updated_at")
+        )
+        AuditEvent.objects.create(
+            account=account,
+            actor=user,
+            trade_request=trade_request,
+            event_type="trade_execution_unknown",
+            details={"message": str(error)},
+        )
+        return trade_request, True
     except GatewayUnavailable as error:
         trade_request.status = TradeRequest.Status.FAILED
         trade_request.risk_code = "gateway_execution_failed"
@@ -363,11 +397,12 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
         )
         return trade_request, True
 
-    trade_request.status = (
-        TradeRequest.Status.FILLED
-        if result.status == "filled"
-        else TradeRequest.Status.PARTIALLY_FILLED
-    )
+    if result.status == "filled":
+        trade_request.status = TradeRequest.Status.FILLED
+    elif result.status == "partially_filled":
+        trade_request.status = TradeRequest.Status.PARTIALLY_FILLED
+    else:
+        trade_request.status = TradeRequest.Status.PLACED
     trade_request.external_id = result.external_id
     trade_request.execution_details = result.details
     trade_request.completed_at = timezone.now()
@@ -393,6 +428,40 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
         },
     )
     return trade_request, True
+
+
+def set_account_trading_enabled(user, account_id, enabled):
+    account = TradingAccount.objects.select_related("broker").filter(
+        pk=account_id,
+        user=user,
+    ).first()
+    if account is None:
+        raise ValueError("Account not found.")
+
+    if enabled:
+        gateway = get_gateway(account)
+        if not gateway.capabilities.trading:
+            raise ValueError("The configured broker gateway does not support trading.")
+        health = gateway.test_connection(account)
+        if not health.available:
+            raise GatewayUnavailable(
+                health.error_message
+                or "Verify the broker connection before enabling trading."
+            )
+
+    with transaction.atomic():
+        profile, _ = RiskProfile.objects.select_for_update().get_or_create(
+            account=account
+        )
+        profile.trading_enabled = enabled
+        profile.save(update_fields=("trading_enabled", "updated_at"))
+        AuditEvent.objects.create(
+            account=account,
+            actor=user,
+            event_type="trading_enabled" if enabled else "trading_disabled",
+            details={"enabled": enabled},
+        )
+    return profile
 
 
 @transaction.atomic

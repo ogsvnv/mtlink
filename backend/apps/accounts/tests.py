@@ -1,4 +1,5 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
@@ -11,6 +12,7 @@ from apps.accounts.models import (
     BrokerServer,
     TradingAccount,
 )
+from apps.trading.models import RiskProfile
 from apps.accounts.services import create_demo_account
 
 
@@ -251,6 +253,128 @@ class AccountApiTests(TestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
+
+    @override_settings(
+        MT5_ADAPTER_URL="http://mt5-adapter:8081",
+        MT5_ADAPTER_API_TOKEN="test-internal-token",
+        MT5_CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
+    )
+    @patch("apps.accounts.broker_discovery.MT5AdapterClient.get")
+    def test_web_terminal_url_discovers_broker_server_and_encrypts_master_password(
+        self,
+        adapter_get,
+    ):
+        from apps.accounts.credentials import decrypt_password
+
+        adapter_get.return_value = {
+            "results": [
+                {
+                    "company": "Gerchik",
+                    "servers": [
+                        {
+                            "name": "Gerchik-Real",
+                            "site": "gerchik.co",
+                            "is_demo": False,
+                        }
+                    ],
+                }
+            ]
+        }
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "web_terminal_url": "https://gerchik.co/ru/mt5web",
+                "credentials": {
+                    "login": "880012345",
+                    "password": "main-trading-password",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        account = TradingAccount.objects.get(pk=response.data["id"])
+        broker = account.broker
+        server = BrokerServer.objects.get(broker=broker)
+        adapter_get.assert_called_once_with(
+            "/v1/servers/search",
+            params={"company": "gerchik"},
+        )
+        self.assertEqual(broker.slug, "gerchik")
+        self.assertEqual(broker.web_terminal_url, "https://gerchik.co/ru/mt5web")
+        self.assertEqual(account.environment, TradingAccount.Environment.REAL)
+        self.assertEqual(account.server, "Gerchik-Real")
+        self.assertEqual(server.tls_server_name, "")
+        self.assertTrue(server.is_default)
+        risk_profile, _ = RiskProfile.objects.get_or_create(account=account)
+        self.assertFalse(risk_profile.trading_enabled)
+        self.assertNotIn("password", response.data)
+        credential = AccountCredential.objects.get(account=account)
+        self.assertEqual(
+            decrypt_password(credential.password_encrypted),
+            "main-trading-password",
+        )
+
+    @override_settings(
+        MT5_ADAPTER_URL="http://mt5-adapter:8081",
+        MT5_ADAPTER_API_TOKEN="test-internal-token",
+        MT5_CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
+    )
+    @patch("apps.accounts.broker_discovery.MT5AdapterClient.get")
+    def test_web_terminal_url_rejects_unmatched_mt5_server_site(self, adapter_get):
+        adapter_get.return_value = {
+            "results": [
+                {
+                    "company": "Unrelated",
+                    "servers": [
+                        {
+                            "name": "Unrelated-Real",
+                            "site": "unrelated.example",
+                            "is_demo": False,
+                        }
+                    ],
+                }
+            ]
+        }
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "web_terminal_url": "https://gerchik.co/ru/mt5web",
+                "credentials": {"login": "880012345", "password": "secret"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("web_terminal_url", response.data)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
+
+    def test_enable_trading_requires_explicit_confirmation_and_verified_gateway(self):
+        account, _ = create_demo_account(self.user)
+        RiskProfile.objects.filter(account=account).update(trading_enabled=False)
+        self.client.force_authenticate(self.user)
+        url = f"/api/v1/accounts/{account.pk}/risk/trading/"
+
+        missing_confirmation = self.client.post(
+            url, {"enabled": True}, format="json"
+        )
+        self.assertEqual(missing_confirmation.status_code, 400)
+
+        enabled = self.client.post(
+            url, {"enabled": True, "confirm": True}, format="json"
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.data)
+        self.assertTrue(enabled.data["trading_enabled"])
+
+        disabled = self.client.post(
+            url, {"enabled": False}, format="json"
+        )
+        self.assertEqual(disabled.status_code, 200)
+        self.assertFalse(disabled.data["trading_enabled"])
 
     def test_mt5_account_creation_rejects_real_environment(self):
         self.client.force_authenticate(self.user)

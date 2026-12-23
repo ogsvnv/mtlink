@@ -281,7 +281,9 @@ class TradeRequest(UUIDTimeStampedModel):
         RISK_REJECTED = "risk_rejected", "Risk Rejected"
         FILLED = "filled", "Filled"
         PARTIALLY_FILLED = "partially_filled", "Partially Filled"
+        PLACED = "placed", "Placed"
         FAILED = "failed", "Failed"
+        UNKNOWN = "unknown", "Execution Outcome Unknown"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

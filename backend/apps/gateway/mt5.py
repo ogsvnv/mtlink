@@ -24,7 +24,10 @@ from apps.gateway.contracts import (
     GatewayHealth,
     MarketBar,
 )
-from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.exceptions import (
+    GatewayExecutionUnknown,
+    GatewayUnavailable,
+)
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import Quote, TradingInstrument
 from apps.market.symbols import BrokerSymbolNormalizer
@@ -62,8 +65,8 @@ class MT5AdapterClient:
     def get(self, path, params=None):
         return self._request("GET", path, params=params)
 
-    def post(self, path, payload):
-        return self._request("POST", path, payload=payload)
+    def post(self, path, payload, params=None):
+        return self._request("POST", path, params=params, payload=payload)
 
     def delete(self, path, params=None):
         return self._request("DELETE", path, params=params)
@@ -119,7 +122,8 @@ class MT5Gateway:
         positions=True,
         orders=True,
         deal_history=True,
-        trading=False,
+        trading=True,
+        pending_order_modification=False,
     )
 
     def __init__(self):
@@ -127,11 +131,8 @@ class MT5Gateway:
 
     @staticmethod
     def _validate_account(account):
-        if (
-            account.broker.adapter_key != "mt5"
-            or account.environment != TradingAccount.Environment.DEMO
-        ):
-            raise GatewayUnavailable("MT5 adapter currently accepts demo accounts only.")
+        if account.broker.adapter_key != "mt5":
+            raise GatewayUnavailable("The MT5 adapter requires an MT5 broker account.")
         if not account.external_id.isdecimal() or not account.server:
             raise GatewayUnavailable("MT5 account login or server is missing.")
 
@@ -152,6 +153,12 @@ class MT5Gateway:
         ).first()
         if server_profile is not None and not server_profile.is_active:
             raise GatewayUnavailable("MT5 server configuration is disabled.")
+        if server_profile is None or not server_profile.tls_server_name:
+            raise MT5ConnectionError(
+                "mt5_tls_profile_required",
+                "Администратор должен указать точное TLS Server Name (SNI) "
+                "для этого MT5-сервера в Django Admin → Brokers → Servers.",
+            )
 
         connection_verified = False
         try:
@@ -162,10 +169,9 @@ class MT5Gateway:
             pass
 
         login = int(account.external_id)
-        namespace_sessions = bool(server_profile and server_profile.ws_host)
         params = {
             "server": account.server,
-            "profile_key": account.broker.slug if namespace_sessions else "",
+            "profile_key": account.broker.slug,
         }
         path = f"/v1/sessions/{login}/status"
 
@@ -195,9 +201,7 @@ class MT5Gateway:
                         "login": login,
                         "password": password,
                         "server": account.server,
-                        "profile_key": (
-                            account.broker.slug if namespace_sessions else ""
-                        ),
+                        "profile_key": account.broker.slug,
                         "ws_host": server_profile.ws_host if server_profile else "",
                         "tls_server_name": (
                             server_profile.tls_server_name if server_profile else ""
@@ -582,27 +586,255 @@ class MT5Gateway:
             deals.append(deal)
         return deals
 
-    def execute_market_order(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+    def _submit_trade(self, account, payload):
+        login, params = self._ensure_session(account)
+        try:
+            result = self.client.post(
+                f"/v1/sessions/{login}/trade",
+                payload,
+                params=params,
+            )
+        except GatewayExecutionUnknown:
+            raise
+        except GatewayUnavailable as error:
+            raise GatewayExecutionUnknown(
+                "The MT5 adapter did not confirm the trade result. "
+                "Refresh positions and deal history before retrying."
+            ) from error
+        except AdapterRequestError as error:
+            if error.code == "trade_outcome_unknown":
+                raise GatewayExecutionUnknown(
+                    "MT5 did not confirm the operation. Refresh positions and deal history before retrying."
+                ) from None
+            if error.code == "trade_rejected":
+                raise GatewayUnavailable(
+                    error.message or "The broker rejected the trading request."
+                ) from None
+            raise GatewayUnavailable(
+                "MT5 adapter could not execute the trading request."
+            ) from None
 
-    def place_pending_order(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+        if not isinstance(result, dict) or result.get("status") not in (
+            "filled", "partially_filled", "placed"
+        ):
+            raise GatewayExecutionUnknown(
+                "MT5 returned an incomplete trade result. Reconcile account activity before retrying."
+            )
+        return result
+
+    @staticmethod
+    def _execution_result(result, external_id=""):
+        external_id = external_id or str(
+            result.get("order") or result.get("deal") or result.get("position") or ""
+        )
+        if not external_id:
+            raise GatewayExecutionUnknown(
+                "MT5 confirmed the request without returning a ticket. Reconcile account activity before retrying."
+            )
+        details = {
+            key: str(result.get(key) or "")
+            for key in ("retcode", "order", "deal", "position", "volume", "price")
+        }
+        return GatewayExecutionResult(
+            status=result["status"],
+            external_id=external_id,
+            details=details,
+        )
+
+    def execute_market_order(
+        self,
+        account,
+        instrument,
+        side,
+        volume,
+        stop_loss,
+        take_profit,
+        request_id,
+    ):
+        self._validate_account(account)
+        if (
+            instrument.broker_id != account.broker_id
+            or not instrument.is_active
+            or side not in (Position.Side.BUY, Position.Side.SELL)
+            or volume <= 0
+        ):
+            raise GatewayUnavailable("The requested MT5 market order is invalid.")
+
+        operation = (
+            "market_buy" if side == Position.Side.BUY else "market_sell"
+        )
+        result = self._submit_trade(
+            account,
+            {
+                "operation": operation,
+                "symbol": instrument.symbol,
+                "volume": float(volume),
+                "stop_loss": (
+                    float(stop_loss) if stop_loss is not None else None
+                ),
+                "take_profit": (
+                    float(take_profit) if take_profit is not None else None
+                ),
+                "request_id": request_id,
+            },
+        )
+        return self._execution_result(result)
+
+    def place_pending_order(
+        self,
+        account,
+        instrument,
+        side,
+        order_type,
+        volume,
+        price,
+        stop_loss,
+        take_profit,
+        request_id,
+    ):
+        self._validate_account(account)
+        type_map = {
+            Order.OrderType.LIMIT: Order.OrderType.LIMIT,
+            Order.OrderType.STOP: Order.OrderType.STOP,
+        }
+        if (
+            instrument.broker_id != account.broker_id
+            or not instrument.is_active
+            or side not in (Order.Side.BUY, Order.Side.SELL)
+            or order_type not in type_map
+            or volume <= 0
+            or price <= 0
+        ):
+            raise GatewayUnavailable("The requested MT5 pending order is invalid.")
+
+        result = self._submit_trade(
+            account,
+            {
+                "operation": "place_pending_order",
+                "symbol": instrument.symbol,
+                "side": side,
+                "order_type": order_type,
+                "volume": float(volume),
+                "price": float(price),
+                "stop_loss": (
+                    float(stop_loss) if stop_loss is not None else None
+                ),
+                "take_profit": (
+                    float(take_profit) if take_profit is not None else None
+                ),
+                "request_id": request_id,
+            },
+        )
+        ticket = str(result.get("order") or "")
+        if not ticket:
+            raise GatewayExecutionUnknown(
+                "MT5 did not return the pending-order ticket. Reconcile open orders before retrying."
+            )
+        order, _ = Order.objects.update_or_create(
+            account=account,
+            external_id=ticket,
+            defaults={
+                "instrument": instrument,
+                "side": side,
+                "order_type": order_type,
+                "status": Order.Status.PENDING,
+                "volume": volume,
+                "price": price,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "rejection_reason": "",
+            },
+        )
+        details = {
+            "order_id": str(order.pk),
+            "ticket": ticket,
+            "retcode": str(result.get("retcode") or ""),
+            "price": str(result.get("price") or ""),
+        }
+        return GatewayExecutionResult(
+            status=result["status"],
+            external_id=ticket,
+            details=details,
+        )
 
     def modify_pending_order(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+        raise GatewayUnavailable(
+            "MT5 pending-order modification is not yet supported safely by the adapter."
+        )
 
-    def cancel_pending_order(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+    def cancel_pending_order(self, account, order):
+        self._validate_account(account)
+        try:
+            ticket = int(order.external_id)
+        except (TypeError, ValueError):
+            raise GatewayUnavailable("The MT5 order ticket is invalid.") from None
+        result = self._submit_trade(
+            account,
+            {"operation": "cancel_pending_order", "ticket": ticket},
+        )
+        order.status = Order.Status.CANCELLED
+        order.save(update_fields=("status", "updated_at"))
+        return self._execution_result(result, external_id=str(ticket))
 
     def process_pending_orders(self, account, instrument):
         self._validate_account(account)
         return 0
 
-    def modify_position_protection(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+    def modify_position_protection(
+        self,
+        account,
+        position,
+        stop_loss,
+        take_profit,
+    ):
+        self._validate_account(account)
+        try:
+            ticket = int(position.external_id)
+        except (TypeError, ValueError):
+            raise GatewayUnavailable("The MT5 position ticket is invalid.") from None
+        result = self._submit_trade(
+            account,
+            {
+                "operation": "modify_position_protection",
+                "ticket": ticket,
+                "stop_loss": float(stop_loss or 0),
+                "take_profit": float(take_profit or 0),
+            },
+        )
+        update_fields = ["updated_at"]
+        if stop_loss is not None:
+            position.stop_loss = stop_loss
+            update_fields.append("stop_loss")
+        if take_profit is not None:
+            position.take_profit = take_profit
+            update_fields.append("take_profit")
+        position.save(update_fields=update_fields)
+        return self._execution_result(result, external_id=str(ticket))
 
-    def close_position(self, *args, **kwargs):
-        raise GatewayUnavailable("MT5 adapter is read-only.")
+    def close_position(self, account, position, volume):
+        self._validate_account(account)
+        try:
+            ticket = int(position.external_id)
+        except (TypeError, ValueError):
+            raise GatewayUnavailable("The MT5 position ticket is invalid.") from None
+        if volume is None or volume <= 0 or volume > position.volume:
+            raise GatewayUnavailable("The MT5 close volume is invalid.")
+        result = self._submit_trade(
+            account,
+            {
+                "operation": "close_position",
+                "ticket": ticket,
+                "volume": float(volume),
+            },
+        )
+        if result["status"] == "filled" and volume >= position.volume:
+            position.status = Position.Status.CLOSED
+            position.save(update_fields=("status", "updated_at"))
+        elif volume < position.volume:
+            position.volume -= volume
+            position.save(update_fields=("volume", "updated_at"))
+        return self._execution_result(result, external_id=str(ticket))
+
 
 
 def _decimal(value):

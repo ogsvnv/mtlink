@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -96,6 +97,7 @@ type accountResponse struct {
 	Credit              float64 `json:"credit"`
 	Equity              float64 `json:"equity"`
 	Margin              float64 `json:"margin"`
+	FreeMargin          float64 `json:"free_margin"`
 	Currency            string  `json:"currency"`
 	Group               string  `json:"group"`
 	Leverage            int     `json:"leverage"`
@@ -167,6 +169,46 @@ type dealResponse struct {
 	Comment    string    `json:"comment"`
 	ExecutedAt time.Time `json:"executed_at"`
 	Magic      int64     `json:"magic"`
+}
+
+type serverSearchResponse struct {
+	Results []serverCompanyResponse `json:"results"`
+}
+
+type serverCompanyResponse struct {
+	Company string               `json:"company"`
+	Servers []serverInfoResponse `json:"servers"`
+}
+
+type serverInfoResponse struct {
+	Name   string `json:"name"`
+	Site   string `json:"site"`
+	IsDemo bool   `json:"is_demo"`
+}
+
+type tradeRequest struct {
+	Operation  string   `json:"operation"`
+	Symbol     string   `json:"symbol"`
+	Side       string   `json:"side"`
+	OrderType  string   `json:"order_type"`
+	Volume     float64  `json:"volume"`
+	Price      float64  `json:"price"`
+	Ticket     int64    `json:"ticket"`
+	StopLoss   *float64 `json:"stop_loss"`
+	TakeProfit *float64 `json:"take_profit"`
+	RequestID  string   `json:"request_id"`
+}
+
+type tradeResponse struct {
+	Operation string  `json:"operation"`
+	Status    string  `json:"status"`
+	Retcode   int     `json:"retcode"`
+	Deal      int64   `json:"deal"`
+	Order     int64   `json:"order"`
+	Position  int64   `json:"position"`
+	Volume    float64 `json:"volume"`
+	Price     float64 `json:"price"`
+	Comment   string  `json:"comment"`
 }
 
 type candleResponse struct {
@@ -259,6 +301,7 @@ func newHandler(
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /v1/status", api.status)
 	protected.HandleFunc("POST /v1/sessions", api.connect)
+	protected.HandleFunc("GET /v1/servers/search", api.searchServers)
 	protected.HandleFunc("GET /v1/sessions/{login}/status", api.sessionStatus)
 	protected.HandleFunc("DELETE /v1/sessions/{login}", api.disconnect)
 	protected.HandleFunc("GET /v1/sessions/{login}/account", api.account)
@@ -269,6 +312,7 @@ func newHandler(
 	protected.HandleFunc("GET /v1/sessions/{login}/orders", api.orders)
 	protected.HandleFunc("GET /v1/sessions/{login}/deals", api.deals)
 	protected.HandleFunc("GET /v1/sessions/{login}/candles/{symbol}", api.candles)
+	protected.HandleFunc("POST /v1/sessions/{login}/trade", api.trade)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -329,8 +373,8 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		wsHost = strings.TrimSpace(*input.WSHost)
 	}
 	workerServer := input.Server
-	if wsHost != "" && strings.TrimSpace(input.ProfileKey) != "" {
-		workerServer = strings.TrimSpace(input.ProfileKey) + "::" + input.Server
+	if profileKey := strings.TrimSpace(input.ProfileKey); profileKey != "" {
+		workerServer = profileKey + "::" + input.Server
 	}
 	key := workers.Key{Login: input.Login, Server: workerServer}
 	tlsServerName := s.tlsServerName
@@ -373,7 +417,7 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	cfg := mtapi.Config{
 		Login:         input.Login,
 		Password:      input.Password,
-		Server:        key.Server,
+		Server:        input.Server,
 		Host:          wsHost,
 		Timeout:       10 * time.Second,
 		AutoReconnect: true,
@@ -439,12 +483,13 @@ func (s *apiServer) account(w http.ResponseWriter, r *http.Request) {
 		Credit:              account.Credit,
 		Equity:              account.Equity,
 		Margin:              account.Margin,
+		FreeMargin:          math.Max(0, account.Equity-account.Margin),
 		Currency:            account.Currency,
 		Group:               account.Group,
 		Leverage:            account.Leverage,
 		Server:              account.Server,
 		Profit:              account.Profit,
-		FreeMarginAvailable: false,
+		FreeMarginAvailable: true,
 	})
 }
 
@@ -645,6 +690,321 @@ func (s *apiServer) quote(w http.ResponseWriter, r *http.Request) {
 		Ask:    quote.Ask,
 		Time:   quote.Time,
 	})
+}
+
+func (s *apiServer) searchServers(w http.ResponseWriter, r *http.Request) {
+	company := strings.TrimSpace(r.URL.Query().Get("company"))
+	if len(company) < 2 || len(company) > 120 {
+		writeError(w, http.StatusBadRequest, "invalid_company", "company must contain 2 to 120 characters")
+		return
+	}
+
+	ctx, cancel := requestContext(r)
+	defer cancel()
+	companies, err := s.directory.SearchServers(ctx, company, nil)
+	if err != nil {
+		writeBrokerError(w, err)
+		return
+	}
+
+	result := serverSearchResponse{Results: make([]serverCompanyResponse, 0, len(companies))}
+	for _, item := range companies {
+		companyResult := serverCompanyResponse{
+			Company: item.Company,
+			Servers: make([]serverInfoResponse, 0, len(item.Results)),
+		}
+		for _, server := range item.Results {
+			companyResult.Servers = append(companyResult.Servers, serverInfoResponse{
+				Name: server.Name, Site: server.Site, IsDemo: server.IsDemo,
+			})
+		}
+		result.Results = append(result.Results, companyResult)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+const mt5RetcodePlaced = 10008
+
+func normalizeTradeStatus(operation string, retcode int) (string, bool) {
+	if operation == "place_pending_order" && retcode == mt5RetcodePlaced {
+		return "placed", true
+	}
+	switch retcode {
+	case mtapi.RetcodeDone:
+		return "filled", true
+	case mtapi.RetcodeDonePartial:
+		return "partially_filled", true
+	default:
+		return "", false
+	}
+}
+
+func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
+	var input tradeRequest
+	if err := decodeJSON(w, r, &input); err != nil {
+		if isBodyTooLarge(err) {
+			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", "request body exceeds the allowed size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON trade request")
+		return
+	}
+	input.Operation = strings.TrimSpace(input.Operation)
+	input.Symbol = strings.TrimSpace(input.Symbol)
+	input.Side = strings.TrimSpace(strings.ToLower(input.Side))
+	input.OrderType = strings.TrimSpace(strings.ToLower(input.OrderType))
+	if input.Volume < 0 || input.Price < 0 ||
+		math.IsNaN(input.Volume) || math.IsInf(input.Volume, 0) ||
+		math.IsNaN(input.Price) || math.IsInf(input.Price, 0) {
+		writeError(w, http.StatusBadRequest, "invalid_trade_values", "volume and price must be finite non-negative numbers")
+		return
+	}
+	if input.StopLoss != nil && (math.IsNaN(*input.StopLoss) || math.IsInf(*input.StopLoss, 0) || *input.StopLoss < 0) {
+		writeError(w, http.StatusBadRequest, "invalid_stop_loss", "stop_loss must be a finite non-negative number")
+		return
+	}
+	if input.TakeProfit != nil && (math.IsNaN(*input.TakeProfit) || math.IsInf(*input.TakeProfit, 0) || *input.TakeProfit < 0) {
+		writeError(w, http.StatusBadRequest, "invalid_take_profit", "take_profit must be a finite non-negative number")
+		return
+	}
+
+	// Reject malformed trade intents before looking up a live account session.
+	switch input.Operation {
+	case "market_buy", "market_sell":
+		if input.Symbol == "" || input.Volume <= 0 || input.Ticket != 0 {
+			writeError(w, http.StatusBadRequest, "invalid_market_order", "symbol and positive volume are required")
+			return
+		}
+	case "place_pending_order":
+		if input.Symbol == "" || input.Volume <= 0 || input.Price <= 0 ||
+			(input.Side != "buy" && input.Side != "sell") ||
+			(input.OrderType != "limit" && input.OrderType != "stop") {
+			writeError(w, http.StatusBadRequest, "invalid_pending_order", "symbol, side, supported order type, positive volume and price are required")
+			return
+		}
+	case "close_position":
+		if input.Ticket <= 0 || input.Volume <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_position", "ticket and positive close volume are required")
+			return
+		}
+	case "modify_position_protection":
+		if input.Ticket <= 0 || (input.StopLoss == nil && input.TakeProfit == nil) {
+			writeError(w, http.StatusBadRequest, "invalid_position_protection", "ticket and at least one protective level are required")
+			return
+		}
+	case "cancel_pending_order":
+		if input.Ticket <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_order", "ticket is required")
+			return
+		}
+	case "modify_pending_order":
+		writeError(w, http.StatusNotImplemented, "operation_not_supported", "pending-order modification is not yet supported")
+		return
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported_operation", "unsupported trade operation")
+		return
+	}
+
+	worker, ok := s.worker(w, r)
+	if !ok {
+		return
+	}
+	client, ok := s.client(w, worker)
+	if !ok {
+		return
+	}
+	ctx, cancel := requestContext(r)
+	defer cancel()
+
+	stopLoss := 0.0
+	if input.StopLoss != nil {
+		stopLoss = *input.StopLoss
+	}
+	takeProfit := 0.0
+	if input.TakeProfit != nil {
+		takeProfit = *input.TakeProfit
+	}
+	comment := strings.TrimSpace(input.RequestID)
+	if len(comment) > 24 {
+		comment = comment[:24]
+	}
+	options := mtapi.TradeOptions{
+		SL: stopLoss, TP: takeProfit, Comment: comment,
+	}
+	var result mtapi.TradeResult
+	var err error
+
+	switch input.Operation {
+	case "market_buy", "market_sell":
+		if input.Symbol == "" || input.Volume <= 0 || input.Ticket != 0 {
+			writeError(w, http.StatusBadRequest, "invalid_market_order", "symbol and positive volume are required")
+			return
+		}
+		if _, err = client.SubscribeQuote(ctx, input.Symbol); err == nil {
+			if input.Operation == "market_buy" {
+				result, err = client.Buy(ctx, input.Symbol, input.Volume, options)
+			} else {
+				result, err = client.Sell(ctx, input.Symbol, input.Volume, options)
+			}
+		}
+
+	case "place_pending_order":
+		if input.Symbol == "" || input.Volume <= 0 || input.Price <= 0 ||
+			(input.Side != "buy" && input.Side != "sell") {
+			writeError(w, http.StatusBadRequest, "invalid_pending_order", "symbol, side, positive volume and price are required")
+			return
+		}
+		if _, err = client.SubscribeQuote(ctx, input.Symbol); err == nil {
+			switch {
+			case input.Side == "buy" && input.OrderType == "limit":
+				result, err = client.BuyLimit(ctx, input.Symbol, input.Volume, input.Price, options)
+			case input.Side == "sell" && input.OrderType == "limit":
+				result, err = client.SellLimit(ctx, input.Symbol, input.Volume, input.Price, options)
+			case input.Side == "buy" && input.OrderType == "stop":
+				result, err = client.BuyStop(ctx, input.Symbol, input.Volume, input.Price, options)
+			case input.Side == "sell" && input.OrderType == "stop":
+				result, err = client.SellStop(ctx, input.Symbol, input.Volume, input.Price, options)
+			default:
+				writeError(w, http.StatusBadRequest, "unsupported_order_type", "only limit and stop pending orders are supported")
+				return
+			}
+		}
+
+	case "close_position":
+		if input.Ticket <= 0 || input.Volume <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_position", "ticket and positive close volume are required")
+			return
+		}
+		positions, positionsErr := client.Positions(ctx)
+		if positionsErr != nil {
+			err = positionsErr
+			break
+		}
+		var found *mtapi.Position
+		for index := range positions {
+			if positions[index].Ticket == input.Ticket {
+				found = &positions[index]
+				break
+			}
+		}
+		if found == nil {
+			writeError(w, http.StatusNotFound, "position_not_found", "position not found")
+			return
+		}
+		if input.Volume > found.Volume {
+			writeError(w, http.StatusBadRequest, "invalid_close_volume", "close volume exceeds the open position volume")
+			return
+		}
+		ref := &mtapi.PositionRef{
+			Symbol: found.Symbol, Type: found.Type, Volume: found.Volume,
+		}
+		if input.Volume >= found.Volume {
+			result, err = client.ClosePosition(ctx, input.Ticket, ref, options)
+		} else {
+			result, err = client.PartialClose(ctx, input.Ticket, input.Volume, ref, options)
+		}
+
+	case "modify_position_protection":
+		if input.Ticket <= 0 || (input.StopLoss == nil && input.TakeProfit == nil) {
+			writeError(w, http.StatusBadRequest, "invalid_position_protection", "ticket and at least one protective level are required")
+			return
+		}
+		positions, positionsErr := client.Positions(ctx)
+		if positionsErr != nil {
+			err = positionsErr
+			break
+		}
+		var found *mtapi.Position
+		for index := range positions {
+			if positions[index].Ticket == input.Ticket {
+				found = &positions[index]
+				break
+			}
+		}
+		if found == nil {
+			writeError(w, http.StatusNotFound, "position_not_found", "position not found")
+			return
+		}
+		result, err = client.ModifyPosition(
+			ctx, input.Ticket, input.StopLoss, input.TakeProfit,
+			&mtapi.PositionRef{Symbol: found.Symbol, Type: found.Type, Volume: found.Volume},
+		)
+
+	case "cancel_pending_order":
+		if input.Ticket <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_order", "ticket is required")
+			return
+		}
+		orders, ordersErr := client.Orders(ctx)
+		if ordersErr != nil {
+			err = ordersErr
+			break
+		}
+		var found *mtapi.Order
+		for index := range orders {
+			if orders[index].Ticket == input.Ticket {
+				found = &orders[index]
+				break
+			}
+		}
+		if found == nil {
+			writeError(w, http.StatusNotFound, "order_not_found", "pending order not found")
+			return
+		}
+		result, err = client.CancelOrder(ctx, input.Ticket, &mtapi.OrderRef{
+			Symbol: found.Symbol, Type: found.Type, Volume: found.Volume, Price: found.Price,
+		})
+
+	case "modify_pending_order":
+		writeError(w, http.StatusNotImplemented, "operation_not_supported", "the MT5 adapter does not yet safely decode pending-order stop levels for modification")
+		return
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported_operation", "unsupported trade operation")
+		return
+	}
+
+	if err != nil {
+		writeTradeError(w, err)
+		return
+	}
+	status, accepted := normalizeTradeStatus(input.Operation, result.Retcode)
+	if !accepted {
+		writeError(w, http.StatusBadGateway, "invalid_trade_response", "MT5 returned an unsupported trade result")
+		return
+	}
+	writeJSON(w, http.StatusOK, tradeResponse{
+		Operation: input.Operation,
+		Status:    status,
+		Retcode:   result.Retcode,
+		Deal:      result.Deal,
+		Order:     result.Order,
+		Position:  result.Position,
+		Volume:    result.Volume,
+		Price:     result.Price,
+		Comment:   result.Comment,
+	})
+}
+
+func writeTradeError(w http.ResponseWriter, err error) {
+	var tradeErr *mtapi.TradeError
+	if errors.As(err, &tradeErr) {
+		writeError(
+			w, http.StatusUnprocessableEntity, "trade_rejected",
+			fmt.Sprintf("MT5 rejected the trade request (retcode %d).", tradeErr.Retcode),
+		)
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, mtapi.ErrTimeout) ||
+		errors.Is(err, mtapi.ErrConnection) ||
+		errors.Is(err, mtapi.ErrClosed) {
+		writeError(
+			w, http.StatusGatewayTimeout, "trade_outcome_unknown",
+			"MT5 did not confirm the trade result. Reconcile positions and deal history before retrying.",
+		)
+		return
+	}
+	writeBrokerError(w, err)
 }
 
 func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {

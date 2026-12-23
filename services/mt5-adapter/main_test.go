@@ -131,7 +131,7 @@ func TestDealsRejectsInvalidTimeRange(t *testing.T) {
 	}
 }
 
-func TestTradingMethodIsNotExposed(t *testing.T) {
+func TestTradingIsOnlyExposedThroughDedicatedEndpoint(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/v1/sessions/123456/positions?server=test-server",
@@ -144,6 +144,82 @@ func TestTradingMethodIsNotExposed(t *testing.T) {
 
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusMethodNotAllowed, response.Body.String())
+	}
+}
+
+func TestTradeEndpointValidatesRequestBeforeSessionLookup(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/sessions/123456/trade?server=test-server",
+		strings.NewReader(`{"operation":"market_buy"}`),
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
+func TestNormalizeTradeStatus(t *testing.T) {
+	tests := []struct {
+		name      string
+		operation string
+		retcode   int
+		status    string
+		accepted  bool
+	}{
+		{
+			name:      "pending order placed",
+			operation: "place_pending_order",
+			retcode:   mt5RetcodePlaced,
+			status:    "placed",
+			accepted:  true,
+		},
+		{
+			name:      "market order filled",
+			operation: "market_buy",
+			retcode:   mtapi.RetcodeDone,
+			status:    "filled",
+			accepted:  true,
+		},
+		{
+			name:      "partial close",
+			operation: "close_position",
+			retcode:   mtapi.RetcodeDonePartial,
+			status:    "partially_filled",
+			accepted:  true,
+		},
+		{
+			name:      "placed retcode is not market execution",
+			operation: "market_buy",
+			retcode:   mt5RetcodePlaced,
+			accepted:  false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, accepted := normalizeTradeStatus(test.operation, test.retcode)
+			if status != test.status || accepted != test.accepted {
+				t.Fatalf("normalizeTradeStatus() = (%q, %t), want (%q, %t)", status, accepted, test.status, test.accepted)
+			}
+		})
+	}
+}
+
+func TestServerSearchRequiresCompanyQuery(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/v1/servers/search", nil)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
 	}
 }
 
