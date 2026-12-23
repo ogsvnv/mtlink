@@ -10,10 +10,12 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import (
     AccountConnection,
+    AccountTerminalPreference,
     Broker,
     TradingAccount,
 )
 from apps.accounts.serializers import (
+    AccountTerminalPreferencesSerializer,
     BrokerSerializer,
     TradingAccountCreateSerializer,
     TradingAccountSerializer,
@@ -21,6 +23,7 @@ from apps.accounts.serializers import (
 from apps.accounts.services import create_demo_account
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
+from apps.market.models import TradingInstrument
 from apps.market.serializers import (
     QuoteSerializer,
     TradingInstrumentSerializer,
@@ -189,6 +192,66 @@ class AccountDealListView(AccountGatewayListView):
 
     def get_items(self, gateway, account):
         return gateway.list_deals(account)
+
+
+class AccountTerminalPreferencesView(APIView):
+    def get_account(self, account_id, user):
+        return get_object_or_404(
+            TradingAccount.objects.select_related("broker"),
+            pk=account_id,
+            user=user,
+        )
+
+    def get(self, request, account_id):
+        account = self.get_account(account_id, request.user)
+        preference = AccountTerminalPreference.objects.filter(
+            account=account,
+        ).first()
+        return Response(
+            {
+                "account_id": str(account.pk),
+                "active_symbols": (
+                    preference.active_symbols if preference is not None else None
+                ),
+            }
+        )
+
+    def patch(self, request, account_id):
+        account = self.get_account(account_id, request.user)
+        serializer = AccountTerminalPreferencesSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        symbols = serializer.validated_data["active_symbols"]
+
+        available_symbols = set(
+            TradingInstrument.objects.filter(
+                broker=account.broker,
+                is_active=True,
+                symbol__in=symbols,
+            ).values_list("symbol", flat=True)
+        )
+        unavailable = [symbol for symbol in symbols if symbol not in available_symbols]
+        if unavailable:
+            raise serializers.ValidationError(
+                {
+                    "active_symbols": {
+                        "unknown_symbols": unavailable,
+                        "detail": (
+                            "Symbols must belong to the selected account broker."
+                        ),
+                    }
+                }
+            )
+
+        preference, _ = AccountTerminalPreference.objects.update_or_create(
+            account=account,
+            defaults={"active_symbols": symbols},
+        )
+        return Response(
+            {
+                "account_id": str(account.pk),
+                "active_symbols": preference.active_symbols,
+            }
+        )
 
 
 class AccountConnectionTestView(APIView):

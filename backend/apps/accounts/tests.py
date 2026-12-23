@@ -67,6 +67,82 @@ class AccountApiTests(TestCase):
 
         self.assertIn(response.status_code, (401, 403))
 
+
+    def test_terminal_preferences_are_saved_and_restored_from_api(self):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+        url = f"/api/v1/accounts/{account.pk}/preferences/"
+
+        initial = self.client.get(url)
+        self.assertEqual(initial.status_code, 200)
+        self.assertIsNone(initial.data["active_symbols"])
+
+        saved = self.client.patch(
+            url,
+            {"active_symbols": ["EURUSD", "GBPUSD"]},
+            format="json",
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.data["active_symbols"], ["EURUSD", "GBPUSD"])
+
+        restored = self.client.get(url)
+        self.assertEqual(restored.status_code, 200)
+        self.assertEqual(restored.data["active_symbols"], ["EURUSD", "GBPUSD"])
+
+    def test_terminal_preferences_allow_an_explicit_empty_watchlist(self):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+        url = f"/api/v1/accounts/{account.pk}/preferences/"
+
+        response = self.client.patch(
+            url,
+            {"active_symbols": []},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["active_symbols"], [])
+
+    def test_terminal_preferences_reject_unknown_symbols(self):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.patch(
+            f"/api/v1/accounts/{account.pk}/preferences/",
+            {"active_symbols": ["NOT-A-BROKER-SYMBOL"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("active_symbols", response.data)
+
+    def test_terminal_preferences_reject_duplicates(self):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.patch(
+            f"/api/v1/accounts/{account.pk}/preferences/",
+            {"active_symbols": ["EURUSD", "EURUSD"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_user_cannot_read_or_change_another_users_terminal_preferences(self):
+        account, _ = create_demo_account(self.other_user)
+        self.client.force_authenticate(self.user)
+        url = f"/api/v1/accounts/{account.pk}/preferences/"
+
+        read_response = self.client.get(url)
+        write_response = self.client.patch(
+            url,
+            {"active_symbols": ["EURUSD"]},
+            format="json",
+        )
+
+        self.assertEqual(read_response.status_code, 404)
+        self.assertEqual(write_response.status_code, 404)
+
     def test_create_demo_account_and_list_gateway_data(self):
         self.client.force_authenticate(self.user)
 

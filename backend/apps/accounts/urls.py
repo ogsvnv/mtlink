@@ -9,6 +9,7 @@ from apps.accounts.views import (
     AccountOrderListView,
     AccountPositionListView,
     AccountQuoteListView,
+    AccountTerminalPreferencesView,
     BrokerListView,
     CsrfTokenView,
     DemoAccountCreateView,
@@ -23,6 +24,11 @@ urlpatterns = [
         "accounts/<uuid:account_id>/",
         AccountDetailView.as_view(),
         name="account-detail",
+    ),
+    path(
+        "accounts/<uuid:account_id>/preferences/",
+        AccountTerminalPreferencesView.as_view(),
+        name="account-terminal-preferences",
     ),
     path(
         "accounts/<uuid:account_id>/test-connection/",
