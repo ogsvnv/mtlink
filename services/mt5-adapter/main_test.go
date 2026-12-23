@@ -532,6 +532,48 @@ func TestSessionKeyNamespacesSameServerAcrossBrokers(t *testing.T) {
 	}
 }
 
+func TestProfilePoolsAreIsolatedForTheSameServerName(t *testing.T) {
+	defaultPool := workers.NewPool()
+	server := newAPIServer(
+		defaultPool,
+		mtapi.NewDirectoryCache(time.Hour),
+		"",
+		"",
+		false,
+		0,
+	)
+	defer server.stopAll()
+
+	first := server.profilePool("broker-a", true)
+	second := server.profilePool("broker-b", true)
+	if first == second {
+		t.Fatal("different broker profiles must use different pools")
+	}
+	if first == defaultPool || second == defaultPool {
+		t.Fatal("profile pools must not share the legacy default pool")
+	}
+	if got := server.profilePool("broker-a", false); got != first {
+		t.Fatal("a profile must reuse its existing pool")
+	}
+	if got := server.profilePool("", true); got != defaultPool {
+		t.Fatal("requests without a profile must use the default pool")
+	}
+}
+
+func TestRequestWorkerKeyKeepsTheOriginalMT5ServerName(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/status?server=Demo&profile_key=broker-a",
+		nil,
+	)
+	key := workers.Key{Login: 123456, Server: "broker-a::Demo"}
+	workerKey := requestWorkerKey(request, key)
+
+	if workerKey.Login != 123456 || workerKey.Server != "Demo" {
+		t.Fatalf("worker key = %+v, want login 123456 and server Demo", workerKey)
+	}
+}
+
 func TestSessionTimeOffsetsAreIsolatedByBrokerServer(t *testing.T) {
 	server := &apiServer{
 		serverTimeOffset: 0,

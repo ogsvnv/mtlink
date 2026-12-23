@@ -8,7 +8,7 @@
 
 - Go 1.23.
 - `github.com/voorz/mtapi` закреплён на commit `5fa9cb411aadaeac2e5d049c11291dd76518e762` (pseudo-version `v0.0.0-20261110095339-5fa9cb411aad`).
-- `mtapi/workers.Pool` управляет одной постоянной сессией на пару (login, server), восстанавливает соединение и предоставляет состояние сессии.
+- `mtapi/workers.Pool` управляет постоянными сессиями. Django-managed sessions use a separate pool per broker profile, preserving the original MT5 server name while isolating identical server names across brokers.
 - Сессии и пароли находятся только в памяти процесса. Они не сохраняются в PostgreSQL или файлах; после перезапуска сервиса подключение нужно выполнить заново.
 - Third-party MIT notice: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -73,16 +73,16 @@ All routes except `GET /healthz` require the Bearer token. JSON errors have the 
 | GET | `/healthz` | Process health; no authentication |
 | GET | `/v1/status` | Adapter and in-memory session status, including safe connection diagnostics |
 | POST | `/v1/sessions` | Open an MT5 session |
-| GET | `/v1/sessions/{login}/status?server=...` | Session status |
-| DELETE | `/v1/sessions/{login}?server=...` | Close a session |
-| GET | `/v1/sessions/{login}/account?server=...` | Account snapshot |
-| GET | `/v1/sessions/{login}/symbols?server=...` | Instruments |
-| GET | `/v1/sessions/{login}/quotes/{symbol}?server=...` | Subscribe and wait for the first quote |
-| GET | `/v1/sessions/{login}/quotes?server=...&symbols=EURUSD,GBPUSD` | Subscribe to up to 100 unique symbols in one request |
-| GET | `/v1/sessions/{login}/positions?server=...` | Open positions |
-| GET | `/v1/sessions/{login}/orders?server=...` | Pending orders |
-| GET | `/v1/sessions/{login}/deals?server=...&from=...&to=...` | Deal history; optional RFC3339 bounds |
-| GET | `/v1/sessions/{login}/candles/{symbol}?server=...&timeframe=M5&count=100` | Historical candles |
+| GET | `/v1/sessions/{login}/status?server=...&profile_key=...` | Session status |
+| DELETE | `/v1/sessions/{login}?server=...&profile_key=...` | Close a session |
+| GET | `/v1/sessions/{login}/account?server=...&profile_key=...` | Account snapshot |
+| GET | `/v1/sessions/{login}/symbols?server=...&profile_key=...` | Instruments |
+| GET | `/v1/sessions/{login}/quotes/{symbol}?server=...&profile_key=...` | Subscribe and wait for the first quote |
+| GET | `/v1/sessions/{login}/quotes?server=...&profile_key=...&symbols=EURUSD,GBPUSD` | Subscribe to up to 100 unique symbols in one request |
+| GET | `/v1/sessions/{login}/positions?server=...&profile_key=...` | Open positions |
+| GET | `/v1/sessions/{login}/orders?server=...&profile_key=...` | Pending orders |
+| GET | `/v1/sessions/{login}/deals?server=...&profile_key=...&from=...&to=...` | Deal history; optional RFC3339 bounds |
+| GET | `/v1/sessions/{login}/candles/{symbol}?server=...&profile_key=...&timeframe=M5&count=100` | Historical candles |
 
 ### Open a session
 
@@ -92,7 +92,8 @@ All routes except `GET /healthz` require the Bearer token. JSON errors have the 
 {
   "login": 12345678,
   "password": "<secret>",
-  "server": "<broker MT5 server name>"
+  "server": "<broker MT5 server name>",
+  "profile_key": "broker-slug"
 }
 ```
 
@@ -105,7 +106,7 @@ curl -X POST http://mt5-adapter:8081/v1/sessions \
   --data '{"login":12345678,"password":"<secret>","server":"<server>"}'
 ```
 
-A session is unique by (login, server). To change credentials, close the existing session first, then open it again. If the initial connection attempt fails, the adapter logs a safe diagnostic category and removes the failed worker so a later user retry starts a fresh connection.
+Direct adapter sessions without `profile_key` are unique by (login, server). Django-managed sessions use a separate worker pool per broker profile and are unique by (profile_key, login, server). The profile key is an adapter-side namespace only; the original server name is passed unchanged to MT5. To change credentials, close the existing session first, then open it again. If the initial connection attempt fails, the adapter logs a safe diagnostic category and removes the failed worker so a later user retry starts a fresh connection.
 
 ### Read data
 
@@ -125,7 +126,7 @@ The upstream MT5 account response does not provide a reliable free-margin field;
 
 The upstream pending-order parser currently exposes ticket, symbol, type, volume and price reliably; fields not decoded by the library are not included in the adapter response.
 Quote subscriptions are asynchronous: a response includes only symbols for which the broker has published a quote. Instruments without a current tick (for example, outside their trading session) are omitted rather than failing the entire batch. The Django trading-deal synchronizer stores instrument trades; balance operations such as deposits, which have no symbol or trade volume, are not represented by the current `Deal` model.
-For Django-managed sessions, the adapter receives the broker profile key, WebSocket host, TLS server name and server-time offset with each connection. When an explicit host is configured, the profile key namespaces the MT5 worker identity so two brokers with an identical server name do not share a session. Configure them on the matching Broker -> Servers entry in Django admin. Empty WebSocket host uses MT5 directory resolution; an empty TLS name lets the TLS dial target determine the certificate hostname. Legacy environment variables remain fallback values for direct adapter clients. Offsets are applied to history request bounds and timestamps are normalized to UTC.
+For Django-managed sessions, the adapter receives the broker profile key, WebSocket host, TLS server name and server-time offset with each connection. The profile key selects an isolated worker pool, so brokers with identical server names do not share a session while the MT5 connection still receives the exact server name. Pass the same `profile_key` query parameter to status, data and disconnect requests. Configure settings on the matching Broker -> Servers entry in Django admin. Empty WebSocket host uses MT5 directory resolution; an empty TLS name lets the TLS dial target determine the certificate hostname. Legacy environment variables remain fallback values for direct adapter clients. Offsets are applied to history request bounds and timestamps are normalized to UTC.
 
 ## Security and limits
 
