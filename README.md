@@ -99,6 +99,6 @@ docker login ghcr.io -u ogsvnv
 4. **Получение контейнеров** — синхронизация конфигурации выбранного commit на сервере и pull образов по тому же тегу.
 5. **Запуск на сервере** — запуск без локальной сборки, миграции Django и проверка API/frontend.
 
-Для production используется `compose.deploy.yaml`: исходники с хоста не монтируются в контейнеры, backend запускается через Gunicorn. База PostgreSQL остаётся отдельным сервисом с постоянным volume; её автоматический откат не выполняется.
+Для production используется `compose.deploy.yaml`: исходники с хоста не монтируются в контейнеры, backend запускается через Daphne (ASGI) для поддержки WebSocket. Внешний reverse proxy перед frontend должен передавать WebSocket Upgrade/Connection для пути `/ws/`. База PostgreSQL остаётся отдельным сервисом с постоянным volume; её автоматический откат не выполняется.
 
 Параметры: `MTLINK_DEPLOY_BRANCH`, `MTLINK_DEPLOY_SERVER`, `MTLINK_REMOTE_DIR`, `MTLINK_REGISTRY`. Для неинтерактивного запуска дополнительно требуется `MTLINK_DEPLOY_CONFIRM=yes`. Журналы сохраняются в `logs/`.
