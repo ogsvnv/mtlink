@@ -187,8 +187,12 @@ class MT5GatewayTests(TestCase):
             AdapterRequestError(404, "session_not_found"),
             {"state": "connected"},
         ]
-        self.gateway.client.post.return_value = {"state": "connected"}
+        self.gateway.client.post.side_effect = AdapterRequestError(
+            409,
+            "session_exists",
+        )
 
         self.gateway._ensure_session(self.account)
 
         self.gateway.client.post.assert_called_once()
+        self.assertEqual(self.gateway.client.get.call_count, 2)
