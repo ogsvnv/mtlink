@@ -104,7 +104,7 @@ jobs:
           PY
           bash -n /tmp/mtlink-deploy-remote.sh
       - name: Check deployment progress stages
-        run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\\.' deploy.sh)" -eq 5
+        run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\.' deploy.sh)" -eq 5
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
