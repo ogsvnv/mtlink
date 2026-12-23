@@ -664,6 +664,9 @@
     if (next.length > 100) return;
     activeSymbolsByAccount = { ...activeSymbolsByAccount, [selectedAccountId]: next };
     persistTerminalPreferences();
+    if (current.includes(symbol)) {
+      chartTabs = chartTabs.filter((tab) => next.includes(tab.symbol));
+    }
     if (!next.includes(selectedSymbol)) {
       const remainingTab = chartTabs.find((tab) => next.includes(tab.symbol));
       if (remainingTab) {
@@ -678,6 +681,7 @@
         barsSource = "";
         latestLiveQuote = null;
       }
+      persistTerminalPreferences();
     }
     try { await loadActiveQuotes(selectedAccountId, next); }
     catch (error) { marketError = error instanceof Error ? error.message : "Не удалось обновить котировки."; }
