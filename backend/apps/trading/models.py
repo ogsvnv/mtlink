@@ -322,6 +322,7 @@ class TradeRequest(UUIDTimeStampedModel):
         choices=Source.choices,
         default=Source.MANUAL,
     )
+    comment = models.CharField(max_length=31, blank=True)
     side = models.CharField(max_length=4, choices=Order.Side.choices, blank=True)
     order_type = models.CharField(
         max_length=16,
