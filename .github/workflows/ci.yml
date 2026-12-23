@@ -91,6 +91,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check deployment script syntax
         run: bash -n deploy.sh
+      - name: Check embedded remote deployment script syntax
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          source = Path("deploy.sh").read_text()
+          start = "remote_script=$(cat <<'REMOTE'\\n"
+          end = "\\nREMOTE\\n)"
+          remote = source.split(start, 1)[1].split(end, 1)[0]
+          Path("/tmp/mtlink-deploy-remote.sh").write_text(remote + "\\n")
+          PY
+          bash -n /tmp/mtlink-deploy-remote.sh
       - name: Check deployment progress stages
         run: test "$(grep -Ec '^[[:space:]]*run_step ' deploy.sh)" -eq 15
       - name: Check deployment path expansion
