@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
 from apps.accounts.models import (
+    AccountConnection,
     AccountCredential,
     AccountSnapshot,
     TradingAccount,
@@ -125,6 +126,14 @@ class MT5Gateway:
         ):
             raise GatewayUnavailable("MT5 account credentials are unavailable.") from None
 
+        connection_verified = False
+        try:
+            connection_verified = (
+                account.connection.status == AccountConnection.Status.CONNECTED
+            )
+        except AccountConnection.DoesNotExist:
+            pass
+
         login = int(account.external_id)
         params = {"server": account.server}
         path = f"/v1/sessions/{login}/status"
@@ -135,6 +144,11 @@ class MT5Gateway:
             if error.status_code != 404:
                 raise GatewayUnavailable("MT5 session status is unavailable.") from None
             session = None
+
+        if session is not None and not connection_verified:
+            raise GatewayUnavailable(
+                "An existing MT5 session is not linked to this account record."
+            )
 
         if session is None or session.get("state") == "auth_failed":
             if session is not None:
@@ -151,13 +165,8 @@ class MT5Gateway:
                         "server": account.server,
                     },
                 )
-            except AdapterRequestError as error:
-                if error.status_code != 409:
-                    raise GatewayUnavailable("MT5 broker connection failed.") from None
-                try:
-                    session = self.client.get(path, params=params)
-                except AdapterRequestError:
-                    raise GatewayUnavailable("MT5 broker connection failed.") from None
+            except AdapterRequestError:
+                raise GatewayUnavailable("MT5 broker connection failed.") from None
 
         if session.get("state") != "connected":
             raise GatewayUnavailable("MT5 account is not connected.")
