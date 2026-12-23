@@ -11,7 +11,11 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
-from apps.accounts.models import AccountSnapshot, TradingAccount
+from apps.accounts.models import (
+    AccountCredential,
+    AccountSnapshot,
+    TradingAccount,
+)
 from apps.gateway.contracts import (
     GatewayCapabilities,
     GatewayExecutionResult,
@@ -114,7 +118,11 @@ class MT5Gateway:
         self._validate_account(account)
         try:
             password = decrypt_password(account.credentials.password_encrypted)
-        except (AttributeError, ImproperlyConfigured):
+        except (
+            AccountCredential.DoesNotExist,
+            AttributeError,
+            ImproperlyConfigured,
+        ):
             raise GatewayUnavailable("MT5 account credentials are unavailable.") from None
 
         login = int(account.external_id)
@@ -226,8 +234,17 @@ class MT5Gateway:
             symbol = item.get("name", "").strip()
             if not symbol:
                 continue
-            point = _decimal(item.get("point"))
-            contract_size = _decimal(item.get("contract_size"))
+            specification_available = bool(item.get("specification_available"))
+            point = (
+                _decimal(item.get("point"))
+                if specification_available
+                else None
+            )
+            contract_size = (
+                _decimal(item.get("contract_size"))
+                if specification_available
+                else None
+            )
             TradingInstrument.objects.update_or_create(
                 broker=account.broker,
                 symbol=symbol,
@@ -362,6 +379,15 @@ class MT5Gateway:
                 },
             )
             positions.append(position)
+
+        current_ids = [position.external_id for position in positions]
+        stale_positions = Position.objects.filter(
+            account=account,
+            status=Position.Status.OPEN,
+        )
+        if current_ids:
+            stale_positions = stale_positions.exclude(external_id__in=current_ids)
+        stale_positions.update(status=Position.Status.CLOSED)
         return positions
 
     def list_orders(self, account):
@@ -478,9 +504,12 @@ class MT5Gateway:
 
 def _decimal(value):
     try:
-        return Decimal(str(value if value is not None else 0))
+        number = Decimal(str(value if value is not None else 0))
     except (InvalidOperation, ValueError, TypeError):
         raise GatewayUnavailable("MT5 adapter returned an invalid decimal value.") from None
+    if not number.is_finite():
+        raise GatewayUnavailable("MT5 adapter returned a non-finite decimal value.")
+    return number
 
 
 def _optional_decimal(value):
@@ -490,7 +519,7 @@ def _optional_decimal(value):
 
 def _datetime(value):
     if not value:
-        return timezone.now()
+        raise GatewayUnavailable("MT5 adapter did not return a timestamp.")
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (AttributeError, TypeError, ValueError):
