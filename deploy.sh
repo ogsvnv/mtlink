@@ -22,7 +22,7 @@ stage_count=0
 completed_steps=0
 spinner_pid=""
 color_enabled=0
-if [[ -n "$tty_device" && "$TERM" != "dumb" && -z "${NO_COLOR:-}" ]]; then
+if [[ -n "$tty_device" && "${TERM:-}" != "dumb" && -z "${NO_COLOR:-}" ]]; then
     color_enabled=1
 fi
 
