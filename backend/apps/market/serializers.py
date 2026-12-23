@@ -5,6 +5,10 @@ from apps.market.models import Quote, TradingInstrument
 
 class TradingInstrumentSerializer(serializers.ModelSerializer):
     broker = serializers.CharField(source="broker.slug", read_only=True)
+    specification_available = serializers.SerializerMethodField()
+
+    def get_specification_available(self, obj):
+        return obj.point is not None and obj.contract_size is not None
 
     class Meta:
         model = TradingInstrument
@@ -19,6 +23,10 @@ class TradingInstrumentSerializer(serializers.ModelSerializer):
             "digits",
             "point",
             "contract_size",
+            "min_volume",
+            "max_volume",
+            "volume_step",
+            "specification_available",
             "is_active",
         )
         read_only_fields = fields
