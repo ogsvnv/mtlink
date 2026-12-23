@@ -337,14 +337,13 @@
     });
   });
 
-  const chartVisibleBars = $derived.by(() => {
-    const barSpacing = CHART_BASE_BAR_SPACING * chartScale;
-    const visibleBarCount = Math.max(
-      1,
-      Math.floor((CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / barSpacing),
-    );
-    return bars.slice(-visibleBarCount);
-  });
+  const chartVisibleBarCount = $derived(Math.max(
+    1,
+    Math.floor(
+      (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / (CHART_BASE_BAR_SPACING * chartScale),
+    ),
+  ));
+  const chartVisibleBars = $derived(bars.slice(-chartVisibleBarCount));
 
   const chartPriceScale = $derived.by(() => {
     if (!chartVisibleBars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
@@ -398,14 +397,15 @@
     const chartHeight = CHART_PLOT_BOTTOM - CHART_PLOT_TOP;
     const priceY = (value: string): number =>
       CHART_PLOT_BOTTOM - ((Number(value) - minimum) / (maximum - minimum)) * chartHeight;
-    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBars.length;
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBarCount;
+    const firstBarOffset = chartVisibleBarCount - chartVisibleBars.length;
 
     return chartVisibleBars.map((bar, index) => {
       const openY = priceY(bar.open);
       const closeY = priceY(bar.close);
       return {
         time: bar.time,
-        x: CHART_PLOT_LEFT + (index + 0.5) * slotWidth,
+        x: CHART_PLOT_LEFT + (firstBarOffset + index + 0.5) * slotWidth,
         highY: priceY(bar.high),
         lowY: priceY(bar.low),
         bodyY: Math.min(openY, closeY),
@@ -419,7 +419,8 @@
   const chartTimeTicks = $derived.by((): ChartTimeTick[] => {
     if (!chartVisibleBars.length) return [];
 
-    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBars.length;
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBarCount;
+    const firstBarOffset = chartVisibleBarCount - chartVisibleBars.length;
     const minimumGap = 84;
     const barStep = Math.max(1, Math.ceil(minimumGap / slotWidth));
     const ticks: ChartTimeTick[] = [];
@@ -435,7 +436,7 @@
 
       if (!isNewDay && index % barStep !== 0) return;
 
-      const x = CHART_PLOT_LEFT + (index + 0.5) * slotWidth;
+      const x = CHART_PLOT_LEFT + (firstBarOffset + index + 0.5) * slotWidth;
       const previousTick = ticks[ticks.length - 1];
       if (previousTick && x - previousTick.x < minimumGap) {
         if (isNewDay && previousTick.kind === "time") ticks.pop();
