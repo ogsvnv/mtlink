@@ -650,3 +650,23 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .terminal-onboarding-symbol { position: absolute; right: -15px; bottom: -20px; font-size: 130px; }
   .terminal-footer { flex-direction: column; gap: 5px; padding: 10px 12px; }
 }
+
+.chart-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.market-stream-badge {
+  display: inline-flex; align-items: center; padding: 4px 8px;
+  border: 1px solid rgba(133,155,184,.2); border-radius: 999px;
+  color: #9aa9bd; background: rgba(133,155,184,.06);
+  font-size: 8px; font-weight: 800; letter-spacing: .45px;
+}
+.market-stream-badge.live {
+  border-color: rgba(84,212,178,.32); color: #7de4c6;
+  background: rgba(84,212,178,.1);
+}
+.market-stream-badge.connecting, .market-stream-badge.reconnecting {
+  border-color: rgba(238,188,104,.3); color: #e8c27d;
+  background: rgba(238,188,104,.08);
+}
+.market-stream-badge.error, .market-stream-badge.unavailable {
+  border-color: rgba(232,113,113,.25); color: #e59a9a;
+  background: rgba(232,113,113,.07);
+}

@@ -145,6 +145,15 @@
     bullish: boolean;
   };
 
+  type LiveQuote = {
+    symbol: string;
+    bid: number;
+    ask: number;
+    time: string;
+    server_time_offset_seconds?: number;
+  };
+
+  type MarketStreamState = "idle" | "connecting" | "live" | "reconnecting" | "unavailable" | "error";
   type ChartType = "candles" | "line" | "bars";
   type TerminalPanel = "trade" | "history" | "journal" | "advisor";
   type TerminalChartTab = {
@@ -215,6 +224,12 @@
   let monitorLoading = $state(false);
   let accountError = $state("");
   let marketError = $state("");
+  let marketStreamState = $state<MarketStreamState>("idle");
+  let marketStreamSocket: WebSocket | null = null;
+  let marketStreamRetryTimer: number | null = null;
+  let marketStreamGeneration = 0;
+  let marketStreamRetryAttempt = 0;
+  let latestLiveQuote: LiveQuote | null = null;
 
   const availableBrokers = $derived(
     [...new Map(accounts.map((account) => [account.broker.slug, account.broker] as const)).values()],
@@ -402,6 +417,7 @@
       barsSource = payload.source as string;
       barsSynthetic = Boolean(payload.synthetic);
       barsUpdatedAt = payload.updated_at as string;
+      if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
       bars = [];
       barsSource = "";
@@ -409,6 +425,174 @@
         ? error.message
         : "Не удалось загрузить исторические свечи.";
     }
+  }
+
+  function stopMarketStream(): void {
+    marketStreamGeneration += 1;
+    if (marketStreamRetryTimer !== null) {
+      window.clearTimeout(marketStreamRetryTimer);
+      marketStreamRetryTimer = null;
+    }
+    const socket = marketStreamSocket;
+    marketStreamSocket = null;
+    if (socket) {
+      socket.onclose = null;
+      socket.close();
+    }
+    latestLiveQuote = null;
+    marketStreamState = "idle";
+  }
+
+  function applyLiveQuoteToBars(quote: LiveQuote): void {
+    if (barsSynthetic || bars.length === 0 || endDate < new Date().toISOString().slice(0, 10)) {
+      return;
+    }
+
+    const intervalSeconds: Record<string, number> = {
+      M1: 60,
+      M5: 300,
+      M15: 900,
+      M30: 1800,
+      H1: 3600,
+      H4: 14400,
+      D1: 86400,
+    };
+    const interval = intervalSeconds[timeframe];
+    const timestamp = Date.parse(quote.time);
+    const bid = Number(quote.bid);
+    if (!interval || !Number.isFinite(timestamp) || !Number.isFinite(bid) || bid <= 0) {
+      return;
+    }
+
+    const offsetMs = (quote.server_time_offset_seconds ?? 0) * 1000;
+    const shiftedTimestamp = timestamp + offsetMs;
+    const bucket = Math.floor(shiftedTimestamp / (interval * 1000)) * interval * 1000 - offsetMs;
+    const bucketTime = new Date(bucket).toISOString();
+    const price = String(quote.bid);
+    const last = bars[bars.length - 1];
+    const lastTime = Date.parse(last.time);
+
+    if (bucket < lastTime) return;
+
+    if (bucket === lastTime) {
+      bars = [
+        ...bars.slice(0, -1),
+        {
+          ...last,
+          high: String(Math.max(Number(last.high), bid)),
+          low: String(Math.min(Number(last.low), bid)),
+          close: price,
+        },
+      ];
+      return;
+    }
+
+    bars = [
+      ...bars,
+      {
+        time: bucketTime,
+        open: price,
+        high: price,
+        low: price,
+        close: price,
+        volume: "",
+      },
+    ].slice(-500);
+  }
+
+  function startMarketStream(accountId: string, symbol: string, adapterKey: string): void {
+    stopMarketStream();
+    const generation = marketStreamGeneration;
+
+    if (!accountId || !symbol) return;
+    if (adapterKey !== "mt5") {
+      marketStreamState = "unavailable";
+      return;
+    }
+
+    marketStreamRetryAttempt = 0;
+    marketStreamState = "connecting";
+
+    const connect = (): void => {
+      if (generation !== marketStreamGeneration) return;
+      const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const url = new URL(
+        `/ws/v1/accounts/${accountId}/market/`,
+        `${scheme}//${window.location.host}`,
+      );
+      url.searchParams.set("symbol", symbol);
+
+      const socket = new WebSocket(url);
+      marketStreamSocket = socket;
+
+      socket.onmessage = (event: MessageEvent<string>) => {
+        if (generation !== marketStreamGeneration) return;
+        let message: {
+          type?: string;
+          status?: string;
+          data?: LiveQuote;
+        };
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+
+        if (message.type === "market.status") {
+          if (message.status === "connected") {
+            const recovering = marketStreamRetryAttempt > 0;
+            marketStreamRetryAttempt = 0;
+            marketStreamState = "connecting";
+            if (recovering) void loadMarketBars(accountId);
+          } else if (message.status === "reconnecting") {
+            marketStreamState = "reconnecting";
+          } else if (message.status === "unavailable") {
+            marketStreamState = "unavailable";
+          } else if (message.status === "error") {
+            marketStreamState = "error";
+          }
+          return;
+        }
+
+        if (message.type !== "market.quote" || !message.data) return;
+        const quote = message.data;
+        if (quote.symbol !== symbol || !Number.isFinite(Number(quote.bid)) || !Number.isFinite(Number(quote.ask))) {
+          return;
+        }
+
+        latestLiveQuote = quote;
+        quotes = quotes.map((item) => item.symbol === symbol
+          ? {
+              ...item,
+              bid: String(quote.bid),
+              ask: String(quote.ask),
+              observed_at: quote.time,
+            }
+          : item);
+        quoteUpdatedAt = quote.time;
+        barsUpdatedAt = quote.time;
+        marketStreamState = "live";
+        applyLiveQuoteToBars(quote);
+      };
+
+      socket.onclose = (event: CloseEvent) => {
+        if (generation !== marketStreamGeneration) return;
+        marketStreamSocket = null;
+        if ([4401, 4404, 4406].includes(event.code)) {
+          marketStreamState = "unavailable";
+          return;
+        }
+
+        marketStreamState = "reconnecting";
+        const delay = Math.min(1000 * (2 ** marketStreamRetryAttempt), 15000);
+        marketStreamRetryAttempt += 1;
+        marketStreamRetryTimer = window.setTimeout(connect, delay);
+      };
+
+      socket.onerror = () => socket.close();
+    };
+
+    connect();
   }
 
   async function loadAccountData(accountId: string): Promise<void> {
@@ -1149,6 +1333,20 @@
 
     await loadAccounts();
   });
+
+  $effect(() => {
+    const accountId = selectedAccountId;
+    const symbol = selectedSymbol;
+    const adapterKey = activeAccount?.broker.adapter_key ?? "";
+
+    if (!accountId || !symbol) {
+      stopMarketStream();
+      return;
+    }
+
+    startMarketStream(accountId, symbol, adapterKey);
+    return stopMarketStream;
+  });
 </script>
 
 <svelte:head>
@@ -1344,7 +1542,22 @@
           <div class="terminal-panel-heading">
             <div>
               <span class="eyebrow">MARKET CHART</span>
-              <h1>{selectedSymbol || "График"}</h1>
+              <div class="chart-title-row">
+                <h1>{selectedSymbol || "График"}</h1>
+                {#if marketStreamState !== "idle"}
+                  <span class={"market-stream-badge " + marketStreamState}>
+                    {marketStreamState === "live"
+                      ? "LIVE · тики"
+                      : marketStreamState === "connecting"
+                        ? "Подключение потока"
+                        : marketStreamState === "reconnecting"
+                          ? "Восстановление потока"
+                          : marketStreamState === "error"
+                            ? "Ошибка потока"
+                            : "Поток недоступен"}
+                  </span>
+                {/if}
+              </div>
               <p>{barsSource || quoteSource || "Источник данных"} · {formatDateTime(barsUpdatedAt || quoteUpdatedAt)}</p>
             </div>
             {#if barsSynthetic}<span class="synthetic-badge">DEMO · SYNTHETIC</span>{/if}
