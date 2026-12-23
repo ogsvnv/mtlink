@@ -62,6 +62,23 @@ def _validate_web_terminal_url(value):
     return host, f"https://{parsed.netloc.lower()}{path}"
 
 
+def _company_search_terms(host):
+    service_labels = {
+        "www", "web", "terminal", "mt5", "trade", "trading",
+        "login", "my", "client", "secure", "platform",
+    }
+    domain_suffixes = {
+        "com", "net", "org", "co", "ru", "uk", "fr", "de", "eu",
+        "io", "info", "biz", "app", "online", "xyz", "me", "us",
+        "au", "ca", "es", "it", "nl", "ch", "at", "pl", "in",
+    }
+    labels = [
+        label for label in reversed(host.split("."))
+        if label not in service_labels and label not in domain_suffixes
+    ]
+    return tuple(dict.fromkeys(labels))
+
+
 def _site_matches(host, site):
     site_host = _host(site)
     if not site_host or "." not in site_host:
@@ -88,30 +105,32 @@ def _broker_slug(company, host):
 def resolve_web_terminal(web_terminal_url):
     host, normalized_url = _validate_web_terminal_url(web_terminal_url)
 
-    query_host = host
-    for prefix in ("www.", "terminal.", "web."):
-        if query_host.startswith(prefix):
-            query_host = query_host[len(prefix):]
-            break
+    client = MT5AdapterClient()
+    search_terms = _company_search_terms(host)
+    search_succeeded = False
+    matches = []
+    for term in search_terms:
+        try:
+            result = client.get(
+                "/v1/servers/search",
+                params={"company": term},
+            )
+            search_succeeded = True
+        except Exception:
+            continue
 
-    try:
-        result = MT5AdapterClient().get(
-            "/v1/servers/search",
-            params={"company": query_host},
-        )
-    except Exception:
+        for company in result.get("results", []):
+            company_name = str(company.get("company") or "").strip()
+            for server in company.get("servers", []):
+                if company_name and server.get("name") and _site_matches(
+                    host, str(server.get("site") or "")
+                ):
+                    matches.append((company_name, server))
+
+    if not search_succeeded:
         raise BrokerResolutionError(
             "Каталог MT5 сейчас недоступен. Повторите подключение позже."
-        ) from None
-
-    matches = []
-    for company in result.get("results", []):
-        company_name = str(company.get("company") or "").strip()
-        for server in company.get("servers", []):
-            if company_name and server.get("name") and _site_matches(
-                host, str(server.get("site") or "")
-            ):
-                matches.append((company_name, server))
+        )
 
     unique = {}
     for company_name, server in matches:

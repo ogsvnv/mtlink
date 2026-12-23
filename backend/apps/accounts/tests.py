@@ -298,6 +298,10 @@ class AccountApiTests(TestCase):
         account = TradingAccount.objects.get(pk=response.data["id"])
         broker = account.broker
         server = BrokerServer.objects.get(broker=broker)
+        adapter_get.assert_called_once_with(
+            "/v1/servers/search",
+            params={"company": "gerchik"},
+        )
         self.assertEqual(broker.slug, "gerchik")
         self.assertEqual(broker.web_terminal_url, "https://gerchik.co/ru/mt5web")
         self.assertEqual(account.environment, TradingAccount.Environment.REAL)
