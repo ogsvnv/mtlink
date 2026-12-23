@@ -229,6 +229,7 @@
   let marketStreamRetryTimer: number | null = null;
   let marketStreamGeneration = 0;
   let marketStreamRetryAttempt = 0;
+  let marketStreamNeedsSnapshot = false;
   let latestLiveQuote: LiveQuote | null = null;
 
   const availableBrokers = $derived(
@@ -439,6 +440,7 @@
       socket.onclose = null;
       socket.close();
     }
+    marketStreamNeedsSnapshot = false;
     latestLiveQuote = null;
     marketStreamState = "idle";
   }
@@ -540,11 +542,13 @@
 
         if (message.type === "market.status") {
           if (message.status === "connected") {
-            const recovering = marketStreamRetryAttempt > 0;
+            const recovering = marketStreamRetryAttempt > 0 || marketStreamNeedsSnapshot;
             marketStreamRetryAttempt = 0;
+            marketStreamNeedsSnapshot = false;
             marketStreamState = "connecting";
             if (recovering) void loadMarketBars(accountId);
           } else if (message.status === "reconnecting") {
+            marketStreamNeedsSnapshot = true;
             marketStreamState = "reconnecting";
           } else if (message.status === "unavailable") {
             marketStreamState = "unavailable";
@@ -583,6 +587,7 @@
           return;
         }
 
+        marketStreamNeedsSnapshot = true;
         marketStreamState = "reconnecting";
         const delay = Math.min(1000 * (2 ** marketStreamRetryAttempt), 15000);
         marketStreamRetryAttempt += 1;
