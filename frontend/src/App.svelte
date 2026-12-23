@@ -65,6 +65,12 @@
     daily_change_percent?: string | null;
   };
 
+  type QuoteDirection = "up" | "down" | "";
+  type QuotePriceDirections = {
+    bid: QuoteDirection;
+    ask: QuoteDirection;
+  };
+
   type Instrument = {
     id: string;
     symbol: string;
@@ -211,6 +217,7 @@
   let accountStatus = $state<AccountStatus>("loading");
   let accounts = $state<Account[]>([]);
   let quotes = $state<Quote[]>([]);
+  let quoteDirectionsBySymbol = $state<Record<string, QuotePriceDirections>>({});
   let instruments = $state<Instrument[]>([]);
   let activeSymbolsByAccount = $state<Record<string, string[]>>({});
   let marketPreferencesSaving = $state(false);
@@ -677,7 +684,15 @@
         if (!symbols.includes(quote.symbol) || !Number.isFinite(bid) || !Number.isFinite(ask)
           || bid <= 0 || ask <= 0 || ask < bid) return;
         if (quote.symbol === selectedSymbol) latestLiveQuote = quote;
-        const exists = quotes.some((item) => item.symbol === quote.symbol);
+        const previousQuote = quotes.find((item) => item.symbol === quote.symbol);
+        quoteDirectionsBySymbol = {
+          ...quoteDirectionsBySymbol,
+          [quote.symbol]: {
+            bid: getQuoteDirection(previousQuote?.bid, String(bid)),
+            ask: getQuoteDirection(previousQuote?.ask, String(ask)),
+          },
+        };
+        const exists = Boolean(previousQuote);
         const updated: Quote = {
           id: quote.symbol, symbol: quote.symbol, source: "mt5",
           bid: String(bid), ask: String(ask), observed_at: quote.time,
@@ -738,14 +753,34 @@
   }
 
   async function loadActiveQuotes(accountId: string, symbols: string[]): Promise<void> {
-    if (symbols.length === 0) { quotes = []; return; }
+    if (symbols.length === 0) {
+      quotes = [];
+      quoteDirectionsBySymbol = {};
+      return;
+    }
     const query = new URLSearchParams({ symbols: symbols.join(",") });
     const response = await fetch("/api/v1/accounts/" + accountId + "/quotes/?" + query, { credentials: "same-origin" });
     if (!response.ok) throw new Error(await describeFailedResponse(response, "котировки активных инструментов"));
     const payload = await response.json() as ListPayload<Quote>;
     quotes = payload.results;
+    quoteDirectionsBySymbol = {};
     quoteSource = payload.source;
     quoteUpdatedAt = payload.updated_at;
+  }
+
+  function getQuoteDirection(previousValue: string | undefined, currentValue: string): QuoteDirection {
+    if (previousValue === undefined) return "";
+    const previous = Number(previousValue);
+    const current = Number(currentValue);
+    if (!Number.isFinite(previous) || !Number.isFinite(current) || previous === current) return "";
+    return current > previous ? "up" : "down";
+  }
+
+  function getDailyChangeDirection(value: string | null | undefined): QuoteDirection {
+    if (value === undefined || value === null || value.trim() === "") return "";
+    const change = Number(value);
+    if (!Number.isFinite(change) || change === 0) return "";
+    return change > 0 ? "up" : "down";
   }
 
   async function toggleActiveSymbol(symbol: string): Promise<boolean> {
@@ -1869,23 +1904,32 @@
           <aside class="market-watch-panel">
             <div class="market-watch-heading">
               <div><span class="eyebrow">MARKET WATCH</span><h2>Обзор рынка</h2></div>
-              <span class="count-badge">{activeSymbols.length}</span>
             </div>
             <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
             <div class="market-watch-symbol-search">
-              <input
-                type="search"
-                placeholder="Search symbol"
-                aria-label="Search symbol"
-                bind:value={symbolSearch}
-                onfocus={() => symbolSearchOpen = true}
-                onkeydown={(event) => { if (event.key === "Escape") symbolSearchOpen = false; }}
-              />
+              <div class="market-watch-search-field">
+                <input
+                  type="search"
+                  placeholder="Search symbol"
+                  aria-label="Search symbol"
+                  bind:value={symbolSearch}
+                  onfocus={() => symbolSearchOpen = true}
+                  onkeydown={(event) => { if (event.key === "Escape") symbolSearchOpen = false; }}
+                />
+                {#if symbolSearchOpen}
+                  <button
+                    class="market-watch-search-close"
+                    type="button"
+                    aria-label="Закрыть поиск"
+                    title="Закрыть поиск"
+                    onclick={() => symbolSearchOpen = false}
+                  >×</button>
+                {/if}
+              </div>
               {#if symbolSearchOpen}
                 <div class="market-watch-symbol-browser">
                   <div class="market-watch-search-toolbar">
                     <span>Инструменты брокера</span>
-                    <button aria-label="Закрыть поиск" onclick={() => symbolSearchOpen = false}>×</button>
                   </div>
                   {#each groupedInstruments as group (group.path)}
                     <section class="market-watch-symbol-group">
@@ -1928,18 +1972,33 @@
             </div>
             <div class="market-watch-table-wrap">
               <table class="market-watch-table">
-                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th><th></th></tr></thead>
+                <colgroup>
+                  <col style="width: 30%" />
+                  <col style="width: 24%" />
+                  <col style="width: 24%" />
+                  <col style="width: 22%" />
+                </colgroup>
+                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th></tr></thead>
                 <tbody>
                   {#each activeWatchRows as row (row.symbol)}
                     <tr class={row.symbol === selectedSymbol ? "active" : ""}>
                       <td><button class="market-symbol-button" onclick={() => selectSearchInstrument(row.symbol)}>{row.symbol}</button></td>
-                      <td>{row.quote?.bid ?? "—"}</td>
-                      <td>{row.quote?.ask ?? "—"}</td>
-                      <td class="daily-change" title="Дневное изменение не предоставляется текущим API">{row.quote?.daily_change ?? row.quote?.daily_change_percent ?? "—"}</td>
-                      <td><button class="market-watch-toggle active" disabled={marketPreferencesSaving} aria-label={"Remove " + row.symbol} title="Убрать из активных символов" onclick={() => toggleActiveSymbol(row.symbol)}>✓</button></td>
+                      <td
+                        class:market-watch-price-up={quoteDirectionsBySymbol[row.symbol]?.bid === "up"}
+                        class:market-watch-price-down={quoteDirectionsBySymbol[row.symbol]?.bid === "down"}
+                      >{row.quote?.bid ?? "—"}</td>
+                      <td
+                        class:market-watch-price-up={quoteDirectionsBySymbol[row.symbol]?.ask === "up"}
+                        class:market-watch-price-down={quoteDirectionsBySymbol[row.symbol]?.ask === "down"}
+                      >{row.quote?.ask ?? "—"}</td>
+                      <td
+                        class="daily-change"
+                        class:market-watch-price-up={getDailyChangeDirection(row.quote?.daily_change ?? row.quote?.daily_change_percent) === "up"}
+                        class:market-watch-price-down={getDailyChangeDirection(row.quote?.daily_change ?? row.quote?.daily_change_percent) === "down"}
+                      >{row.quote?.daily_change ?? row.quote?.daily_change_percent ?? "—"}</td>
                     </tr>
                   {:else}
-                    <tr><td colspan="5" class="table-empty">Нет активных символов</td></tr>
+                    <tr><td colspan="4" class="table-empty">Нет активных символов</td></tr>
                   {/each}
                 </tbody>
               </table>
