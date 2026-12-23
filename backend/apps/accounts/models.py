@@ -99,6 +99,18 @@ class TradingAccount(UUIDTimeStampedModel):
         return f"{self.name} ({self.broker.slug})"
 
 
+class AccountTerminalPreference(UUIDTimeStampedModel):
+    account = models.OneToOneField(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="terminal_preferences",
+    )
+    active_symbols = models.JSONField(default=list)
+
+    def __str__(self):
+        return f"Terminal preferences: {self.account}"
+
+
 class AccountCredential(UUIDTimeStampedModel):
     account = models.OneToOneField(
         TradingAccount,

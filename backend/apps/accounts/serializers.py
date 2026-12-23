@@ -165,6 +165,19 @@ class TradingAccountCreateSerializer(serializers.Serializer):
         return account
 
 
+class AccountTerminalPreferencesSerializer(serializers.Serializer):
+    active_symbols = serializers.ListField(
+        child=serializers.CharField(max_length=32, trim_whitespace=True),
+        max_length=100,
+        allow_empty=True,
+    )
+
+    def validate_active_symbols(self, value):
+        if len(set(value)) != len(value):
+            raise serializers.ValidationError("Symbols must be unique.")
+        return value
+
+
 class TradingAccountSerializer(serializers.ModelSerializer):
     broker = BrokerSerializer(read_only=True)
     connection_status = serializers.SerializerMethodField()
