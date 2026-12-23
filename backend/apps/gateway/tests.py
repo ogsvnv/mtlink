@@ -17,7 +17,7 @@ from apps.accounts.models import (
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.mt5 import AdapterRequestError, MT5ConnectionError, MT5Gateway
 from apps.market.models import Quote, TradingInstrument
-from apps.trading.models import Position
+from apps.trading.models import Deal, Position
 
 
 TEST_ENCRYPTION_KEY = Fernet.generate_key().decode("ascii")
@@ -61,6 +61,37 @@ class MT5GatewayTests(TestCase):
         self.gateway = MT5Gateway()
         self.gateway.client = Mock()
         self.symbol_requests = 0
+        self.deal_results = [
+            {
+                "ticket": 3001,
+                "order": 2001,
+                "position": 1001,
+                "symbol": "EURUSD",
+                "side": "buy",
+                "entry": "in",
+                "volume": 0.1,
+                "price": 1.07,
+                "profit": 0,
+                "commission": -0.1,
+                "swap": 0,
+                "executed_at": "2026-12-22T10:01:00Z",
+            }
+        ]
+        self.position_results = [
+            {
+                "ticket": 1001,
+                "symbol": "EURUSD",
+                "side": "buy",
+                "volume": 0.1,
+                "open_price": 1.07,
+                "stop_loss": 0,
+                "take_profit": 1.09,
+                "profit": 1.0,
+                "swap": 0,
+                "commission": -0.1,
+                "opened_at": "2026-12-22T10:00:00Z",
+            }
+        ]
         self.gateway.client.get.side_effect = self.adapter_response
 
     def adapter_response(self, path, params=None):
@@ -118,42 +149,9 @@ class MT5GatewayTests(TestCase):
                 ]
             }
         if path.endswith("/deals"):
-            return {
-                "results": [
-                    {
-                        "ticket": 3001,
-                        "order": 2001,
-                        "position": 1001,
-                        "symbol": "EURUSD",
-                        "side": "buy",
-                        "entry": "in",
-                        "volume": 0.1,
-                        "price": 1.07,
-                        "profit": 0,
-                        "commission": -0.1,
-                        "swap": 0,
-                        "executed_at": "2026-12-22T10:01:00Z",
-                    }
-                ]
-            }
+            return {"results": self.deal_results}
         if path.endswith("/positions"):
-            return {
-                "results": [
-                    {
-                        "ticket": 1001,
-                        "symbol": "EURUSD",
-                        "side": "buy",
-                        "volume": 0.1,
-                        "open_price": 1.07,
-                        "stop_loss": 0,
-                        "take_profit": 1.09,
-                        "profit": 1.0,
-                        "swap": 0,
-                        "commission": -0.1,
-                        "opened_at": "2026-12-22T10:00:00Z",
-                    }
-                ]
-            }
+            return {"results": self.position_results}
         return {}
 
     def test_gateway_exposes_mt5_trading_capabilities(self):
@@ -451,7 +449,7 @@ class MT5GatewayTests(TestCase):
             self.account.deals.filter(external_id="3000").exists()
         )
 
-    def test_position_sync_is_idempotent_and_closes_missing_positions(self):
+    def test_position_sync_keeps_missing_position_unconfirmed_without_exit_deal(self):
         instrument = TradingInstrument.objects.create(
             broker=self.broker,
             symbol="EURUSD",
@@ -472,14 +470,190 @@ class MT5GatewayTests(TestCase):
         first = self.gateway.list_positions(self.account)
         second = self.gateway.list_positions(self.account)
 
-        self.assertEqual(len(first), 1)
-        self.assertEqual(first[0].pk, second[0].pk)
+        self.assertEqual(len(first), 2)
+        self.assertEqual([item.pk for item in first], [item.pk for item in second])
         self.assertEqual(
-            Position.objects.filter(account=self.account, status=Position.Status.OPEN).count(),
+            Position.objects.filter(
+                account=self.account,
+                status=Position.Status.OPEN,
+            ).count(),
             1,
         )
         stale.refresh_from_db()
+        self.assertEqual(stale.status, Position.Status.UNKNOWN)
+        self.assertIn(stale.pk, {item.pk for item in first})
+
+    def test_position_sync_closes_missing_position_only_after_full_exit_history(self):
+        instrument = TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol="EURUSD",
+            display_name="EURUSD",
+            point=Decimal("0.00001"),
+            contract_size=Decimal("100000"),
+        )
+        stale = Position.objects.create(
+            account=self.account,
+            instrument=instrument,
+            external_id="1000",
+            side=Position.Side.BUY,
+            volume=Decimal("0.10"),
+            open_price=Decimal("1.08"),
+            opened_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+        )
+        self.deal_results = [
+            {
+                "ticket": 4001, "order": 2001, "position": 1000,
+                "symbol": "EURUSD", "side": "buy", "entry": "in",
+                "volume": 0.1, "price": 1.08, "profit": 0,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-21T10:00:00Z",
+            },
+            {
+                "ticket": 4002, "order": 2002, "position": 1000,
+                "symbol": "EURUSD", "side": "sell", "entry": "out",
+                "volume": 0.1, "price": 1.09, "profit": 1,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-21T11:00:00Z",
+            },
+        ]
+
+        positions = self.gateway.list_positions(self.account)
+
+        stale.refresh_from_db()
         self.assertEqual(stale.status, Position.Status.CLOSED)
+        self.assertNotIn(stale.pk, {item.pk for item in positions})
+
+    def test_position_sync_keeps_partially_exited_missing_position_unconfirmed(self):
+        instrument = TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol="EURUSD",
+            display_name="EURUSD",
+            point=Decimal("0.00001"),
+            contract_size=Decimal("100000"),
+        )
+        stale = Position.objects.create(
+            account=self.account,
+            instrument=instrument,
+            external_id="1000",
+            side=Position.Side.BUY,
+            volume=Decimal("0.10"),
+            open_price=Decimal("1.08"),
+            opened_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+        )
+        self.deal_results = [
+            {
+                "ticket": 4001, "order": 2001, "position": 1000,
+                "symbol": "EURUSD", "side": "buy", "entry": "in",
+                "volume": 0.1, "price": 1.08, "profit": 0,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-21T10:00:00Z",
+            },
+            {
+                "ticket": 4002, "order": 2002, "position": 1000,
+                "symbol": "EURUSD", "side": "sell", "entry": "out",
+                "volume": 0.05, "price": 1.09, "profit": 0.5,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-21T11:00:00Z",
+            },
+        ]
+
+        positions = self.gateway.list_positions(self.account)
+
+        stale.refresh_from_db()
+        self.assertEqual(stale.status, Position.Status.UNKNOWN)
+        self.assertIn(stale.pk, {item.pk for item in positions})
+
+    def test_close_position_requires_matching_exit_deal_and_position_snapshot(self):
+        from apps.gateway.exceptions import GatewayExecutionUnknown
+
+        instrument = TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol="EURUSD",
+            display_name="EURUSD",
+            point=Decimal("0.00001"),
+            contract_size=Decimal("100000"),
+        )
+        position = Position.objects.create(
+            account=self.account,
+            instrument=instrument,
+            external_id="1001",
+            side=Position.Side.BUY,
+            volume=Decimal("0.10"),
+            open_price=Decimal("1.07"),
+            opened_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+        )
+        self.position_results = []
+        self.gateway.client.post.return_value = {
+            "status": "filled",
+            "order": 0,
+            "deal": 5002,
+            "position": 1001,
+            "volume": 0.1,
+            "retcode": 10009,
+        }
+
+        with self.assertRaises(GatewayExecutionUnknown):
+            self.gateway.close_position(
+                self.account,
+                position,
+                Decimal("0.10"),
+            )
+
+        position.refresh_from_db()
+        self.assertEqual(position.status, Position.Status.UNKNOWN)
+
+    def test_close_position_is_confirmed_by_exit_deal_and_absent_position(self):
+        instrument = TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol="EURUSD",
+            display_name="EURUSD",
+            point=Decimal("0.00001"),
+            contract_size=Decimal("100000"),
+        )
+        position = Position.objects.create(
+            account=self.account,
+            instrument=instrument,
+            external_id="1001",
+            side=Position.Side.BUY,
+            volume=Decimal("0.10"),
+            open_price=Decimal("1.07"),
+            opened_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+        )
+        self.position_results = []
+        self.deal_results = [
+            {
+                "ticket": 5001, "order": 2001, "position": 1001,
+                "symbol": "EURUSD", "side": "buy", "entry": "in",
+                "volume": 0.1, "price": 1.07, "profit": 0,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-22T10:00:00Z",
+            },
+            {
+                "ticket": 5002, "order": 2002, "position": 1001,
+                "symbol": "EURUSD", "side": "sell", "entry": "out",
+                "volume": 0.1, "price": 1.08, "profit": 1,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-22T11:00:00Z",
+            },
+        ]
+        self.gateway.client.post.return_value = {
+            "status": "filled",
+            "order": 0,
+            "deal": 5002,
+            "position": 1001,
+            "volume": 0.1,
+            "retcode": 10009,
+        }
+
+        result = self.gateway.close_position(
+            self.account,
+            position,
+            Decimal("0.10"),
+        )
+
+        position.refresh_from_db()
+        self.assertEqual(result.status, "filled")
+        self.assertEqual(position.status, Position.Status.CLOSED)
 
     def test_real_mt5_account_can_read_quotes(self):
         self.account.environment = TradingAccount.Environment.REAL

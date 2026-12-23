@@ -94,6 +94,7 @@
     external_id: string;
     symbol: string;
     side: string;
+    status: "open" | "unknown";
     volume: string;
     open_price: string;
     stop_loss: string | null;
@@ -1378,7 +1379,9 @@
 
       const operation = String(payload.operation ?? "");
       if (result.status === "unknown") {
-        tradeError = "Брокер не подтвердил результат. Обновите позиции и историю сделок; не отправляйте эту команду повторно.";
+        tradeError = operation === "close_position"
+          ? "Брокер не подтвердил закрытие. Позиция оставлена на сверку, новые входы заблокированы. Проверьте History у брокера и не повторяйте команду."
+          : "Брокер не подтвердил результат. Обновите позиции и историю сделок; не отправляйте эту команду повторно.";
       } else {
         const account = accounts.find((item) => item.id === selectedAccountId);
         const isDemo = account?.broker.adapter_key === "demo-gateway";
@@ -1392,11 +1395,15 @@
                 ? "Отложенная заявка отменена."
                 : operation === "modify_position_protection"
                   ? "Защитные уровни позиции обновлены."
-                  : result.status === "filled"
-                    ? (isDemo ? "Демо-операция исполнена." : "Торговая операция исполнена брокером.")
-                    : result.status === "partially_filled"
-                      ? "Часть позиции закрыта."
-                      : `Статус команды: ${result.status}`;
+                  : operation === "close_position"
+                    ? result.status === "partially_filled"
+                      ? "Брокер подтвердил частичное закрытие позиции."
+                      : "Брокер подтвердил закрытие позиции."
+                    : result.status === "filled"
+                      ? (isDemo ? "Демо-операция исполнена." : "Торговая операция исполнена брокером.")
+                      : result.status === "partially_filled"
+                        ? "Часть позиции исполнена."
+                        : `Статус команды: ${result.status}`;
       }
       await loadAccountData(selectedAccountId);
     } catch (error) {
@@ -2467,7 +2474,7 @@
 
       <section class="terminal-dock">
         <nav class="terminal-dock-tabs" aria-label="Панели терминала">
-          <button class:active={activePanel === "trade"} onclick={() => setActivePanel("trade")}>Trade <span>{positions.length}</span></button>
+          <button class:active={activePanel === "trade"} onclick={() => setActivePanel("trade")}>Trade <span>{positions.filter((item) => item.status === "open").length}</span></button>
           <button class:active={activePanel === "history"} onclick={() => setActivePanel("history")}>History</button>
           <button class:active={activePanel === "journal"} onclick={() => setActivePanel("journal")}>Journal</button>
           <button class:active={activePanel === "advisor"} onclick={() => setActivePanel("advisor")}>Advisor</button>
@@ -2475,10 +2482,20 @@
         </nav>
         <div class="terminal-dock-content">
           {#if activePanel === "trade"}
+        {#if tradeMessage || tradeError}
+          <div
+            class="trade-feedback"
+            class:trade-feedback-error={Boolean(tradeError)}
+            role={tradeError ? "alert" : "status"}
+          >
+            {#if tradeMessage}<p class="trade-message">{tradeMessage}</p>{/if}
+            {#if tradeError}<p class="inline-error">{tradeError}</p>{/if}
+          </div>
+        {/if}
         <div class="section-heading monitor-heading">
           <div>
-            <h2>Открытые позиции <span class="count-badge">{filteredPositions.length}</span></h2>
-            <p>Позиции, открытые на выбранном счёте</p>
+            <h2>Открытые позиции <span class="count-badge">{filteredPositions.filter((item) => item.status === "open").length}</span></h2>
+            <p>Позиции без подтверждения брокера остаются в списке до сверки</p>
           </div>
         </div>
         <div class="quote-table-wrap">
@@ -2488,7 +2505,7 @@
             </thead>
             <tbody>
               {#each filteredPositions as position (position.id)}
-                <tr>
+                <tr class:position-unconfirmed={position.status === "unknown"}>
                   <td class="symbol-cell">{position.symbol}</td>
                   <td><span class={position.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(position.side)}</span></td>
                   <td>{position.volume}</td>
@@ -2498,20 +2515,24 @@
                   <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
                   <td>{formatDateTime(position.opened_at)}</td>
                   <td class="order-actions">
-                    <button
-                      class="secondary-button"
-                      onclick={() => beginPositionProtectionEdit(position)}
-                      disabled={tradeSubmitting}
-                    >
-                      SL/TP
-                    </button>
-                    <button
-                      class="close-position-button"
-                      onclick={() => closePosition(position)}
-                      disabled={tradeSubmitting}
-                    >
-                      Закрыть
-                    </button>
+                    {#if position.status === "unknown"}
+                      <span class="position-unconfirmed-badge">Ожидает сверки</span>
+                    {:else}
+                      <button
+                        class="secondary-button"
+                        onclick={() => beginPositionProtectionEdit(position)}
+                        disabled={tradeSubmitting}
+                      >
+                        SL/TP
+                      </button>
+                      <button
+                        class="close-position-button"
+                        onclick={() => closePosition(position)}
+                        disabled={tradeSubmitting}
+                      >
+                        Закрыть
+                      </button>
+                    {/if}
                   </td>
                 </tr>
               {:else}

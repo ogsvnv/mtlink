@@ -10,6 +10,7 @@ from urllib.request import Request, urlopen
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
+from django.db.models import Sum
 from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
@@ -559,7 +560,16 @@ class MT5Gateway:
                 )
         return result[:limit]
 
-    def list_positions(self, account):
+    @staticmethod
+    def _position_deal_volume(account, ticket, entry_types):
+        total = Deal.objects.filter(
+            account=account,
+            external_position_id=str(ticket),
+            entry_type__in=entry_types,
+        ).aggregate(total=Sum("volume"))["total"]
+        return total or Decimal("0")
+
+    def list_positions(self, account, *, reconcile_missing=True):
         login, params = self._ensure_session(account)
         data = self._fetch(
             f"/v1/sessions/{login}/positions",
@@ -595,13 +605,46 @@ class MT5Gateway:
             positions.append(position)
 
         current_ids = [position.external_id for position in positions]
-        stale_positions = Position.objects.filter(
-            account=account,
-            status=Position.Status.OPEN,
+        stale_positions = list(
+            Position.objects.filter(
+                account=account,
+                status__in=(Position.Status.OPEN, Position.Status.UNKNOWN),
+            ).exclude(external_id__in=current_ids)
         )
-        if current_ids:
-            stale_positions = stale_positions.exclude(external_id__in=current_ids)
-        stale_positions.update(status=Position.Status.CLOSED)
+        for stale in stale_positions:
+            if stale.status != Position.Status.UNKNOWN:
+                stale.status = Position.Status.UNKNOWN
+                stale.save(update_fields=("status", "updated_at"))
+
+        history_available = False
+        if stale_positions and reconcile_missing:
+            try:
+                self.list_deals(account)
+            except GatewayUnavailable:
+                pass
+            else:
+                history_available = True
+
+        if history_available:
+            for stale in stale_positions:
+                opened_volume = self._position_deal_volume(
+                    account,
+                    stale.external_id,
+                    (Deal.EntryType.IN,),
+                )
+                closed_volume = self._position_deal_volume(
+                    account,
+                    stale.external_id,
+                    (Deal.EntryType.OUT, Deal.EntryType.INOUT),
+                )
+                if opened_volume > 0 and closed_volume >= opened_volume:
+                    stale.status = Position.Status.CLOSED
+                    stale.save(update_fields=("status", "updated_at"))
+
+        positions.extend(
+            stale for stale in stale_positions
+            if stale.status == Position.Status.UNKNOWN
+        )
         return positions
 
     def list_orders(self, account):
@@ -934,6 +977,13 @@ class MT5Gateway:
             raise GatewayUnavailable("The MT5 position ticket is invalid.") from None
         if volume is None or volume <= 0 or volume > position.volume:
             raise GatewayUnavailable("The MT5 close volume is invalid.")
+
+        exit_types = (Deal.EntryType.OUT, Deal.EntryType.INOUT)
+        previous_exit_volume = self._position_deal_volume(
+            account,
+            ticket,
+            exit_types,
+        )
         result = self._submit_trade(
             account,
             {
@@ -942,12 +992,54 @@ class MT5Gateway:
                 "volume": float(volume),
             },
         )
-        if result["status"] == "filled" and volume >= position.volume:
+        executed_volume = _decimal(result.get("volume") or volume)
+        if executed_volume <= 0 or executed_volume > volume:
+            raise GatewayExecutionUnknown(
+                "MT5 returned an invalid close volume. Reconcile positions and deal history before retrying."
+            )
+
+        try:
+            broker_positions = self.list_positions(
+                account,
+                reconcile_missing=False,
+            )
+            self.list_deals(account)
+        except GatewayUnavailable as error:
+            raise GatewayExecutionUnknown(
+                "MT5 accepted the close request, but the updated position and deal history could not be verified."
+            ) from error
+
+        confirmed_exit_volume = (
+            self._position_deal_volume(account, ticket, exit_types)
+            - previous_exit_volume
+        )
+        if confirmed_exit_volume < executed_volume:
+            raise GatewayExecutionUnknown(
+                "MT5 returned a successful close response without a matching exit deal. Reconcile the account before retrying."
+            )
+
+        live_position = next(
+            (
+                item for item in broker_positions
+                if item.external_id == str(ticket)
+                and item.status == Position.Status.OPEN
+            ),
+            None,
+        )
+        remaining_volume = position.volume - executed_volume
+        if remaining_volume <= 0:
+            if live_position is not None:
+                raise GatewayExecutionUnknown(
+                    "MT5 still reports the position as open after the close request."
+                )
             position.status = Position.Status.CLOSED
             position.save(update_fields=("status", "updated_at"))
-        elif volume < position.volume:
-            position.volume -= volume
-            position.save(update_fields=("volume", "updated_at"))
+        else:
+            if live_position is None or live_position.volume != remaining_volume:
+                raise GatewayExecutionUnknown(
+                    "The broker position volume does not match the confirmed partial close."
+                )
+
         return self._execution_result(result, external_id=str(ticket))
 
 
