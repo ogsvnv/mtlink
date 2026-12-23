@@ -15,6 +15,7 @@ from apps.accounts.models import (
     AccountConnection,
     AccountCredential,
     AccountSnapshot,
+    BrokerServer,
     TradingAccount,
 )
 from apps.gateway.contracts import (
@@ -26,6 +27,7 @@ from apps.gateway.contracts import (
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import Quote, TradingInstrument
+from apps.market.symbols import BrokerSymbolNormalizer
 from apps.trading.models import Deal, Order, Position
 
 
@@ -144,6 +146,13 @@ class MT5Gateway:
         ):
             raise GatewayUnavailable("MT5 account credentials are unavailable.") from None
 
+        server_profile = BrokerServer.objects.filter(
+            broker=account.broker,
+            name=account.server,
+        ).first()
+        if server_profile is not None and not server_profile.is_active:
+            raise GatewayUnavailable("MT5 server configuration is disabled.")
+
         connection_verified = False
         try:
             connection_verified = (
@@ -182,6 +191,14 @@ class MT5Gateway:
                         "login": login,
                         "password": password,
                         "server": account.server,
+                        "ws_host": server_profile.ws_host if server_profile else "",
+                        "tls_server_name": (
+                            server_profile.tls_server_name if server_profile else ""
+                        ),
+                        "server_time_offset_seconds": (
+                            server_profile.server_time_offset_seconds
+                            if server_profile else 0
+                        ),
                     },
                 )
             except AdapterRequestError as error:
@@ -293,11 +310,13 @@ class MT5Gateway:
             params,
         )
         results = data.get("results", [])
+        normalizer = BrokerSymbolNormalizer(account.broker)
         for item in results:
             symbol = item.get("name", "").strip()
             if not symbol:
                 continue
             defaults = {
+                "canonical_symbol": normalizer.normalize(symbol),
                 "display_name": symbol,
                 "asset_class": TradingInstrument.AssetClass.OTHER,
                 "digits": max(0, min(int(item.get("digits") or 0), 10)),
