@@ -36,6 +36,8 @@ const (
 
 type apiServer struct {
 	pool                  *workers.Pool
+	profilePoolsMu        sync.RWMutex
+	profilePools          map[string]*workers.Pool
 	directory             *mtapi.DirectoryCache
 	defaultWSHost         string
 	tlsServerName         string
@@ -82,6 +84,7 @@ type connectRequest struct {
 type sessionResponse struct {
 	Login          uint64     `json:"login"`
 	Server         string     `json:"server"`
+	ProfileKey     string     `json:"profile_key,omitempty"`
 	State          string     `json:"state"`
 	Since          time.Time  `json:"since"`
 	ConnectedSince *time.Time `json:"connected_since,omitempty"`
@@ -233,7 +236,6 @@ func main() {
 	}
 
 	pool := workers.NewPool()
-	defer pool.StopAll()
 
 	tlsInsecureSkipVerify, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("MT5_TLS_INSECURE_SKIP_VERIFY")))
 	if err != nil && strings.TrimSpace(os.Getenv("MT5_TLS_INSECURE_SKIP_VERIFY")) != "" {
@@ -243,8 +245,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid MT5_SERVER_TIME_OFFSET: %v", err)
 	}
-	handler := newHandler(
-		token,
+	api := newAPIServer(
 		pool,
 		mtapi.NewDirectoryCache(24*time.Hour),
 		configuredMT5Host(),
@@ -252,9 +253,10 @@ func main() {
 		tlsInsecureSkipVerify,
 		serverTimeOffset,
 	)
+	defer api.stopAll()
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           handler,
+		Handler:           api.handler(token),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -286,8 +288,27 @@ func newHandler(
 	tlsInsecureSkipVerify bool,
 	serverTimeOffset time.Duration,
 ) http.Handler {
-	api := &apiServer{
+	return newAPIServer(
+		pool,
+		directory,
+		defaultWSHost,
+		tlsServerName,
+		tlsInsecureSkipVerify,
+		serverTimeOffset,
+	).handler(token)
+}
+
+func newAPIServer(
+	pool *workers.Pool,
+	directory *mtapi.DirectoryCache,
+	defaultWSHost string,
+	tlsServerName string,
+	tlsInsecureSkipVerify bool,
+	serverTimeOffset time.Duration,
+) *apiServer {
+	return &apiServer{
 		pool:                  pool,
+		profilePools:          make(map[string]*workers.Pool),
 		directory:             directory,
 		defaultWSHost:         defaultWSHost,
 		tlsServerName:         tlsServerName,
@@ -297,22 +318,24 @@ func newHandler(
 		connecting:            make(map[workers.Key]struct{}),
 		symbolCaches:          make(map[workers.Key]*symbolCache),
 	}
+}
 
+func (s *apiServer) handler(token string) http.Handler {
 	protected := http.NewServeMux()
-	protected.HandleFunc("GET /v1/status", api.status)
-	protected.HandleFunc("POST /v1/sessions", api.connect)
-	protected.HandleFunc("GET /v1/servers/search", api.searchServers)
-	protected.HandleFunc("GET /v1/sessions/{login}/status", api.sessionStatus)
-	protected.HandleFunc("DELETE /v1/sessions/{login}", api.disconnect)
-	protected.HandleFunc("GET /v1/sessions/{login}/account", api.account)
-	protected.HandleFunc("GET /v1/sessions/{login}/symbols", api.symbols)
-	protected.HandleFunc("GET /v1/sessions/{login}/quotes", api.quotes)
-	protected.HandleFunc("GET /v1/sessions/{login}/quotes/{symbol}", api.quote)
-	protected.HandleFunc("GET /v1/sessions/{login}/positions", api.positions)
-	protected.HandleFunc("GET /v1/sessions/{login}/orders", api.orders)
-	protected.HandleFunc("GET /v1/sessions/{login}/deals", api.deals)
-	protected.HandleFunc("GET /v1/sessions/{login}/candles/{symbol}", api.candles)
-	protected.HandleFunc("POST /v1/sessions/{login}/trade", api.trade)
+	protected.HandleFunc("GET /v1/status", s.status)
+	protected.HandleFunc("POST /v1/sessions", s.connect)
+	protected.HandleFunc("GET /v1/servers/search", s.searchServers)
+	protected.HandleFunc("GET /v1/sessions/{login}/status", s.sessionStatus)
+	protected.HandleFunc("DELETE /v1/sessions/{login}", s.disconnect)
+	protected.HandleFunc("GET /v1/sessions/{login}/account", s.account)
+	protected.HandleFunc("GET /v1/sessions/{login}/symbols", s.symbols)
+	protected.HandleFunc("GET /v1/sessions/{login}/quotes", s.quotes)
+	protected.HandleFunc("GET /v1/sessions/{login}/quotes/{symbol}", s.quote)
+	protected.HandleFunc("GET /v1/sessions/{login}/positions", s.positions)
+	protected.HandleFunc("GET /v1/sessions/{login}/orders", s.orders)
+	protected.HandleFunc("GET /v1/sessions/{login}/deals", s.deals)
+	protected.HandleFunc("GET /v1/sessions/{login}/candles/{symbol}", s.candles)
+	protected.HandleFunc("POST /v1/sessions/{login}/trade", s.trade)
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -321,6 +344,54 @@ func newHandler(
 	root.Handle("/v1", authenticate(token, protected))
 	root.Handle("/v1/", authenticate(token, protected))
 	return root
+}
+
+func (s *apiServer) profilePool(profileKey string, create bool) *workers.Pool {
+	profileKey = strings.TrimSpace(profileKey)
+	if profileKey == "" {
+		return s.pool
+	}
+
+	s.profilePoolsMu.RLock()
+	pool := s.profilePools[profileKey]
+	s.profilePoolsMu.RUnlock()
+	if pool != nil || !create {
+		return pool
+	}
+
+	s.profilePoolsMu.Lock()
+	defer s.profilePoolsMu.Unlock()
+	if pool = s.profilePools[profileKey]; pool == nil {
+		pool = workers.NewPool()
+		s.profilePools[profileKey] = pool
+	}
+	return pool
+}
+
+func (s *apiServer) allPools() map[string]*workers.Pool {
+	s.profilePoolsMu.RLock()
+	defer s.profilePoolsMu.RUnlock()
+
+	pools := make(map[string]*workers.Pool, len(s.profilePools)+1)
+	pools[""] = s.pool
+	for profileKey, pool := range s.profilePools {
+		pools[profileKey] = pool
+	}
+	return pools
+}
+
+func (s *apiServer) activeSessionCount() int {
+	total := 0
+	for _, pool := range s.allPools() {
+		total += pool.Len()
+	}
+	return total
+}
+
+func (s *apiServer) stopAll() {
+	for _, pool := range s.allPools() {
+		pool.StopAll()
+	}
 }
 
 func authenticate(token string, next http.Handler) http.Handler {
@@ -341,13 +412,25 @@ func authenticate(token string, next http.Handler) http.Handler {
 }
 
 func (s *apiServer) status(w http.ResponseWriter, _ *http.Request) {
-	statuses := s.pool.Statuses()
-	result := make([]sessionResponse, 0, len(statuses))
-	for _, status := range statuses {
-		result = append(result, toSessionResponse(status))
+	result := make([]sessionResponse, 0, s.activeSessionCount())
+	for profileKey, pool := range s.allPools() {
+		for _, status := range pool.Statuses() {
+			session := toSessionResponse(status)
+			session.ProfileKey = profileKey
+			result = append(result, session)
+		}
 	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].ProfileKey != result[j].ProfileKey {
+			return result[i].ProfileKey < result[j].ProfileKey
+		}
+		if result[i].Server != result[j].Server {
+			return result[i].Server < result[j].Server
+		}
+		return result[i].Login < result[j].Login
+	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"active_sessions": len(statuses),
+		"active_sessions": len(result),
 		"sessions":        result,
 	})
 }
@@ -372,11 +455,14 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	if input.WSHost != nil {
 		wsHost = strings.TrimSpace(*input.WSHost)
 	}
+	profileKey := strings.TrimSpace(input.ProfileKey)
+	pool := s.profilePool(profileKey, true)
 	workerServer := input.Server
-	if profileKey := strings.TrimSpace(input.ProfileKey); profileKey != "" {
+	if profileKey != "" {
 		workerServer = profileKey + "::" + input.Server
 	}
 	key := workers.Key{Login: input.Login, Server: workerServer}
+	workerKey := workers.Key{Login: input.Login, Server: input.Server}
 	tlsServerName := s.tlsServerName
 	if input.TLSServerName != nil {
 		tlsServerName = strings.TrimSpace(*input.TLSServerName)
@@ -396,12 +482,12 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "session_connecting", "a connection attempt for this account is already in progress")
 		return
 	}
-	if _, exists := s.pool.Get(key); exists {
+	if _, exists := pool.Get(workerKey); exists {
 		s.mu.Unlock()
 		writeError(w, http.StatusConflict, "session_exists", "disconnect the existing session before reconnecting with new credentials")
 		return
 	}
-	if s.pool.Len()+len(s.connecting) >= maxActiveSessions {
+	if s.activeSessionCount()+len(s.connecting) >= maxActiveSessions {
 		s.mu.Unlock()
 		writeError(w, http.StatusTooManyRequests, "session_limit", "maximum number of active sessions reached")
 		return
@@ -427,10 +513,10 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), connectTimeout)
 	defer cancel()
-	worker, err := s.pool.GetOrStart(ctx, cfg)
+	worker, err := pool.GetOrStart(ctx, cfg)
 	if err != nil {
 		code, message := connectionDiagnostic(err)
-		s.pool.Stop(key)
+		pool.Stop(workerKey)
 		log.Printf("MT5 connection failed: login=%d server=%q code=%s", input.Login, input.Server, code)
 		status := http.StatusBadGateway
 		if code == "broker_auth_failed" {
@@ -448,7 +534,10 @@ func (s *apiServer) disconnect(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.pool.Stop(key) {
+	profileKey := strings.TrimSpace(r.URL.Query().Get("profile_key"))
+	pool := s.profilePool(profileKey, false)
+	workerKey := requestWorkerKey(r, key)
+	if pool == nil || !pool.Stop(workerKey) {
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
 	}
@@ -505,7 +594,7 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := requestContext(r)
 	defer cancel()
 
-	key := worker.Status().Key
+	key := scopedSessionKey(r, worker)
 	symbols, err := s.cachedSymbols(ctx, key, client)
 	if err != nil {
 		writeBrokerError(w, err)
@@ -1033,7 +1122,7 @@ func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {
 			Swap:       position.Swap,
 			Commission: position.Commission,
 			Comment:    position.Comment,
-			OpenedAt:   brokerServerTimeToUTC(position.Time, s.sessionTimeOffset(worker.Status().Key)),
+			OpenedAt:   brokerServerTimeToUTC(position.Time, s.sessionTimeOffset(scopedSessionKey(r, worker))),
 			Magic:      position.Magic,
 		})
 	}
@@ -1090,7 +1179,7 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := requestContext(r)
 	defer cancel()
-	offset := s.sessionTimeOffset(worker.Status().Key)
+	offset := s.sessionTimeOffset(scopedSessionKey(r, worker))
 	serverFrom := utcToBrokerServerTime(from, offset)
 	serverTo := utcToBrokerServerTime(to, offset)
 	deals, err := worker.Deals(ctx, serverFrom, serverTo)
@@ -1156,7 +1245,7 @@ func (s *apiServer) candles(w http.ResponseWriter, r *http.Request) {
 	result := make([]candleResponse, 0, len(candles))
 	for _, candle := range candles {
 		result = append(result, candleResponse{
-			Time:       brokerServerTimeToUTC(candle.Time, s.sessionTimeOffset(worker.Status().Key)),
+			Time:       brokerServerTimeToUTC(candle.Time, s.sessionTimeOffset(scopedSessionKey(r, worker))),
 			Open:       candle.Open,
 			High:       candle.High,
 			Low:        candle.Low,
@@ -1173,7 +1262,12 @@ func (s *apiServer) worker(w http.ResponseWriter, r *http.Request) (*workers.Wor
 	if !ok {
 		return nil, false
 	}
-	worker, exists := s.pool.Get(key)
+	profileKey := strings.TrimSpace(r.URL.Query().Get("profile_key"))
+	pool := s.profilePool(profileKey, false)
+	worker, exists := (*workers.Worker)(nil), false
+	if pool != nil {
+		worker, exists = pool.Get(requestWorkerKey(r, key))
+	}
 	if !exists {
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return nil, false
@@ -1206,6 +1300,21 @@ func sessionKey(w http.ResponseWriter, r *http.Request) (workers.Key, bool) {
 		server = profileKey + "::" + server
 	}
 	return workers.Key{Login: login, Server: server}, true
+}
+
+func requestWorkerKey(r *http.Request, key workers.Key) workers.Key {
+	return workers.Key{
+		Login:  key.Login,
+		Server: strings.TrimSpace(r.URL.Query().Get("server")),
+	}
+}
+
+func scopedSessionKey(r *http.Request, worker *workers.Worker) workers.Key {
+	key := worker.Status().Key
+	if profileKey := strings.TrimSpace(r.URL.Query().Get("profile_key")); profileKey != "" {
+		key.Server = profileKey + "::" + key.Server
+	}
+	return key
 }
 
 func toSessionResponse(status workers.Status) sessionResponse {
