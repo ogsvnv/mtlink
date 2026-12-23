@@ -304,7 +304,7 @@
       && typeof payload === "object"
       && "detail" in payload
       && typeof payload.detail === "string"
-      ? payload.detail.replace(/\\s+/g, " ").trim().slice(0, 160)
+      ? payload.detail.replace(/\s+/g, " ").trim().slice(0, 160)
       : "";
 
     return `${label}: HTTP ${response.status}${detail ? ` — ${detail}` : ""}`;
