@@ -1734,23 +1734,77 @@
               <span class="count-badge">{quotes.length}</span>
             </div>
             <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
+            <div class="market-watch-symbol-search">
+              <input
+                type="search"
+                placeholder="Search symbol"
+                aria-label="Search symbol"
+                bind:value={symbolSearch}
+                onfocus={() => symbolSearchOpen = true}
+                onkeydown={(event) => { if (event.key === "Escape") symbolSearchOpen = false; }}
+              />
+              {#if symbolSearchOpen}
+                <div class="market-watch-symbol-browser">
+                  <div class="market-watch-search-toolbar">
+                    <span>Инструменты брокера</span>
+                    <button aria-label="Закрыть поиск" onclick={() => symbolSearchOpen = false}>×</button>
+                  </div>
+                  {#each groupedInstruments as group (group.path)}
+                    <section class="market-watch-symbol-group">
+                      <button
+                        class="market-watch-group-toggle"
+                        aria-expanded={!collapsedSymbolGroups[group.path]}
+                        onclick={() => toggleSymbolGroup(group.path)}
+                      >
+                        <span>{collapsedSymbolGroups[group.path] ? "▸" : "▾"}</span>
+                        <strong>{group.path}</strong>
+                        <small>{group.instruments.length}</small>
+                      </button>
+                      {#if !collapsedSymbolGroups[group.path]}
+                        {#each group.instruments as instrument (instrument.id)}
+                          <div class="market-watch-search-row">
+                            <button class="market-watch-search-symbol" onclick={() => selectSearchInstrument(instrument.symbol)}>
+                              <strong>{instrument.symbol}</strong>
+                              {#if instrument.canonical_symbol !== instrument.symbol}
+                                <small>{instrument.canonical_symbol}</small>
+                              {/if}
+                            </button>
+                            <button
+                              class:active={activeSymbols.includes(instrument.symbol)}
+                              class="market-watch-toggle"
+                              aria-label={activeSymbols.includes(instrument.symbol) ? "Remove " + instrument.symbol : "Add " + instrument.symbol}
+                              title={activeSymbols.includes(instrument.symbol) ? "Активный символ" : "Добавить в Market Watch"}
+                              onclick={() => toggleActiveSymbol(instrument.symbol)}
+                            >{activeSymbols.includes(instrument.symbol) ? "✓" : "+"}</button>
+                          </div>
+                        {/each}
+                      {/if}
+                    </section>
+                  {:else}
+                    <p class="market-watch-search-empty">Символы не найдены.</p>
+                  {/each}
+                </div>
+              {/if}
+            </div>
             <div class="market-watch-table-wrap">
               <table class="market-watch-table">
-                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th></tr></thead>
+                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th><th></th></tr></thead>
                 <tbody>
-                  {#each quotes as quote (quote.id)}
-                    <tr class:active={quote.symbol === selectedSymbol}>
-                      <td><button class="market-symbol-button" onclick={() => openChartForSymbol(quote.symbol)}>{quote.symbol}</button></td>
-                      <td>{quote.bid}</td><td>{quote.ask}</td>
-                      <td class="daily-change" title="Дневное изменение не предоставляется текущим API">{quote.daily_change ?? quote.daily_change_percent ?? "—"}</td>
+                  {#each activeWatchRows as row (row.symbol)}
+                    <tr class:active={row.symbol === selectedSymbol}>
+                      <td><button class="market-symbol-button" onclick={() => selectSearchInstrument(row.symbol)}>{row.symbol}</button></td>
+                      <td>{row.quote?.bid ?? "—"}</td>
+                      <td>{row.quote?.ask ?? "—"}</td>
+                      <td class="daily-change" title="Дневное изменение не предоставляется текущим API">{row.quote?.daily_change ?? row.quote?.daily_change_percent ?? "—"}</td>
+                      <td><button class="market-watch-toggle active" aria-label={"Remove " + row.symbol} title="Убрать из активных символов" onclick={() => toggleActiveSymbol(row.symbol)}>✓</button></td>
                     </tr>
                   {:else}
-                    <tr><td colspan="4" class="table-empty">Нет инструментов</td></tr>
+                    <tr><td colspan="5" class="table-empty">Нет активных символов</td></tr>
                   {/each}
                 </tbody>
               </table>
             </div>
-            <p class="market-watch-note">Дневное изменение отображается только при наличии данных от адаптера.</p>
+            <p class="market-watch-note">Активные символы обновляются потоком MT5. Дневное изменение доступно только при поддержке источника.</p>
           </aside>
         {/if}
       </div>
