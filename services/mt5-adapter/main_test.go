@@ -98,6 +98,23 @@ func TestConnectRejectsMissingCredentialsBeforeDial(t *testing.T) {
 	}
 }
 
+func TestConnectRejectsInvalidAccountID(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/sessions",
+		bytes.NewBufferString(`{"login":123456,"account_id":"not-a-uuid","password":"secret","server":"test-server"}`),
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
 func TestConnectRejectsUnknownJSONFields(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,

@@ -50,6 +50,7 @@ type apiServer struct {
 	connecting            map[workers.Key]struct{}
 	symbolCacheMu         sync.Mutex
 	symbolCaches          map[workers.Key]*symbolCache
+	journal               *journalDispatcher
 }
 
 type symbolSource interface {
@@ -74,6 +75,7 @@ type errorResponse struct {
 
 type connectRequest struct {
 	Login                   uint64  `json:"login"`
+	AccountID               string  `json:"account_id"`
 	Password                string  `json:"password"`
 	Server                  string  `json:"server"`
 	ProfileKey              string  `json:"profile_key"`
@@ -255,6 +257,8 @@ func main() {
 		tlsInsecureSkipVerify,
 		serverTimeOffset,
 	)
+	api.journal = newJournalDispatcher(strings.TrimSpace(os.Getenv("MTLINK_JOURNAL_URL")), token)
+	defer api.journal.Close()
 	defer api.stopAll()
 	server := &http.Server{
 		Addr:              addr,
@@ -450,6 +454,11 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Server = strings.TrimSpace(input.Server)
+	input.AccountID = strings.TrimSpace(input.AccountID)
+	if input.AccountID != "" && !isUUID(input.AccountID) {
+		writeError(w, http.StatusBadRequest, "invalid_account_id", "account_id must be a UUID")
+		return
+	}
 	if input.Login == 0 || input.Password == "" || input.Server == "" {
 		writeError(w, http.StatusBadRequest, "missing_credentials", "login, password and server are required")
 		return
@@ -530,7 +539,28 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionTimeOffset(key, serverTimeOffset)
+	if input.AccountID != "" {
+		s.registerJournalCallbacks(worker, input.AccountID)
+	}
 	writeJSON(w, http.StatusCreated, toSessionResponse(worker.Status()))
+}
+
+func (s *apiServer) registerJournalCallbacks(worker *workers.Worker, accountID string) {
+	if s.journal == nil || worker == nil || !isUUID(accountID) {
+		return
+	}
+	key := worker.Key()
+	worker.OnTrade(func(event mtapi.TradeEvent) {
+		s.journal.EnqueueTrade(accountID, key.Login, key.Server, event)
+	})
+	worker.OnReconnect(func() {
+		s.journal.EnqueueReconnect(
+			accountID,
+			key.Login,
+			key.Server,
+			worker.Status().Reconnects,
+		)
+	})
 }
 
 func (s *apiServer) disconnect(w http.ResponseWriter, r *http.Request) {

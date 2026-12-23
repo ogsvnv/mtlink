@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
@@ -31,6 +32,8 @@ from apps.gateway.exceptions import (
 )
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import Quote, TradingInstrument
+from apps.journal.models import JournalEvent
+from apps.journal.services import record_journal_event
 from apps.market.symbols import BrokerSymbolNormalizer
 from apps.trading.models import Deal, Order, Position
 
@@ -220,6 +223,7 @@ class MT5Gateway:
                     "/v1/sessions",
                     {
                         "login": login,
+                        "account_id": str(account.pk),
                         "password": password,
                         "server": account.server,
                         "profile_key": account.broker.slug,
@@ -255,6 +259,48 @@ class MT5Gateway:
             connection.last_connected_at = now
             connection.last_error_code = ""
             connection.save()
+            transaction.on_commit(
+                lambda: record_journal_event(
+                    user_id=account.user_id,
+                    account_id=account.pk,
+                    occurred_at=now,
+                    level=JournalEvent.Level.INFO,
+                    subsystem=JournalEvent.Subsystem.SYSTEM,
+                    source=JournalEvent.Source.MT5_ADAPTER,
+                    source_event_id=(
+                        f"mt5-session:{account.pk}:{now.isoformat()}:started"
+                    ),
+                    code="mt5.session.started",
+                    message="MT5 adapter session started",
+                    correlation_id=str(account.pk),
+                    metadata={
+                        "login": account.external_id,
+                        "server": account.server,
+                    },
+                ),
+                robust=True,
+            )
+            transaction.on_commit(
+                lambda: record_journal_event(
+                    user_id=account.user_id,
+                    account_id=account.pk,
+                    occurred_at=now,
+                    level=JournalEvent.Level.INFO,
+                    subsystem=JournalEvent.Subsystem.NETWORK,
+                    source=JournalEvent.Source.MT5_ADAPTER,
+                    source_event_id=(
+                        f"mt5-session:{account.pk}:{now.isoformat()}:authorized"
+                    ),
+                    code="mt5.account.authorized",
+                    message=f"{account.external_id} authorized on {account.server}",
+                    correlation_id=str(account.pk),
+                    metadata={
+                        "login": account.external_id,
+                        "server": account.server,
+                    },
+                ),
+                robust=True,
+            )
         return login, params
 
     def quote_stream_details(self, account, symbols):

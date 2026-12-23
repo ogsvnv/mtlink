@@ -21,6 +21,7 @@ services:
     environment:
       MT5_ADAPTER_ADDR: ":8081"
       MT5_ADAPTER_API_TOKEN: ${MT5_ADAPTER_API_TOKEN:?Set MT5_ADAPTER_API_TOKEN in .env}
+      MTLINK_JOURNAL_URL: http://backend:8000
       MT5_TLS_INSECURE_SKIP_VERIFY: ${MT5_TLS_INSECURE_SKIP_VERIFY:-false}
     expose:
       - "8081"

@@ -35,6 +35,7 @@ INSTALLED_APPS = [
     "apps.accounts",
     "apps.market",
     "apps.trading",
+    "apps.journal",
 ]
 
 MIDDLEWARE = [

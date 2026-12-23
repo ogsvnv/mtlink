@@ -523,6 +523,7 @@ class MT5GatewayTests(TestCase):
             "/v1/sessions",
             {
                 "login": 2000095617,
+                "account_id": str(account.pk),
                 "password": "new-secret",
                 "server": "AlfaForex-Demo-2",
                 "profile_key": "alfa-forex",

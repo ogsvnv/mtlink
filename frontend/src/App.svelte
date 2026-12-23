@@ -171,6 +171,27 @@
     created_at: string;
   };
 
+  type JournalEvent = {
+    id: string;
+    occurred_at: string;
+    received_at: string;
+    level: "debug" | "info" | "warning" | "error" | "critical";
+    subsystem: "system" | "network" | "trade" | "gateway" | "advisor";
+    source: string;
+    source_event_id: string;
+    source_ref: string;
+    code: string;
+    message: string;
+    correlation_id: string;
+    metadata: Record<string, unknown>;
+  };
+
+  type JournalListPayload = {
+    next: string | null;
+    previous: string | null;
+    results: JournalEvent[];
+  };
+
   type CandleShape = {
     time: string;
     x: number;
@@ -260,6 +281,16 @@
   let chartTabs = $state<TerminalChartTab[]>([]);
   let activeChartId = $state("");
   let activePanel = $state<TerminalPanel>("trade");
+  let journalEvents = $state<JournalEvent[]>([]);
+  let journalNext = $state<string | null>(null);
+  let journalLoading = $state(false);
+  let journalLoadingMore = $state(false);
+  let journalError = $state("");
+  let journalLevelFilter = $state("");
+  let journalSubsystemFilter = $state("");
+  let journalFromDate = $state("");
+  let journalToDate = $state("");
+  let journalRequestVersion = 0;
   let showMarketWatch = $state(true);
   let startDate = $state(new Date().toISOString().slice(0, 10));
   let endDate = $state(new Date().toISOString().slice(0, 10));
@@ -861,6 +892,12 @@
   }
   async function loadAccountData(accountId: string): Promise<void> {
     if (!accountId) return;
+    if (selectedAccountId !== accountId) {
+      journalRequestVersion += 1;
+      journalEvents = [];
+      journalNext = null;
+      journalError = "";
+    }
     selectedAccountId = accountId;
     monitorLoading = true;
     accountError = "";
@@ -953,6 +990,9 @@
       ensureChartTabs();
       gatewayStatus = "online";
       await loadMarketBars(accountId);
+      if (activePanel === "journal") {
+        void loadJournal(accountId);
+      }
     } catch (error) {
       quotes = [];
       instruments = [];
@@ -995,6 +1035,9 @@
         bars = [];
         riskProfile = null;
         tradeRequests = [];
+        journalRequestVersion += 1;
+        journalEvents = [];
+        journalNext = null;
         selectedAccountId = "";
         return;
       }
@@ -1163,9 +1206,97 @@
     updateActiveChartTab();
   }
 
+  function journalSubsystemLabel(subsystem: JournalEvent["subsystem"]): string {
+    const labels: Record<JournalEvent["subsystem"], string> = {
+      system: "Система",
+      network: "Сеть",
+      trade: "Торговля",
+      gateway: "Шлюз",
+      advisor: "Советник",
+    };
+    return labels[subsystem] ?? subsystem;
+  }
+
+  function journalLevelLabel(level: JournalEvent["level"]): string {
+    const labels: Record<JournalEvent["level"], string> = {
+      debug: "Отладка",
+      info: "Информация",
+      warning: "Предупреждение",
+      error: "Ошибка",
+      critical: "Критическая",
+    };
+    return labels[level] ?? level;
+  }
+
+  async function loadJournal(accountId: string, append = false): Promise<void> {
+    if (!accountId || (append && (!journalNext || journalLoadingMore))) return;
+
+    const requestVersion = ++journalRequestVersion;
+    if (append) {
+      journalLoadingMore = true;
+    } else {
+      journalLoading = true;
+      journalLoadingMore = false;
+      journalError = "";
+      journalEvents = [];
+      journalNext = null;
+    }
+
+    try {
+      let requestUrl: string;
+      if (append && journalNext) {
+        requestUrl = journalNext;
+      } else {
+        const url = new URL(
+          `/api/v1/accounts/${accountId}/journal/`,
+          window.location.origin,
+        );
+        if (journalLevelFilter) url.searchParams.set("level", journalLevelFilter);
+        if (journalSubsystemFilter) url.searchParams.set("subsystem", journalSubsystemFilter);
+        if (journalFromDate) {
+          url.searchParams.set(
+            "from",
+            new Date(`${journalFromDate}T00:00:00`).toISOString(),
+          );
+        }
+        if (journalToDate) {
+          const end = new Date(`${journalToDate}T00:00:00`);
+          end.setDate(end.getDate() + 1);
+          url.searchParams.set("to", end.toISOString());
+        }
+        requestUrl = url.toString();
+      }
+
+      const response = await fetch(requestUrl, { credentials: "same-origin" });
+      if (!response.ok) {
+        throw new Error(await describeFailedResponse(response, "журнал событий"));
+      }
+      const payload = await response.json() as JournalListPayload;
+      if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
+
+      journalEvents = append
+        ? [...journalEvents, ...payload.results]
+        : payload.results;
+      journalNext = payload.next;
+    } catch (error) {
+      if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
+      journalError = error instanceof Error
+        ? error.message
+        : "Не удалось загрузить журнал событий.";
+    } finally {
+      if (requestVersion === journalRequestVersion) {
+        journalLoading = false;
+        journalLoadingMore = false;
+      }
+    }
+  }
+
   function setActivePanel(panel: TerminalPanel): void {
     activePanel = panel;
     persistTerminalPreferences();
+    if (panel === "journal" && selectedAccountId) {
+      void loadJournal(selectedAccountId);
+    }
   }
 
   function handleBrokerChange(event: Event): void {
@@ -1180,6 +1311,10 @@
     tradeError = "";
     tradePendingKey = "";
     tradePendingFingerprint = "";
+    journalRequestVersion += 1;
+    journalEvents = [];
+    journalNext = null;
+    journalError = "";
     selectedAccountId = accountId;
     persistTerminalPreferences();
     void loadAccountData(accountId);
@@ -2414,11 +2549,84 @@
           </table>
         </div>
           {:else if activePanel === "journal"}
-            <div class="terminal-placeholder">
-              <span class="terminal-placeholder-icon">≋</span>
-              <strong>Журнал событий пока не подключён</strong>
-              <p>Для полноценного Journal требуется серверный ресурс JournalEvent и поток событий. Торговые команды не подменяют системный журнал и поэтому здесь не отображаются как события.</p>
+            <div class="terminal-journal-toolbar">
+              <div class="terminal-history-filters">
+                <div><strong>Журнал событий <span class="count-badge">{journalEvents.length}</span></strong><span>События выбранного торгового счёта</span></div>
+                <label class="filter-field">
+                  <span>Уровень</span>
+                  <select bind:value={journalLevelFilter} onchange={() => void loadJournal(selectedAccountId)}>
+                    <option value="">Все</option>
+                    <option value="debug">Отладка</option>
+                    <option value="info">Информация</option>
+                    <option value="warning">Предупреждения</option>
+                    <option value="error">Ошибки</option>
+                    <option value="critical">Критические</option>
+                  </select>
+                </label>
+                <label class="filter-field">
+                  <span>Подсистема</span>
+                  <select bind:value={journalSubsystemFilter} onchange={() => void loadJournal(selectedAccountId)}>
+                    <option value="">Все</option>
+                    <option value="system">Система</option>
+                    <option value="network">Сеть</option>
+                    <option value="trade">Торговля</option>
+                    <option value="gateway">Шлюз</option>
+                    <option value="advisor">Советник</option>
+                  </select>
+                </label>
+                <label class="filter-field"><span>С</span><input type="date" bind:value={journalFromDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
+                <label class="filter-field"><span>По</span><input type="date" bind:value={journalToDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
+              </div>
+              <button
+                class="secondary-button"
+                onclick={() => void loadJournal(selectedAccountId)}
+                disabled={journalLoading}
+              >Обновить</button>
             </div>
+            {#if journalError}
+              <p class="inline-error">{journalError}</p>
+            {:else if journalLoading && journalEvents.length === 0}
+              <div class="terminal-placeholder"><span class="terminal-spinner"></span><strong>Загрузка журнала…</strong></div>
+            {:else}
+              <div class="quote-table-wrap journal-table-wrap">
+                <table class="quote-table data-table journal-table">
+                  <thead>
+                    <tr><th>Время</th><th>Уровень</th><th>Подсистема</th><th>Событие</th><th>Источник</th></tr>
+                  </thead>
+                  <tbody>
+                    {#each journalEvents as event (event.id)}
+                      <tr>
+                        <td>{formatDateTime(event.occurred_at)}</td>
+                        <td><span class={`journal-level journal-level-${event.level}`}>{journalLevelLabel(event.level)}</span></td>
+                        <td>{journalSubsystemLabel(event.subsystem)}</td>
+                        <td class="journal-event-cell">
+                          <strong>{event.code}</strong>
+                          <p>{event.message}</p>
+                          {#if Object.keys(event.metadata).length > 0}
+                            <details>
+                              <summary>Детали</summary>
+                              <pre>{JSON.stringify(event.metadata, null, 2)}</pre>
+                            </details>
+                          {/if}
+                        </td>
+                        <td>{event.source}</td>
+                      </tr>
+                    {:else}
+                      <tr><td colspan="5" class="table-empty">Событий за выбранный период нет</td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+              {#if journalNext}
+                <div class="journal-load-more">
+                  <button
+                    class="secondary-button"
+                    onclick={() => void loadJournal(selectedAccountId, true)}
+                    disabled={journalLoadingMore}
+                  >{journalLoadingMore ? "Загрузка…" : "Загрузить ещё"}</button>
+                </div>
+              {/if}
+            {/if}
           {:else}
             <div class="terminal-placeholder">
               <span class="terminal-placeholder-icon">⌘</span>
