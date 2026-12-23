@@ -33,13 +33,13 @@ const (
 )
 
 type apiServer struct {
-	pool           *workers.Pool
-	directory      *mtapi.DirectoryCache
-	tlsServerName  string
-	mu             sync.Mutex
-	connecting     map[workers.Key]struct{}
-	symbolCacheMu  sync.Mutex
-	symbolCaches   map[workers.Key]*symbolCache
+	pool          *workers.Pool
+	directory     *mtapi.DirectoryCache
+	tlsServerName string
+	mu            sync.Mutex
+	connecting    map[workers.Key]struct{}
+	symbolCacheMu sync.Mutex
+	symbolCaches  map[workers.Key]*symbolCache
 }
 
 type symbolSource interface {
