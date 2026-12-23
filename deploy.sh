@@ -259,7 +259,7 @@ test_adapter_container() {
         --name "$container_name" \
         --publish 127.0.0.1::8081 \
         --detach "$image")"
-    port="$(docker port "$adapter_test_container" 8081/tcp | sed -E 's/.*:([0-9]+)$/\1/' | head -n 1)"
+    port="$(docker port "$adapter_test_container" 8081/tcp | awk -F: 'NF { print $NF; exit }')"
     [[ -n "$port" ]] || {
         docker logs "$adapter_test_container" >&2 || true
         return 1
