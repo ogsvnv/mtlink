@@ -535,11 +535,7 @@
   function persistTerminalPreferences(): void {
     try {
       window.localStorage.setItem("mtlink.terminal.preferences.v1", JSON.stringify({
-        selectedAccountId,
-        chartTabs,
-        activeChartId,
-        activePanel,
-        showMarketWatch,
+        selectedAccountId, chartTabs, activeChartId, activePanel, showMarketWatch,
       }));
     } catch {
       // Preferences are optional; terminal functionality must remain available.
@@ -550,44 +546,25 @@
     try {
       const raw = window.localStorage.getItem("mtlink.terminal.preferences.v1");
       if (!raw) return;
-
       const saved = JSON.parse(raw) as Record<string, unknown>;
-      if (typeof saved.selectedAccountId === "string") {
-        selectedAccountId = saved.selectedAccountId;
-      }
-      if (typeof saved.activeChartId === "string") {
-        activeChartId = saved.activeChartId;
-      }
+      if (typeof saved.selectedAccountId === "string") selectedAccountId = saved.selectedAccountId;
+      if (typeof saved.activeChartId === "string") activeChartId = saved.activeChartId;
       if (saved.activePanel === "history" || saved.activePanel === "journal" || saved.activePanel === "advisor") {
         activePanel = saved.activePanel;
       } else if (saved.activePanel === "trade") {
         activePanel = "trade";
       }
-      if (typeof saved.showMarketWatch === "boolean") {
-        showMarketWatch = saved.showMarketWatch;
-      }
+      if (typeof saved.showMarketWatch === "boolean") showMarketWatch = saved.showMarketWatch;
       if (Array.isArray(saved.chartTabs)) {
         chartTabs = saved.chartTabs.flatMap((item): TerminalChartTab[] => {
           if (!item || typeof item !== "object") return [];
           const tab = item as Record<string, unknown>;
-          if (
-            typeof tab.id !== "string"
-            || typeof tab.symbol !== "string"
-            || typeof tab.timeframe !== "string"
-          ) return [];
-          const savedChartType: ChartType = tab.chartType === "line" || tab.chartType === "bars"
-            ? tab.chartType
-            : "candles";
+          if (typeof tab.id !== "string" || typeof tab.symbol !== "string" || typeof tab.timeframe !== "string") return [];
+          const savedChartType: ChartType = tab.chartType === "line" || tab.chartType === "bars" ? tab.chartType : "candles";
           const savedScale = typeof tab.scale === "number" && Number.isFinite(tab.scale)
             ? Math.min(2.4, Math.max(0.6, tab.scale))
             : 1;
-          return [{
-            id: tab.id,
-            symbol: tab.symbol,
-            timeframe: tab.timeframe,
-            chartType: savedChartType,
-            scale: savedScale,
-          }];
+          return [{ id: tab.id, symbol: tab.symbol, timeframe: tab.timeframe, chartType: savedChartType, scale: savedScale }];
         });
       }
     } catch {
@@ -606,19 +583,11 @@
   function ensureChartTabs(): void {
     const symbols = new Set(quotes.map((quote) => quote.symbol));
     chartTabs = chartTabs.filter((tab) => symbols.has(tab.symbol));
-
     if (chartTabs.length === 0 && selectedSymbol) {
-      const tab: TerminalChartTab = {
-        id: crypto.randomUUID(),
-        symbol: selectedSymbol,
-        timeframe,
-        chartType,
-        scale: chartScale,
-      };
+      const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol: selectedSymbol, timeframe, chartType, scale: chartScale };
       chartTabs = [tab];
       activeChartId = tab.id;
     }
-
     const activeTab = chartTabs.find((tab) => tab.id === activeChartId) ?? chartTabs[0];
     if (activeTab) {
       activeChartId = activeTab.id;
@@ -648,14 +617,7 @@
       selectChartTab(existing.id);
       return;
     }
-
-    const tab: TerminalChartTab = {
-      id: crypto.randomUUID(),
-      symbol,
-      timeframe: "M5",
-      chartType: "candles",
-      scale: 1,
-    };
+    const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol, timeframe: "M5", chartType: "candles", scale: 1 };
     chartTabs = [...chartTabs, tab];
     activeChartId = tab.id;
     selectedSymbol = tab.symbol;
@@ -667,8 +629,7 @@
   }
 
   function addChartTab(): void {
-    const quote = quotes.find((item) => !chartTabs.some((tab) => tab.symbol === item.symbol))
-      ?? quotes[0];
+    const quote = quotes.find((item) => !chartTabs.some((tab) => tab.symbol === item.symbol)) ?? quotes[0];
     if (quote) openChartForSymbol(quote.symbol);
   }
 
@@ -676,8 +637,7 @@
     if (chartTabs.length <= 1) return;
     chartTabs = chartTabs.filter((tab) => tab.id !== tabId);
     if (activeChartId === tabId) {
-      const nextTab = chartTabs[0];
-      selectChartTab(nextTab.id);
+      selectChartTab(chartTabs[0].id);
     } else {
       persistTerminalPreferences();
     }
@@ -968,6 +928,209 @@
         {
           method: "POST",
           credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify(
+            isHalted ? {} : { reason: "Emergency stop from dashboard" },
+          ),
+        },
+      );
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.detail ?? "Не удалось изменить состояние Risk Manager.");
+      }
+      riskProfile = payload as RiskProfile;
+      tradeMessage = riskProfile.is_halted
+        ? "Новые входы заблокированы. Закрытие позиций остаётся доступным."
+        : "Аварийная блокировка снята.";
+      await loadAccountData(selectedAccountId);
+    } catch (error) {
+      tradeError = error instanceof Error
+        ? error.message
+        : "Не удалось изменить состояние Risk Manager.";
+    }
+  }
+
+  function openMT5Form(): void {
+    showMT5Form = !showMT5Form;
+    accountError = "";
+    accountMessage = "";
+  }
+
+  function apiErrorMessage(payload: Record<string, unknown>, fallback: string): string {
+    if (typeof payload.detail === "string") return payload.detail;
+    const collect = (value: unknown): string[] => {
+      if (typeof value === "string") return [value];
+      if (Array.isArray(value)) return value.flatMap(collect);
+      if (value && typeof value === "object") {
+        return Object.values(value as Record<string, unknown>).flatMap(collect);
+      }
+      return [];
+    };
+    return collect(payload).join(" ") || fallback;
+  }
+
+  async function testMT5Connection(accountId: string): Promise<void> {
+    connectingAccountId = accountId;
+    accountError = "";
+    accountMessage = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch(
+        `/api/v1/accounts/${accountId}/test-connection/`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "X-CSRFToken": csrfToken },
+        },
+      );
+      const payload = await response.json() as Record<string, unknown>;
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error(apiErrorMessage(payload, "Не удалось проверить соединение."));
+      }
+
+      const isConnected = payload.status === "connected";
+      const connectionError = String(payload.error_message ?? `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}).`);
+      selectedAccountId = accountId;
+      await loadAccounts();
+      if (isConnected) {
+        accountMessage = "MT5 подключён. Снимок счёта обновлён.";
+      } else {
+        accountError = connectionError;
+      }
+    } catch (error) {
+      accountError = error instanceof Error
+        ? error.message
+        : "Ошибка проверки соединения MT5.";
+    } finally {
+      connectingAccountId = "";
+    }
+  }
+
+  async function createMT5Account(): Promise<void> {
+    creatingMT5 = true;
+    accountError = "";
+    accountMessage = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch("/api/v1/accounts/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({
+          web_terminal_url: mt5WebTerminalUrl.trim(),
+          credentials: {
+            login: mt5Login.trim(),
+            password: mt5Password,
+          },
+        }),
+      });
+      const payload = await response.json() as Record<string, unknown>;
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error(apiErrorMessage(payload, "Не удалось добавить MT5-счёт."));
+      }
+
+      const accountId = String(payload.id ?? "");
+      if (!accountId) throw new Error("API не вернул идентификатор счёта.");
+      showMT5Form = false;
+      selectedAccountId = accountId;
+      mt5Password = "";
+      mt5WebTerminalUrl = "";
+      accountMessage = "Счёт сохранён. Проверяю подключение к торговому серверу MT5…";
+      await testMT5Connection(accountId);
+    } catch (error) {
+      accountError = error instanceof Error
+        ? error.message
+        : "Ошибка добавления MT5-счёта.";
+    } finally {
+      mt5Password = "";
+      creatingMT5 = false;
+    }
+  }
+
+  async function createDemoAccount(): Promise<void> {
+    creatingDemo = true;
+    accountError = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) {
+        throw new Error("Не удалось получить CSRF-токен. Обновите страницу и войдите повторно.");
+      }
+
+      const response = await fetch("/api/v1/accounts/demo/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: "{}",
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error("Не удалось создать демо-счёт.");
+      }
+
+      await loadAccounts();
+    } catch (error) {
+      accountError = error instanceof Error ? error.message : "Ошибка создания демо-счёта.";
+    } finally {
+      creatingDemo = false;
+    }
+  }
+
+  onMount(async () => {
+    restoreTerminalPreferences();
+    try {
+      const response = await fetch("/api/v1/ready/");
+      if (!response.ok) throw new Error("API is not ready");
+      const payload: { database?: string } = await response.json();
+      apiStatus = "online";
+      databaseStatus = payload.database === "available" ? "online" : "error";
+    } catch {
+      apiStatus = "error";
+      databaseStatus = "error";
+    }
+
+    await loadAccounts();
+  });
+</script>
+
+<svelte:head>
+  <title>MT Link — торговая платформа</title>
+  <meta
+    name="description"
+    content="MT Link — платформа управления торговыми счетами и Python-стратегиями."
+  />
+</svelte:head>
+
 <div class="terminal-shell">
   <header class="terminal-topbar">
     <a class="terminal-brand" href="/" aria-label="MT Link">
