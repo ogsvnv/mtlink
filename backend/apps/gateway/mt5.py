@@ -30,10 +30,17 @@ from apps.trading.models import Deal, Order, Position
 
 
 class AdapterRequestError(Exception):
-    def __init__(self, status_code, code):
+    def __init__(self, status_code, code, message=""):
         self.status_code = status_code
         self.code = code
+        self.message = message
         super().__init__(code)
+
+
+class MT5ConnectionError(GatewayUnavailable):
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
 
 
 class MT5AdapterClient:
@@ -77,10 +84,13 @@ class MT5AdapterClient:
         except HTTPError as error:
             try:
                 body = json.loads(error.read(4096).decode("utf-8"))
-                code = body.get("error", {}).get("code", "adapter_error")
+                details = body.get("error", {})
+                code = details.get("code", "adapter_error")
+                message = details.get("message", "")
             except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 code = "adapter_error"
-            raise AdapterRequestError(error.code, code) from None
+                message = ""
+            raise AdapterRequestError(error.code, code, message) from None
         except (TimeoutError, URLError, OSError):
             raise GatewayUnavailable("MT5 adapter request failed.") from None
 
@@ -170,11 +180,18 @@ class MT5Gateway:
                         "server": account.server,
                     },
                 )
-            except AdapterRequestError:
-                raise GatewayUnavailable("MT5 broker connection failed.") from None
+            except AdapterRequestError as error:
+                raise MT5ConnectionError(
+                    error.code,
+                    error.message or "Не удалось установить соединение с торговым сервером MT5.",
+                ) from None
 
         if session.get("state") != "connected":
-            raise GatewayUnavailable("MT5 account is not connected.")
+            raise MT5ConnectionError(
+                session.get("error_code") or "broker_connection_failed",
+                session.get("error_message")
+                or "Не удалось установить соединение с торговым сервером MT5.",
+            )
         if session_created:
             now = timezone.now()
             connection, _ = AccountConnection.objects.get_or_create(
@@ -201,13 +218,16 @@ class MT5Gateway:
         try:
             data = self._account_data(account)
             self._save_snapshot(account, data)
+        except MT5ConnectionError as error:
+            return GatewayHealth(
+                available=False, status="error", checked_at=timezone.now(),
+                source=self.source, error_code=error.code, error_message=str(error),
+            )
         except (GatewayUnavailable, AdapterRequestError):
             return GatewayHealth(
-                available=False,
-                status="error",
-                checked_at=timezone.now(),
-                source=self.source,
-                error_code="connection_failed",
+                available=False, status="error", checked_at=timezone.now(),
+                source=self.source, error_code="connection_failed",
+                error_message="Не удалось проверить соединение с MT5. Проверьте настройки адаптера.",
             )
         return GatewayHealth(
             available=True,

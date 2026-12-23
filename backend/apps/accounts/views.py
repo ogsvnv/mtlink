@@ -218,5 +218,6 @@ class AccountConnectionTestView(APIView):
                 "source": gateway.source,
                 "checked_at": connection.last_checked_at,
                 "error_code": connection.last_error_code or None,
+                "error_message": health.error_message,
             }
         )

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -76,6 +77,8 @@ type sessionResponse struct {
 	ConnectedSince *time.Time `json:"connected_since,omitempty"`
 	Reconnects     int        `json:"reconnects"`
 	HasError       bool       `json:"has_error"`
+	ErrorCode      string     `json:"error_code,omitempty"`
+	ErrorMessage   string     `json:"error_message,omitempty"`
 }
 
 type accountResponse struct {
@@ -338,11 +341,14 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	worker, err := s.pool.GetOrStart(ctx, cfg)
 	if err != nil {
-		if errors.Is(err, mtapi.ErrAuth) {
-			writeError(w, http.StatusUnauthorized, "broker_auth_failed", "the broker rejected the supplied credentials")
-			return
+		code, message := connectionDiagnostic(err)
+		s.pool.Stop(workers.Key{Login: input.Login, Server: input.Server})
+		log.Printf("MT5 connection failed: login=%d server=%q code=%s", input.Login, input.Server, code)
+		status := http.StatusBadGateway
+		if code == "broker_auth_failed" {
+			status = http.StatusUnauthorized
 		}
-		writeBrokerError(w, err)
+		writeError(w, status, code, message)
 		return
 	}
 	writeJSON(w, http.StatusCreated, toSessionResponse(worker.Status()))
@@ -777,6 +783,9 @@ func toSessionResponse(status workers.Status) sessionResponse {
 		Reconnects: status.Reconnects,
 		HasError:   status.LastError != "",
 	}
+	if status.LastError != "" {
+		result.ErrorCode, result.ErrorMessage = connectionDiagnostic(errors.New(status.LastError))
+	}
 	if !status.ConnectedSince.IsZero() {
 		connectedSince := status.ConnectedSince
 		result.ConnectedSince = &connectedSince
@@ -885,6 +894,44 @@ func dealEntryName(value int) string {
 	default:
 		return fmt.Sprintf("entry_%d", value)
 	}
+}
+
+func connectionDiagnostic(err error) (string, string) {
+	if errors.Is(err, mtapi.ErrServerNotFound) {
+		return "server_not_found", "Торговый сервер не найден в каталоге MT5."
+	}
+	if errors.Is(err, mtapi.ErrAuth) {
+		return "broker_auth_failed", "Брокер отклонил авторизацию. Проверьте логин и пароль MT5."
+	}
+	if errors.Is(err, mtapi.ErrTimeout) {
+		return "broker_timeout", "Истекло время ожидания ответа торгового сервера."
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "authentication failed"):
+		return "broker_auth_failed", "Брокер отклонил авторизацию. Проверьте логин и пароль MT5."
+	case strings.Contains(message, "server not found"):
+		return "server_not_found", "Торговый сервер не найден в каталоге MT5."
+	case strings.Contains(message, "operation timed out"):
+		return "broker_timeout", "Истекло время ожидания ответа торгового сервера."
+	case strings.Contains(message, "tls:"), strings.Contains(message, "tls handshake"), strings.Contains(message, "x509:"), strings.Contains(message, "certificate"):
+		return "tls_error", "Ошибка TLS: не удалось проверить защищённое соединение с сервером."
+	case strings.Contains(message, "lookup "), strings.Contains(message, "no such host"), strings.Contains(message, "dns"):
+		return "dns_error", "Не удалось разрешить DNS-имя узла торгового сервера."
+	case isNetworkTimeout(err), strings.Contains(message, "i/o timeout"):
+		return "broker_timeout", "Истекло время ожидания сетевого ответа торгового сервера."
+	case strings.Contains(message, "dial tcp"), strings.Contains(message, "connection refused"), strings.Contains(message, "network is unreachable"), strings.Contains(message, "no route to host"):
+		return "tcp_error", "Не удалось установить TCP-соединение с узлом торгового сервера."
+	case errors.Is(err, mtapi.ErrConnection):
+		return "broker_connection_failed", "Транспортное соединение с торговым сервером MT5 прервано."
+	default:
+		return "broker_connection_failed", "Не удалось установить соединение с торговым сервером MT5."
+	}
+}
+
+func isNetworkTimeout(err error) bool {
+	var networkError net.Error
+	return errors.As(err, &networkError) && networkError.Timeout()
 }
 
 func writeBrokerError(w http.ResponseWriter, err error) {

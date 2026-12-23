@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -270,5 +271,32 @@ func TestForgetSymbolsReloadsDirectoryOnNextRead(t *testing.T) {
 	}
 	if source.loadCalls != 2 {
 		t.Fatalf("directory loads = %d, want 2 after invalidation", source.loadCalls)
+	}
+}
+
+func TestConnectionDiagnosticClassifiesFailures(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"server", mtapi.ErrServerNotFound, "server_not_found"},
+		{"auth", mtapi.ErrAuth, "broker_auth_failed"},
+		{"timeout", mtapi.ErrTimeout, "broker_timeout"},
+		{"tls", errors.New("mtapi: connection failed: tls: failed to verify certificate"), "tls_error"},
+		{"dns", errors.New("mtapi: connection failed: lookup broker: no such host"), "dns_error"},
+		{"tcp", errors.New("mtapi: connection failed: dial tcp 192.0.2.1:443: connection refused"), "tcp_error"},
+		{"generic", mtapi.ErrConnection, "broker_connection_failed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			code, message := connectionDiagnostic(test.err)
+			if code != test.want {
+				t.Fatalf("code = %q, want %q", code, test.want)
+			}
+			if message == "" || strings.Contains(message, test.err.Error()) {
+				t.Fatalf("unsafe diagnostic message: %q", message)
+			}
+		})
 	}
 }
