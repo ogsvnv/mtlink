@@ -15,7 +15,7 @@ from apps.accounts.models import (
     TradingAccount,
 )
 from apps.gateway.exceptions import GatewayUnavailable
-from apps.gateway.mt5 import AdapterRequestError, MT5Gateway
+from apps.gateway.mt5 import AdapterRequestError, MT5ConnectionError, MT5Gateway
 from apps.market.models import Quote, TradingInstrument
 from apps.trading.models import Position
 
