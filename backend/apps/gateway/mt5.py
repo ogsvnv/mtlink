@@ -65,8 +65,8 @@ class MT5AdapterClient:
     def get(self, path, params=None):
         return self._request("GET", path, params=params)
 
-    def post(self, path, payload):
-        return self._request("POST", path, payload=payload)
+    def post(self, path, payload, params=None):
+        return self._request("POST", path, params=params, payload=payload)
 
     def delete(self, path, params=None):
         return self._request("DELETE", path, params=params)
@@ -588,7 +588,8 @@ class MT5Gateway:
         try:
             result = self.client.post(
                 f"/v1/sessions/{login}/trade",
-                {**params, **payload},
+                payload,
+                params=params,
             )
         except AdapterRequestError as error:
             if error.code == "trade_outcome_unknown":

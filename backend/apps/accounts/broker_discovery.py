@@ -28,13 +28,18 @@ def _validate_web_terminal_url(value):
         host = ""
         parsed = None
 
+    try:
+        port = parsed.port if parsed is not None else None
+    except ValueError:
+        port = -1
+
     if (
         parsed is None
         or parsed.scheme.lower() != "https"
         or not host
         or parsed.username
         or parsed.password
-        or parsed.port not in (None, 443)
+        or port not in (None, 443)
         or parsed.query
         or parsed.fragment
     ):
@@ -69,11 +74,18 @@ def _site_matches(host, site):
 
 def _broker_slug(company, host):
     base = slugify(company)[:54].strip("-") or "mt5-broker"
-    return base if not Broker.objects.filter(slug=base).exclude(
-        web_terminal_url=""
-    ).exclude(web_terminal_url__isnull=True).exists() else (
-        f"{base}-{sha256(host.encode()).hexdigest()[:8]}"
-    )
+    existing = Broker.objects.filter(slug=base).first()
+    if existing is None:
+        return base
+
+    existing_host = _host(existing.web_terminal_url) if existing.web_terminal_url else ""
+    if not existing_host or (
+        existing_host == host
+        or existing_host.endswith(f".{host}")
+        or host.endswith(f".{existing_host}")
+    ):
+        return base
+    return f"{base}-{sha256(host.encode()).hexdigest()[:8]}"
 
 
 def resolve_web_terminal(web_terminal_url):
@@ -148,6 +160,14 @@ def resolve_web_terminal(web_terminal_url):
         selected = matches[0][1]
 
     with transaction.atomic():
+        existing_default = (
+            broker.servers.filter(is_default=True).first()
+            if broker is not None else None
+        )
+        if existing_default and existing_default.name != selected["name"]:
+            existing_default.is_default = False
+            existing_default.save(update_fields=("is_default", "updated_at"))
+
         capabilities = {
             "account_info": True,
             "instruments": True,

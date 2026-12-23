@@ -7,6 +7,11 @@ def set_alfa_default_server(apps, schema_editor):
     BrokerServer = apps.get_model("accounts", "BrokerServer")
     broker = Broker.objects.filter(slug="alfa-forex").first()
     if broker is not None:
+        broker.capabilities = {
+            **(broker.capabilities or {}),
+            "trading": True,
+        }
+        broker.save(update_fields=("capabilities",))
         BrokerServer.objects.filter(
             broker=broker,
             name="AlfaForexRU-Real",
