@@ -213,7 +213,7 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 					Symbol: quote.Symbol,
 					Bid:    quote.Bid,
 					Ask:    quote.Ask,
-					Time:   quote.Time,
+					Time:   quote.Time.UTC(),
 				},
 				ServerTimeOffsetSeconds: int64(
 					s.sessionTimeOffset(scopedSessionKey(r, worker)).Seconds(),
