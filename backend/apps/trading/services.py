@@ -6,7 +6,6 @@ from django.utils import timezone
 from apps.accounts.models import TradingAccount
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
-from apps.market.models import TradingInstrument
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     resolve_broker_instrument,
