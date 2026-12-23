@@ -1264,7 +1264,8 @@ func (s *apiServer) worker(w http.ResponseWriter, r *http.Request) (*workers.Wor
 	}
 	profileKey := strings.TrimSpace(r.URL.Query().Get("profile_key"))
 	pool := s.profilePool(profileKey, false)
-	worker, exists := (*workers.Worker)(nil), false
+	var worker *workers.Worker
+	exists := false
 	if pool != nil {
 		worker, exists = pool.Get(requestWorkerKey(r, key))
 	}

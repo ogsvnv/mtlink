@@ -92,7 +92,8 @@ All routes except `GET /healthz` require the Bearer token. JSON errors have the 
 {
   "login": 12345678,
   "password": "<secret>",
-  "server": "<broker MT5 server name>"
+  "server": "<broker MT5 server name>",
+  "profile_key": "broker-slug"
 }
 ```
 
