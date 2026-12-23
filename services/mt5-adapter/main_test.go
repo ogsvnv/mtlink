@@ -131,7 +131,7 @@ func TestDealsRejectsInvalidTimeRange(t *testing.T) {
 	}
 }
 
-func TestTradingMethodIsNotExposed(t *testing.T) {
+func TestTradingIsOnlyExposedThroughDedicatedEndpoint(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/v1/sessions/123456/positions?server=test-server",
@@ -144,6 +144,35 @@ func TestTradingMethodIsNotExposed(t *testing.T) {
 
 	if response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusMethodNotAllowed, response.Body.String())
+	}
+}
+
+func TestTradeEndpointValidatesRequestBeforeSessionLookup(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/v1/sessions/123456/trade?server=test-server",
+		strings.NewReader(`{"operation":"market_buy"}`),
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
+func TestServerSearchRequiresCompanyQuery(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/v1/servers/search", nil)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
 	}
 }
 
