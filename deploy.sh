@@ -36,7 +36,7 @@ finish_deploy() {
 trap finish_deploy EXIT
 
 if (( $# > 2 )); then
-    echo "Использование: $0 [ветка] [ssh-сервер]" >&2
+    echo "Использование: $0 [ветка] [сервер]" >&2
     exit 2
 fi
 
@@ -50,7 +50,7 @@ if [[ -t 0 ]]; then
     deploy_branch="${entered_branch:-$deploy_branch}"
 
     entered_server=""
-    read -r -p "SSH-сервер для деплоя [$deploy_server]: " entered_server || true
+    read -r -p "Сервер для деплоя [$deploy_server]: " entered_server || true
     deploy_server="${entered_server:-$deploy_server}"
 fi
 
@@ -64,16 +64,46 @@ if ! git check-ref-format --branch "$deploy_branch" >/dev/null 2>&1; then
 fi
 
 if [[ ! "$deploy_server" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
-    echo "Укажите SSH alias или hostname без пробелов и параметров: $deploy_server" >&2
+    echo "Укажите имя сервера или hostname без пробелов и параметров: $deploy_server" >&2
     exit 2
 fi
 
-for command in git ssh; do
+for command in git bash hostname; do
     command -v "$command" >/dev/null || {
         echo "Не найдена команда: $command" >&2
         exit 1
     }
 done
+
+local_hostname="$(hostname -s 2>/dev/null || true)"
+local_fqdn="$(hostname -f 2>/dev/null || true)"
+local_target=0
+if [[ "$deploy_server" == "$local_hostname" ||
+      "$deploy_server" == "$local_fqdn" ||
+      "$deploy_server" == "localhost" ||
+      "$deploy_server" == "127.0.0.1" ]]; then
+    local_target=1
+fi
+
+if (( local_target )); then
+    deployment_command=(bash -s -- "$deploy_branch" "$remote_dir")
+    echo "Режим: локальный запуск на $local_hostname"
+else
+    command -v ssh >/dev/null || {
+        echo "Не найдена команда: ssh" >&2
+        exit 1
+    }
+    deployment_command=(
+        ssh
+        -o BatchMode=yes
+        -o ConnectTimeout=10
+        -o ServerAliveInterval=15
+        -o ServerAliveCountMax=2
+        "$deploy_server"
+        bash -s -- "$deploy_branch" "$remote_dir"
+    )
+    echo "Режим: SSH-подключение к $deploy_server"
+fi
 
 repo_root="$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null)" || {
     echo "deploy.sh должен находиться в Git-репозитории." >&2
@@ -103,12 +133,7 @@ current_stage="Проверка и обновление репозитория �
 echo
 echo "[$current_stage]"
 
-ssh \
-    -o BatchMode=yes \
-    -o ConnectTimeout=10 \
-    -o ServerAliveInterval=15 \
-    -o ServerAliveCountMax=2 \
-    "$deploy_server" bash -s -- "$deploy_branch" "$remote_dir" <<'REMOTE'
+"${deployment_command[@]}" <<'REMOTE'
 set -Eeuo pipefail
 
 branch="$1"
@@ -256,5 +281,9 @@ echo "Frontend: http://127.0.0.1:5173"
 echo "Миграции выполняются командой запуска backend из compose.yaml; автоматический откат БД не выполняется."
 REMOTE
 
-echo "Удалённый сервер подтвердил успешный запуск MT Link."
+if (( local_target )); then
+    echo "Локальный компьютер подтвердил успешный запуск MT Link."
+else
+    echo "Удалённый сервер подтвердил успешный запуск MT Link."
+fi
 
