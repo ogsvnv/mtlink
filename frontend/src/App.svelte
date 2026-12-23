@@ -816,13 +816,14 @@
       }
       const preferencesPayload = await preferencesResponse.json() as AccountTerminalPreferencesPayload;
       const availableSymbols = new Set(instruments.map((instrument) => instrument.symbol));
-      const hasServerPreferences = Array.isArray(preferencesPayload.active_symbols);
-      const nextActiveSymbols = hasServerPreferences
-        ? preferencesPayload.active_symbols.filter((symbol) => availableSymbols.has(symbol)).slice(0, 100)
+      const serverActiveSymbols = preferencesPayload.active_symbols;
+      const hasServerPreferences = serverActiveSymbols !== null;
+      const nextActiveSymbols = serverActiveSymbols !== null
+        ? serverActiveSymbols.filter((symbol) => availableSymbols.has(symbol)).slice(0, 100)
         : resolveActiveSymbols(accountId, instruments);
       if (
         !hasServerPreferences
-        || JSON.stringify(nextActiveSymbols) !== JSON.stringify(preferencesPayload.active_symbols)
+        || JSON.stringify(nextActiveSymbols) !== JSON.stringify(serverActiveSymbols)
       ) {
         await saveActiveSymbols(accountId, nextActiveSymbols);
       }
