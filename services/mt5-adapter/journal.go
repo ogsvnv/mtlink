@@ -122,20 +122,20 @@ func (d *journalDispatcher) EnqueueTrade(
 
 	side := tradeSide(event.Type)
 	metadata := map[string]any{
-		"login":        login,
-		"server":       server,
-		"symbol":       event.Symbol,
-		"side":         side,
-		"trade_type":   event.Type,
-		"trade_action": event.TradeAction,
-		"retcode":      event.Retcode,
-		"order_id":     event.Order,
-		"deal_id":      event.Deal,
+		"login":          login,
+		"server":         server,
+		"symbol":         event.Symbol,
+		"side":           side,
+		"trade_type":     event.Type,
+		"trade_action":   event.TradeAction,
+		"retcode":        event.Retcode,
+		"order_id":       event.Order,
+		"deal_id":        event.Deal,
 		"position_id":    event.Position,
 		"trade_position": event.TradePosition,
-		"volume":       event.Volume,
-		"price":        event.Price,
-		"comment":      event.Comment,
+		"volume":         event.Volume,
+		"price":          event.Price,
+		"comment":        event.Comment,
 	}
 
 	opensOrder := event.TradeAction == mtapi.TradeActionInstant ||

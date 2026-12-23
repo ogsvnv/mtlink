@@ -1311,6 +1311,10 @@
     tradeError = "";
     tradePendingKey = "";
     tradePendingFingerprint = "";
+    journalRequestVersion += 1;
+    journalEvents = [];
+    journalNext = null;
+    journalError = "";
     selectedAccountId = accountId;
     persistTerminalPreferences();
     void loadAccountData(accountId);

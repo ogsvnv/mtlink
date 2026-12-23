@@ -695,16 +695,16 @@ func (c *Client) handleTradeEvent(body []byte) {
 	rawVolume := int64(binary.LittleEndian.Uint64(body[apOff+20 : apOff+28]))
 	op, _ := wire.ParseSeries(body, wire.OpSchema, 4)
 	ev := TradeEvent{
-		Symbol:      op.Str(2),
-		TradeAction: int(op.Int(1)),
+		Symbol:        op.Str(2),
+		TradeAction:   int(op.Int(1)),
 		Type:          int(op.Int(6)),
 		TradePosition: op.Int(19),
-		Retcode:   int(binary.LittleEndian.Uint32(body[apOff : apOff+4])),
-		Deal:      int64(binary.LittleEndian.Uint64(body[apOff+4 : apOff+12])),
-		Order:     int64(binary.LittleEndian.Uint64(body[apOff+12 : apOff+20])),
-		RawVolume: rawVolume,
-		Volume:    wire.VolumeToLots(uint64(rawVolume)),
-		Price:     math.Float64frombits(binary.LittleEndian.Uint64(body[apOff+28 : apOff+36])),
+		Retcode:       int(binary.LittleEndian.Uint32(body[apOff : apOff+4])),
+		Deal:          int64(binary.LittleEndian.Uint64(body[apOff+4 : apOff+12])),
+		Order:         int64(binary.LittleEndian.Uint64(body[apOff+12 : apOff+20])),
+		RawVolume:     rawVolume,
+		Volume:        wire.VolumeToLots(uint64(rawVolume)),
+		Price:         math.Float64frombits(binary.LittleEndian.Uint64(body[apOff+28 : apOff+36])),
 	}
 	ev.Position = ev.Order
 	if ev.TradePosition > 0 {

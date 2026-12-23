@@ -111,20 +111,20 @@ type Worker struct {
 	key Key
 	cfg mtapi.Config
 
-	mu             sync.Mutex
-	changed        chan struct{} // broadcast: closed and replaced on every state change
-	state          State
-	since          time.Time
-	connectedSince time.Time
-	lastErr        string
+	mu                 sync.Mutex
+	changed            chan struct{} // broadcast: closed and replaced on every state change
+	state              State
+	since              time.Time
+	connectedSince     time.Time
+	lastErr            string
 	reconnects         int
 	everConnected      bool
 	onReconnectHandler func()
 	onTradeHandler     func(mtapi.TradeEvent)
 	client             session
-	realClient     *mtapi.Client
-	authFailed     bool
-	closed         bool
+	realClient         *mtapi.Client
+	authFailed         bool
+	closed             bool
 
 	firstDone chan struct{} // closed on the first dial outcome
 	firstErr  error
