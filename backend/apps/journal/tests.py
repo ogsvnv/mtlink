@@ -227,6 +227,33 @@ class InternalJournalIngestApiTests(TestCase):
             1,
         )
 
+    def test_duplicate_delivery_with_new_receive_time_is_idempotent(self):
+        self.authorize()
+        first_event = self.event()
+        first_event["occurred_at"] = "2026-12-23T15:46:35.093Z"
+        second_event = self.event()
+        second_event["occurred_at"] = "2026-12-23T15:47:01.000Z"
+
+        first = self.client.post(
+            self.url,
+            {"events": [first_event]},
+            format="json",
+        )
+        second = self.client.post(
+            self.url,
+            {"events": [second_event]},
+            format="json",
+        )
+
+        self.assertEqual(first.data["created"], 1)
+        self.assertEqual(second.data["duplicates"], 1)
+        self.assertEqual(
+            JournalEvent.objects.filter(
+                source_event_id="adapter-event-1"
+            ).count(),
+            1,
+        )
+
     def test_reusing_event_id_with_different_payload_returns_conflict(self):
         self.authorize()
         self.client.post(

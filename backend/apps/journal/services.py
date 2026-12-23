@@ -119,7 +119,6 @@ def ingest_journal_events(*, account, events):
         safe_correlation_id = sanitize_text(item.get("correlation_id", ""))[:128]
         occurred_at = item.get("occurred_at") or timezone.now()
         fingerprint_payload = {
-            "occurred_at": occurred_at.isoformat(),
             "level": item["level"],
             "subsystem": item["subsystem"],
             "code": item["code"],

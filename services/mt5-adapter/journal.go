@@ -221,6 +221,7 @@ func (d *journalDispatcher) EnqueueReconnect(
 			fmt.Sprint(login),
 			server,
 			fmt.Sprint(reconnects),
+			occurredAt.Format(time.RFC3339Nano),
 		),
 		OccurredAt: occurredAt,
 		Level:      "info",
