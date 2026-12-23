@@ -246,7 +246,8 @@ class MT5GatewayTests(TestCase):
         with self.assertRaises(GatewayUnavailable):
             self.gateway._ensure_session(account)
 
-        self.gateway.client.get.assert_not_called()
+        self.gateway.client.get.assert_called_once()
+        self.gateway.client.post.assert_not_called()
 
     def test_session_conflict_does_not_claim_an_existing_worker(self):
         account = TradingAccount.objects.create(
