@@ -72,6 +72,7 @@ type connectRequest struct {
 	Login                   uint64  `json:"login"`
 	Password                string  `json:"password"`
 	Server                  string  `json:"server"`
+	ProfileKey              string  `json:"profile_key"`
 	WSHost                  *string `json:"ws_host"`
 	TLSServerName           *string `json:"tls_server_name"`
 	ServerTimeOffsetSeconds *int64  `json:"server_time_offset_seconds"`
@@ -323,11 +324,15 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key := workers.Key{Login: input.Login, Server: input.Server}
 	wsHost := s.defaultWSHost
 	if input.WSHost != nil {
 		wsHost = strings.TrimSpace(*input.WSHost)
 	}
+	workerServer := input.Server
+	if wsHost != "" && strings.TrimSpace(input.ProfileKey) != "" {
+		workerServer = strings.TrimSpace(input.ProfileKey) + "::" + input.Server
+	}
+	key := workers.Key{Login: input.Login, Server: workerServer}
 	tlsServerName := s.tlsServerName
 	if input.TLSServerName != nil {
 		tlsServerName = strings.TrimSpace(*input.TLSServerName)
@@ -368,7 +373,7 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	cfg := mtapi.Config{
 		Login:         input.Login,
 		Password:      input.Password,
-		Server:        input.Server,
+		Server:        key.Server,
 		Host:          wsHost,
 		Timeout:       10 * time.Second,
 		AutoReconnect: true,
@@ -836,13 +841,21 @@ func sessionKey(w http.ResponseWriter, r *http.Request) (workers.Key, bool) {
 		writeError(w, http.StatusBadRequest, "missing_server", "server query parameter is required")
 		return workers.Key{}, false
 	}
+	profileKey := strings.TrimSpace(r.URL.Query().Get("profile_key"))
+	if profileKey != "" {
+		server = profileKey + "::" + server
+	}
 	return workers.Key{Login: login, Server: server}, true
 }
 
 func toSessionResponse(status workers.Status) sessionResponse {
+	server := status.Key.Server
+	if _, actualServer, ok := strings.Cut(server, "::"); ok {
+		server = actualServer
+	}
 	result := sessionResponse{
 		Login:      status.Key.Login,
-		Server:     status.Key.Server,
+		Server:     server,
 		State:      status.State.String(),
 		Since:      status.Since,
 		Reconnects: status.Reconnects,
