@@ -7,7 +7,12 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
 from apps.accounts.credentials import encrypt_password
-from apps.accounts.models import AccountCredential, Broker, TradingAccount
+from apps.accounts.models import (
+    AccountConnection,
+    AccountCredential,
+    Broker,
+    TradingAccount,
+)
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.mt5 import AdapterRequestError, MT5Gateway
 from apps.market.models import Quote, TradingInstrument
@@ -42,6 +47,10 @@ class MT5GatewayTests(TestCase):
         AccountCredential.objects.create(
             account=self.account,
             password_encrypted=encrypt_password("broker-secret"),
+        )
+        AccountConnection.objects.create(
+            account=self.account,
+            status=AccountConnection.Status.CONNECTED,
         )
         self.gateway = MT5Gateway()
         self.gateway.client = Mock()
@@ -182,17 +191,82 @@ class MT5GatewayTests(TestCase):
         with self.assertRaises(GatewayUnavailable):
             self.gateway.list_quotes(self.account)
 
-    def test_session_connect_conflict_reuses_existing_worker(self):
-        self.gateway.client.get.side_effect = [
-            AdapterRequestError(404, "session_not_found"),
-            {"state": "connected"},
-        ]
+    def test_first_access_opens_session_with_stored_credentials(self):
+        account = TradingAccount.objects.create(
+            user=self.user,
+            broker=self.broker,
+            name="New Alfa demo",
+            environment=TradingAccount.Environment.DEMO,
+            external_id="2000095617",
+            server="AlfaForex-Demo-2",
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted=encrypt_password("new-secret"),
+        )
+        self.gateway.client.get.side_effect = AdapterRequestError(
+            404,
+            "session_not_found",
+        )
+        self.gateway.client.post.return_value = {"state": "connected"}
+
+        self.gateway._ensure_session(account)
+
+        self.gateway.client.post.assert_called_once_with(
+            "/v1/sessions",
+            {
+                "login": 2000095617,
+                "password": "new-secret",
+                "server": "AlfaForex-Demo-2",
+            },
+        )
+
+    def test_unverified_account_cannot_reuse_an_existing_session(self):
+        other_user = User.objects.create_user(
+            username="other-mt5-user",
+            password="test-password",
+        )
+        account = TradingAccount.objects.create(
+            user=other_user,
+            broker=self.broker,
+            name="Unverified Alfa demo",
+            environment=TradingAccount.Environment.DEMO,
+            external_id=self.account.external_id,
+            server=self.account.server,
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted=encrypt_password("wrong-secret"),
+        )
+
+        with self.assertRaises(GatewayUnavailable):
+            self.gateway._ensure_session(account)
+
+        self.gateway.client.get.assert_not_called()
+
+    def test_session_conflict_does_not_claim_an_existing_worker(self):
+        account = TradingAccount.objects.create(
+            user=self.user,
+            broker=self.broker,
+            name="Conflicting Alfa demo",
+            environment=TradingAccount.Environment.DEMO,
+            external_id="2000095618",
+            server="AlfaForex-Demo-3",
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted=encrypt_password("another-secret"),
+        )
+        self.gateway.client.get.side_effect = AdapterRequestError(
+            404,
+            "session_not_found",
+        )
         self.gateway.client.post.side_effect = AdapterRequestError(
             409,
             "session_exists",
         )
 
-        self.gateway._ensure_session(self.account)
+        with self.assertRaises(GatewayUnavailable):
+            self.gateway._ensure_session(account)
 
         self.gateway.client.post.assert_called_once()
-        self.assertEqual(self.gateway.client.get.call_count, 2)
