@@ -5,7 +5,12 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from apps.accounts.models import AccountCredential, Broker, TradingAccount
+from apps.accounts.models import (
+    AccountCredential,
+    Broker,
+    BrokerServer,
+    TradingAccount,
+)
 from apps.accounts.services import create_demo_account
 
 
@@ -169,6 +174,27 @@ class AccountApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         demo_broker = next(item for item in response.data if item["slug"] == "demo")
         self.assertTrue(demo_broker["capabilities"]["trading"])
+
+    def test_broker_list_exposes_active_server_names_only(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        BrokerServer.objects.create(
+            broker=broker,
+            name="AlfaForexRU-Real",
+            ws_host="trade.alfaforex.ru",
+            tls_server_name="trade.alfaforex.ru",
+        )
+        BrokerServer.objects.create(
+            broker=broker,
+            name="Retired-Server",
+            is_active=False,
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get("/api/v1/brokers/")
+
+        alfa = next(item for item in response.data if item["slug"] == "alfa-forex")
+        self.assertEqual(alfa["servers"], [{"name": "AlfaForexRU-Real"}])
+        self.assertNotIn("ws_host", alfa["servers"][0])
 
     def test_create_mt5_account_encrypts_password_and_never_returns_it(self):
         from apps.accounts.credentials import decrypt_password
