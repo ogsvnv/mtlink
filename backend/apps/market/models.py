@@ -37,6 +37,13 @@ class TradingInstrument(UUIDTimeStampedModel):
         null=True,
         blank=True,
     )
+    tick_size = models.DecimalField(
+        max_digits=20,
+        decimal_places=10,
+        null=True,
+        blank=True,
+        default=None,
+    )
     contract_size = models.DecimalField(
         max_digits=20,
         decimal_places=8,
