@@ -87,23 +87,26 @@ jobs:
 
   compose:
     runs-on: ubuntu-latest
+    env:
+      MTLINK_IMAGE_TAG: ci
     steps:
       - uses: actions/checkout@v4
       - name: Check deployment script syntax
         run: bash -n deploy.sh
-      - name: Check deployment progress stages
-        run: test "$(grep -Ec '^[[:space:]]*run_step ' deploy.sh)" -eq 15
-      - name: Check deployment path expansion
+      - name: Check embedded remote deployment script syntax
         run: |
-          source <(sed -n '/^resolve_remote_dir() {/,/^}/p' deploy.sh)
-          export HOME=/home/ci
-          test "$(resolve_remote_dir '~/Develop/mtlink')" = '/home/ci/Develop/mtlink'
-          test "$(resolve_remote_dir '~')" = '/home/ci'
-          test "$(resolve_remote_dir '/srv/mtlink')" = '/srv/mtlink'
-          if resolve_remote_dir 'relative/path'; then
-            echo 'Relative paths must be rejected' >&2
-            exit 1
-          fi
+          python - <<'PY'
+          from pathlib import Path
+
+          source = Path("deploy.sh").read_text()
+          start = "remote_script=$(cat <<'REMOTE'\n"
+          end = "\nREMOTE\n)"
+          remote = source.split(start, 1)[1].split(end, 1)[0]
+          Path("/tmp/mtlink-deploy-remote.sh").write_text(remote + "\n")
+          PY
+          bash -n /tmp/mtlink-deploy-remote.sh
+      - name: Check deployment progress stages
+        run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\.' deploy.sh)" -eq 5
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
@@ -112,6 +115,39 @@ jobs:
           sed -i 's/replace-this-with-openssl-rand-hex-32/ci-only-internal-adapter-token-0123456789abcdef0123456789abcdef/' .env
           sed -i 's/replace-this-with-generated-fernet-key/MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=/' .env
       - name: Validate Docker Compose
-        run: docker compose config --quiet
-      - name: Build MT5 adapter image
-        run: docker compose build mt5-adapter
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.deploy.yaml config --quiet
+      - name: Build deployment images
+        run: docker compose build backend frontend mt5-adapter
+      - name: Test backend container
+        run: |
+          docker compose -f compose.yaml -f compose.deploy.yaml run --rm --no-deps \
+            -e DB_ENGINE=django.db.backends.sqlite3 \
+            -e SQLITE_NAME=:memory: \
+            backend sh -c "python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test"
+      - name: Test frontend container
+        run: |
+          docker compose -f compose.yaml -f compose.deploy.yaml run --rm --no-deps \
+            frontend sh -c "npm run check && npm run build"
+      - name: Test MT5 adapter container health
+        run: |
+          set -euo pipefail
+          container_name="mtlink-adapter-ci-$RANDOM"
+          container_id="$(docker run --env-file .env -e MT5_ADAPTER_ADDR=:8081 \
+            --name "$container_name" --publish 127.0.0.1::8081 --detach \
+            "ghcr.io/ogsvnv/mtlink-mt5-adapter:$MTLINK_IMAGE_TAG")"
+          cleanup() {
+            docker rm -f "$container_id" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          port="$(docker port "$container_id" 8081/tcp | awk -F: 'NF { print $NF; exit }')"
+          test -n "$port"
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container_id"
+          exit 1

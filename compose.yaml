@@ -15,6 +15,7 @@ services:
     restart: unless-stopped
 
   mt5-adapter:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-mt5-adapter:${MTLINK_IMAGE_TAG:-latest}
     build:
       context: ./services/mt5-adapter
     environment:
@@ -31,6 +32,7 @@ services:
     restart: unless-stopped
 
   backend:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-backend:${MTLINK_IMAGE_TAG:-latest}
     build:
       context: ./backend
     command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
@@ -61,6 +63,7 @@ services:
     restart: unless-stopped
 
   frontend:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-frontend:${MTLINK_IMAGE_TAG:-latest}
     build:
       context: ./frontend
     command: npm run dev -- --host 0.0.0.0

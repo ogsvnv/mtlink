@@ -1,119 +1,52 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Run a snapshot: updating the checkout must not replace the script being read.
-if [[ "${MTLINK_DEPLOY_SNAPSHOT:-}" != 1 ]]; then
-    exec env MTLINK_DEPLOY_SNAPSHOT=1 bash -c "$(cat -- "${BASH_SOURCE[0]}")" "${BASH_SOURCE[0]}" "$@"
-fi
-
 start_time=$SECONDS
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 log_dir="$repo_dir/logs"
 mkdir -p "$log_dir"
-deploy_log="$log_dir/deploy-$(date -u +%Y%m%dT%H%M%SZ).log"
-
-tty_device=""
-if [[ -t 1 ]]; then
-    tty_device="$(tty 2>/dev/null || true)"
-fi
-
+umask 077
+deploy_log="$log_dir/deploy-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
 exec > >(tee -a "$deploy_log") 2>&1
-exec 4>>"$deploy_log"
 
-current_stage="Инициализация"
+stage_number=0
+stage_total=5
+current_stage="Подготовка"
+last_completed_stage="—"
+commit_sha="—"
+image_tag="—"
+deploy_branch="—"
+deploy_server="—"
+registry="—"
 cancelled=0
-stage_total=15
-stage_count=0
-completed_steps=0
-spinner_pid=""
-color_enabled=0
-if [[ -n "$tty_device" && "${TERM:-}" != "dumb" && -z "${NO_COLOR:-}" ]]; then
-    color_enabled=1
-fi
+adapter_test_container=""
 
-stop_spinner() {
-    if [[ -n "$spinner_pid" ]]; then
-        kill "$spinner_pid" 2>/dev/null || true
-        wait "$spinner_pid" 2>/dev/null || true
-        spinner_pid=""
-        [[ -n "$tty_device" ]] && printf '\r\033[2K' >"$tty_device"
-    fi
-}
-
-start_spinner() {
-    local label="$1"
-    [[ -n "$tty_device" ]] || return 0
-
-    stop_spinner
-    (
-        local frames=('⠋' '⠙' '⠹' '⠸' '⠼' '⠴' '⠦' '⠧' '⠇' '⠏')
-        local index=0
-        while true; do
-            if (( color_enabled )); then
-                printf '\r\033[2K\033[36m%s\033[0m %s' \
-                    "${frames[index]}" "$label" >"$tty_device"
-            else
-                printf '\r\033[2K%s %s' "${frames[index]}" "$label" >"$tty_device"
-            fi
-            index=$(((index + 1) % ${#frames[@]}))
-            sleep 0.12
-        done
-    ) &
-    spinner_pid=$!
-}
-
-show_step_status() {
-    local status="$1"
-    local number="$2"
-    local label="$3"
-    local detail="${4:-}"
-    local symbol="✓"
-    local color="32"
-    local plain="[$number/$stage_total] $symbol $label"
-
-    if [[ "$status" == "FAILURE" ]]; then
-        symbol="✗"
-        color="31"
-        plain="[$number/$stage_total] $symbol $label (код: $detail)"
-    elif [[ -n "$detail" ]]; then
-        plain="[$number/$stage_total] $symbol $label ($detail сек.)"
-    fi
-
-    if [[ -n "$tty_device" ]]; then
-        if (( color_enabled )); then
-            printf '\033[%sm%s\033[0m\n' "$color" "$plain" >"$tty_device"
-        else
-            printf '%s\n' "$plain" >"$tty_device"
-        fi
-        printf '%s\n' "$plain" >&4
-    else
-        printf '%s\n' "$plain"
+cleanup() {
+    if [[ -n "$adapter_test_container" ]]; then
+        docker rm -f "$adapter_test_container" >/dev/null 2>&1 || true
     fi
 }
 
 finish_deploy() {
     local exit_code=$?
     trap - EXIT
-    stop_spinner
+    cleanup
     local elapsed=$((SECONDS - start_time))
-
     echo
     echo "============================================================"
-    if [[ "$cancelled" -eq 1 ]]; then
+    if (( cancelled )); then
         echo "DEPLOYMENT CANCELLED"
-        echo "Развёртывание отменено пользователем."
-    elif [[ "$exit_code" -eq 0 ]]; then
+    elif (( exit_code == 0 )); then
         echo "DEPLOYMENT SUCCESSFUL"
-        printf 'Этапы: %d/%d завершены успешно.\n' "$completed_steps" "$stage_total"
+        echo "Этапы: 5/5 завершены успешно."
         echo "Ветка: $deploy_branch"
+        echo "Commit: $commit_sha"
         echo "Сервер: $deploy_server"
-        echo "Каталог: $remote_dir"
-        echo "Frontend: http://127.0.0.1:5173/"
-        echo "Backend API: http://127.0.0.1:8000/api/v1/ready/"
+        echo "Образы: $registry (tag $image_tag)"
     else
         echo "DEPLOYMENT FAILED"
         echo "Сбой на этапе: $current_stage"
-        echo "Успешно завершено этапов: $completed_steps из $stage_total"
+        echo "Последний успешный этап: $last_completed_stage"
         echo "Код ошибки: $exit_code"
     fi
     printf 'Общее время: %d мин %d сек.\n' "$((elapsed / 60))" "$((elapsed % 60))"
@@ -121,8 +54,27 @@ finish_deploy() {
     echo "============================================================"
     exit "$exit_code"
 }
-
 trap finish_deploy EXIT
+
+run_stage() {
+    local label="$1"
+    shift
+    local started=$SECONDS
+    local status=0
+    stage_number=$((stage_number + 1))
+    current_stage="$label"
+    printf '\n[%d/%d] %s\n' "$stage_number" "$stage_total" "$label"
+    if "$@"; then
+        last_completed_stage="$label"
+        printf '[%d/%d] OK — %s (%d сек.)\n' \
+            "$stage_number" "$stage_total" "$label" "$((SECONDS - started))"
+    else
+        status=$?
+        printf '[%d/%d] FAIL — %s (код %d)\n' \
+            "$stage_number" "$stage_total" "$label" "$status" >&2
+        return "$status"
+    fi
+}
 
 if (( $# > 2 )); then
     echo "Использование: $0 [ветка] [сервер]" >&2
@@ -132,35 +84,25 @@ fi
 deploy_branch="${1:-${MTLINK_DEPLOY_BRANCH:-main}}"
 deploy_server="${2:-${MTLINK_DEPLOY_SERVER:-lenovo}}"
 remote_dir="${MTLINK_REMOTE_DIR:-~/Develop/mtlink}"
+registry="${MTLINK_REGISTRY:-ghcr.io/ogsvnv}"
 
 if [[ -t 0 ]]; then
-    entered_branch=""
-    read -r -p "Ветка для деплоя [$deploy_branch]: " entered_branch || true
-    deploy_branch="${entered_branch:-$deploy_branch}"
-
-    entered_server=""
-    read -r -p "Сервер для деплоя [$deploy_server]: " entered_server || true
-    deploy_server="${entered_server:-$deploy_server}"
+    read -r -p "Ветка для деплоя [$deploy_branch]: " input_branch || true
+    deploy_branch="${input_branch:-$deploy_branch}"
+    read -r -p "Сервер для деплоя [$deploy_server]: " input_server || true
+    deploy_server="${input_server:-$deploy_server}"
 fi
 
-echo "============================================================"
-echo "MT LINK — DEPLOYMENT"
-echo "============================================================"
-echo "Ветка: $deploy_branch"
-echo "Сервер: $deploy_server"
-echo "Каталог: $remote_dir"
-
-if ! git check-ref-format --branch "$deploy_branch" >/dev/null 2>&1; then
+git check-ref-format --branch "$deploy_branch" >/dev/null || {
     echo "Некорректное имя ветки: $deploy_branch" >&2
     exit 2
-fi
-
-if [[ ! "$deploy_server" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]]; then
-    echo "Укажите имя сервера или hostname без пробелов и параметров: $deploy_server" >&2
+}
+[[ "$deploy_server" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] || {
+    echo "Некорректное имя сервера: $deploy_server" >&2
     exit 2
-fi
+}
 
-for command in git bash hostname; do
+for command in git docker bash hostname curl; do
     command -v "$command" >/dev/null || {
         echo "Не найдена команда: $command" >&2
         exit 1
@@ -171,10 +113,71 @@ repo_root="$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null)" || {
     echo "deploy.sh должен находиться в Git-репозитории." >&2
     exit 1
 }
-if [[ "$repo_root" != "$repo_dir" ]]; then
+[[ "$repo_root" == "$repo_dir" ]] || {
     echo "Запустите deploy.sh из корня репозитория MT Link." >&2
     exit 1
+}
+cd -- "$repo_dir"
+current_branch="$(git -C "$repo_dir" branch --show-current)"
+[[ "$current_branch" == "$deploy_branch" ]] || {
+    echo "Текущая ветка — $current_branch, выбрана — $deploy_branch. Переключитесь вручную." >&2
+    exit 1
+}
+[[ -f "$repo_dir/.env" && ! -L "$repo_dir/.env" ]] || {
+    echo "В корне проекта должен находиться обычный файл .env." >&2
+    exit 1
+}
+if [[ -n "${MTLINK_REGISTRY:-}" ]]; then
+    registry="$MTLINK_REGISTRY"
+else
+    registry="$(sed -n 's/^[[:space:]]*MTLINK_REGISTRY[[:space:]]*=[[:space:]]*//p' "$repo_dir/.env" | tail -n 1)"
+    registry="${registry#\"}"
+    registry="${registry%\"}"
+    registry="${registry#\'}"
+    registry="${registry%\'}"
+    registry="${registry:-ghcr.io/ogsvnv}"
 fi
+registry="${registry%/}"
+[[ "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$ ]] || {
+    echo "Некорректный адрес container registry: $registry" >&2
+    exit 2
+}
+if [[ -n "$(git -C "$repo_dir" status --porcelain --untracked-files=normal)" ]]; then
+    echo "Рабочее дерево содержит изменения. Сохраните или закоммитьте их перед деплоем." >&2
+    git -C "$repo_dir" status --short >&2
+    exit 1
+fi
+
+origin_url="$(git -C "$repo_dir" remote get-url origin)"
+case "$origin_url" in
+    https://github.com/ogsvnv/mtlink|https://github.com/ogsvnv/mtlink.git|git@github.com:ogsvnv/mtlink|git@github.com:ogsvnv/mtlink.git|ssh://git@github.com/ogsvnv/mtlink.git) ;;
+    *)
+        echo "origin указывает не на ogsvnv/mtlink: $origin_url" >&2
+        exit 1
+        ;;
+esac
+
+git -C "$repo_dir" fetch --no-tags origin \
+    "+refs/heads/$deploy_branch:refs/remotes/origin/$deploy_branch"
+commit_sha="$(git -C "$repo_dir" rev-parse HEAD)"
+remote_branch_sha="$(git -C "$repo_dir" rev-parse "refs/remotes/origin/$deploy_branch")"
+[[ "$commit_sha" == "$remote_branch_sha" ]] || {
+    echo "Локальный commit отличается от origin/$deploy_branch. Сначала синхронизируйте Git." >&2
+    exit 1
+}
+
+image_tag="${MTLINK_IMAGE_TAG:-${commit_sha:0:12}}"
+[[ "$image_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || {
+    echo "Некорректный Docker image tag: $image_tag" >&2
+    exit 2
+}
+
+docker info >/dev/null
+docker compose version >/dev/null
+export MTLINK_REGISTRY="$registry"
+export MTLINK_IMAGE_TAG="$image_tag"
+docker compose -f "$repo_dir/compose.yaml" config --quiet
+docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" config --quiet
 
 local_hostname="$(hostname -s 2>/dev/null || true)"
 local_fqdn="$(hostname -f 2>/dev/null || true)"
@@ -188,11 +191,12 @@ server_lower="$(printf '%s' "$deploy_server" | tr '[:upper:]' '[:lower:]')"
 local_hostname_lower="$(printf '%s' "$local_hostname" | tr '[:upper:]' '[:lower:]')"
 local_fqdn_lower="$(printf '%s' "$local_fqdn" | tr '[:upper:]' '[:lower:]')"
 ssh_hostname_lower="$(printf '%s' "$ssh_hostname" | tr '[:upper:]' '[:lower:]')"
-
 if [[ "$server_lower" == "$local_hostname_lower" ||
       "$server_lower" == "$local_fqdn_lower" ||
       "$ssh_hostname_lower" == "$local_hostname_lower" ||
       "$ssh_hostname_lower" == "$local_fqdn_lower" ||
+      "$server_lower" == "localhost" ||
+      "$server_lower" == "127.0.0.1" ||
       "$ssh_hostname_lower" == "localhost" ||
       "$ssh_hostname_lower" == "127.0.0.1" ]]; then
     local_target=1
@@ -214,29 +218,9 @@ if (( ! local_target )) && command -v getent >/dev/null; then
     done
 fi
 
-if (( local_target )); then
-    deployment_command=(bash -s -- "$deploy_branch" "$remote_dir")
-    echo "Режим: локальный запуск на $local_hostname"
-else
-    command -v ssh >/dev/null || {
-        echo "Не найдена команда: ssh" >&2
-        exit 1
-    }
-    deployment_command=(
-        ssh
-        -o BatchMode=yes
-        -o ConnectTimeout=10
-        -o ServerAliveInterval=15
-        -o ServerAliveCountMax=2
-        "$deploy_server"
-        bash -s -- "$deploy_branch" "$remote_dir"
-    )
-    echo "Режим: SSH-подключение к $deploy_server"
-fi
-
 if [[ -t 0 ]]; then
     confirmation=""
-    read -r -p "Развернуть $deploy_branch на $deploy_server? [y/N]: " confirmation || true
+    read -r -p "Опубликовать $image_tag и развернуть на $deploy_server? [y/N]: " confirmation || true
     case "${confirmation,,}" in
         y|yes) ;;
         *)
@@ -249,93 +233,172 @@ elif [[ "${MTLINK_DEPLOY_CONFIRM:-}" != "yes" ]]; then
     exit 2
 fi
 
-current_stage="Подключение к целевому серверу"
-printf 'Запуск этапов развёртывания: %d\n' "$stage_total"
+build_containers() {
+    docker compose -f "$repo_dir/compose.yaml" build backend frontend mt5-adapter
+}
 
-exec {remote_fd}< <("${deployment_command[@]}" <<'REMOTE'
+test_backend_container() {
+    docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" run --rm --no-deps \
+        -e DB_ENGINE=django.db.backends.sqlite3 \
+        -e SQLITE_NAME=:memory: \
+        backend sh -c \
+        "python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test"
+}
+
+test_frontend_container() {
+    docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" run --rm --no-deps \
+        frontend sh -c "npm run check && npm run build"
+}
+
+test_adapter_container() {
+    local image="$registry/mtlink-mt5-adapter:$image_tag"
+    local container_name="mtlink-adapter-test-$$"
+    local port=""
+
+    adapter_test_container="$(docker run --env-file "$repo_dir/.env" \
+        -e MT5_ADAPTER_ADDR=:8081 \
+        --name "$container_name" \
+        --publish 127.0.0.1::8081 \
+        --detach "$image")"
+    port="$(docker port "$adapter_test_container" 8081/tcp | awk -F: 'NF { print $NF; exit }')"
+    [[ -n "$port" ]] || {
+        docker logs "$adapter_test_container" >&2 || true
+        return 1
+    }
+
+    for ((attempt = 1; attempt <= 20; attempt++)); do
+        if curl --fail --silent --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null; then
+            docker rm -f "$adapter_test_container" >/dev/null
+            adapter_test_container=""
+            echo "MT5 Adapter health: OK"
+            return 0
+        fi
+        sleep 1
+    done
+
+    docker logs "$adapter_test_container" >&2 || true
+    return 1
+}
+
+test_containers() {
+    test_backend_container || return $?
+    test_frontend_container || return $?
+    test_adapter_container || return $?
+}
+
+push_containers() {
+    docker compose -f "$repo_dir/compose.yaml" push backend frontend mt5-adapter
+}
+
+run_stage "1. Сборка контейнеров" build_containers
+run_stage "2. Тестирование контейнеров" test_containers
+run_stage "3. Отправка push" push_containers
+
+if (( local_target )); then
+    deployment_command=(bash -s -- "$deploy_branch" "$remote_dir" "$image_tag" "$registry" "$commit_sha")
+    echo "Сервер: локальный компьютер $local_hostname"
+else
+    command -v ssh >/dev/null || {
+        echo "Не найдена команда: ssh" >&2
+        exit 1
+    }
+    printf -v remote_command 'bash -s -- %q %q %q %q %q' \
+        "$deploy_branch" "$remote_dir" "$image_tag" "$registry" "$commit_sha"
+    deployment_command=(
+        ssh -T -o BatchMode=yes -o ConnectTimeout=10
+        -o ServerAliveInterval=15 -o ServerAliveCountMax=2
+        "$deploy_server" "$remote_command"
+    )
+    echo "Сервер: SSH $deploy_server"
+fi
+
+remote_script=$(cat <<'REMOTE'
 set -Eeuo pipefail
 
 branch="$1"
-remote_dir="$2"
+remote_dir_input="$2"
+image_tag="$3"
+registry="$4"
+expected_sha="$5"
+stage_number=3
+stage_total=5
+current_stage="4. Получение контейнеров"
+last_completed_stage="3. Отправка push"
 
-emit_event() {
-    printf '__MTLINK_DEPLOY_EVENT__|%s|%s|%s\n' "$1" "$2" "$3"
-}
-
-run_step() {
+run_stage() {
     local label="$1"
     shift
-    local step_started=$SECONDS
-    local command_status=0
-
-    emit_event START "$label" ""
+    local started=$SECONDS
+    local status=0
+    stage_number=$((stage_number + 1))
+    current_stage="$label"
+    printf '\n[%d/%d] %s\n' "$stage_number" "$stage_total" "$label"
     if "$@"; then
-        emit_event SUCCESS "$label" "$((SECONDS - step_started))"
-        return 0
+        last_completed_stage="$label"
+        printf '[%d/%d] OK — %s (%d сек.)\n' \
+            "$stage_number" "$stage_total" "$label" "$((SECONDS - started))"
     else
-        command_status=$?
-        emit_event FAILURE "$label" "$command_status"
-        return "$command_status"
+        status=$?
+        printf '[%d/%d] FAIL — %s (код %d)\n' \
+            "$stage_number" "$stage_total" "$label" "$status" >&2
+        return "$status"
     fi
 }
 
-resolve_remote_dir() {
-    local path="$1"
+on_error() {
+    local status=$?
+    trap - ERR
+    echo "Ошибка на этапе: $current_stage (код $status)." >&2
+    echo "Последний успешный этап: $last_completed_stage." >&2
+    docker compose -f compose.yaml -f compose.deploy.yaml ps --all >&2 || true
+    exit "$status"
+}
+trap on_error ERR
 
-    case "$path" in
+resolve_remote_dir() {
+    case "$1" in
         "~") printf '%s\n' "$HOME" ;;
-        "~/"*) printf '%s/%s\n' "$HOME" "${path:2}" ;;
-        /*) printf '%s\n' "$path" ;;
+        "~/"*) printf '%s/%s\n' "$HOME" "${1:2}" ;;
+        /*) printf '%s\n' "$1" ;;
         *)
-            echo "Удалённый каталог должен быть абсолютным путём или начинаться с ~/." >&2
+            echo "Каталог должен быть абсолютным путём или начинаться с ~/." >&2
             return 2
             ;;
     esac
 }
 
-resolve_project_dir() {
-    remote_dir="$(resolve_remote_dir "$remote_dir")" || return $?
-
+fetch_containers() {
+    remote_dir="$(resolve_remote_dir "$remote_dir_input")" || return $?
     [[ -d "$remote_dir" ]] || {
         echo "Каталог проекта не найден: $remote_dir" >&2
         return 1
     }
-    [[ -f "$remote_dir/.env" && ! -L "$remote_dir/.env" ]] || {
-        echo "В $remote_dir должен находиться обычный файл .env." >&2
+    cd -- "$remote_dir" || return $?
+    [[ -f .env && ! -L .env ]] || {
+        echo "На сервере отсутствует обычный файл .env." >&2
         return 1
     }
-
-    for required_command in git docker curl flock; do
-        command -v "$required_command" >/dev/null || {
-            echo "Не найдена команда: $required_command" >&2
+    for command in git docker curl flock; do
+        command -v "$command" >/dev/null || {
+            echo "На сервере не найдена команда: $command" >&2
             return 1
         }
     done
-}
-
-validate_checkout() {
-    cd -- "$remote_dir" || return $?
-    git rev-parse --is-inside-work-tree >/dev/null || return $?
-    git check-ref-format --branch "$branch" >/dev/null || return $?
 
     origin_url="$(git remote get-url origin)" || return $?
     case "$origin_url" in
-        https://github.com/ogsvnv/mtlink|https://github.com/ogsvnv/mtlink.git|git@github.com:ogsvnv/mtlink.git|ssh://git@github.com/ogsvnv/mtlink.git)
-            ;;
+        https://github.com/ogsvnv/mtlink|https://github.com/ogsvnv/mtlink.git|git@github.com:ogsvnv/mtlink|git@github.com:ogsvnv/mtlink.git|ssh://git@github.com/ogsvnv/mtlink.git) ;;
         *)
-            echo "origin указывает не на ogsvnv/mtlink: $origin_url" >&2
+            echo "origin на сервере указывает не на ogsvnv/mtlink: $origin_url" >&2
             return 1
             ;;
     esac
-
     if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
-        echo "Рабочее дерево содержит незакоммиченные или неотслеживаемые изменения." >&2
+        echo "Рабочая копия на сервере содержит изменения; автоматический сброс запрещён." >&2
         git status --short >&2
         return 1
     fi
-}
 
-prepare_runtime() {
     git_dir="$(git rev-parse --absolute-git-dir)" || return $?
     exec 9>"$git_dir/mtlink-deploy.lock" || return $?
     flock -n 9 || {
@@ -343,145 +406,61 @@ prepare_runtime() {
         return 1
     }
 
-    docker info >/dev/null || return $?
-    docker compose version >/dev/null || return $?
-}
-
-update_source() {
-    git fetch --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch" || return $?
-
+    git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" || return $?
     if git show-ref --verify --quiet "refs/heads/$branch"; then
-        if ! git merge-base --is-ancestor "refs/heads/$branch" "refs/remotes/origin/$branch"; then
-            echo "Локальная ветка $branch опережает origin или разошлась с ним. Автоматический сброс запрещён." >&2
+        git merge-base --is-ancestor "refs/heads/$branch" "refs/remotes/origin/$branch" || {
+            echo "Локальная ветка $branch на сервере разошлась с origin." >&2
             return 1
-        fi
+        }
         git switch "$branch" || return $?
     else
         git switch --track --create "$branch" "origin/$branch" || return $?
     fi
-
     git pull --no-tags --no-rebase --ff-only origin "$branch" || return $?
-    deployed_sha="$(git rev-parse --short HEAD)" || return $?
-    echo "Исходный код обновлён: $branch ($deployed_sha)"
-}
 
-wait_for_service() {
-    local service="$1"
-    local container=""
-    local state=""
-    local health=""
+    actual_sha="$(git rev-parse HEAD)" || return $?
+    [[ "$actual_sha" == "$expected_sha" ]] || {
+        echo "Код на сервере ($actual_sha) не совпадает с образом ($expected_sha)." >&2
+        return 1
+    }
 
-    for ((attempt = 1; attempt <= 45; attempt++)); do
-        container="$(docker compose ps -q "$service" | head -n 1)"
-        if [[ -n "$container" ]]; then
-            state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || true)"
-            health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || true)"
-            if [[ "$state" == "running" && ( "$health" == "healthy" || "$health" == "none" ) ]]; then
-                echo "Сервис $service: $state ($health)"
-                return 0
-            fi
-        fi
-        sleep 2
-    done
-
-    echo "Сервис $service не перешёл в рабочее состояние." >&2
-    docker compose ps --all >&2
-    return 1
+    export MTLINK_REGISTRY="$registry"
+    export MTLINK_IMAGE_TAG="$image_tag"
+    compose=(docker compose -f compose.yaml -f compose.deploy.yaml)
+    docker info >/dev/null || return $?
+    "${compose[@]}" config --quiet || return $?
+    "${compose[@]}" pull backend frontend mt5-adapter
 }
 
 wait_for_http() {
     local url="$1"
     local attempts="$2"
-
     for ((attempt = 1; attempt <= attempts; attempt++)); do
-        if curl --fail --silent "$url" >/dev/null 2>&1; then
+        if curl --fail --silent --max-time 5 "$url" >/dev/null 2>&1; then
             echo "HTTP OK: $url"
             return 0
         fi
         sleep 2
     done
-
     echo "Сервис не ответил: $url" >&2
-    curl --fail --show-error "$url" >/dev/null || true
     return 1
 }
 
-show_summary() {
-    docker compose ps --all || return $?
-    deployed_sha="$(git rev-parse --short HEAD)" || return $?
-    echo "Деплой завершён: $branch ($deployed_sha)"
-    echo "Frontend: http://127.0.0.1:5173"
-    echo "Backend: http://127.0.0.1:8000"
-    echo "Миграции выполняются командой запуска backend из compose.yaml; автоматический откат БД не выполняется."
+start_containers() {
+    "${compose[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 180 || return $?
+    wait_for_http "http://127.0.0.1:8000/api/v1/ready/" 45 || return $?
+    wait_for_http "http://127.0.0.1:5173/" 30 || return $?
+    "${compose[@]}" ps --all || return $?
+    echo "Запущена версия $image_tag ($expected_sha)."
 }
 
-run_step "Каталог проекта и файл .env" resolve_project_dir
-run_step "Git remote и чистота рабочей копии" validate_checkout
-run_step "Блокировка деплоя и доступность Docker" prepare_runtime
-run_step "Обновление исходного кода ($branch)" update_source
-run_step "Проверка конфигурации Docker Compose" docker compose config --quiet
-run_step "Сборка Docker-образов" docker compose build
-run_step "Запуск Docker Compose" docker compose up -d --remove-orphans
-run_step "Готовность PostgreSQL" wait_for_service db
-run_step "Готовность MT5 Adapter" wait_for_service mt5-adapter
-run_step "Готовность Backend" wait_for_service backend
-run_step "Готовность Frontend" wait_for_service frontend
-run_step "Проверка готовности API" wait_for_http "http://127.0.0.1:8000/api/v1/ready/" 45
-run_step "Проверка HTTP Frontend" wait_for_http "http://127.0.0.1:5173/" 30
-run_step "Django system check" docker compose exec -T backend python manage.py check
-run_step "Итоговое состояние сервисов" show_summary
+run_stage "4. Получение контейнеров" fetch_containers
+run_stage "5. Запуск на сервере" start_containers
 REMOTE
 )
+remote_script="${remote_script}"
 
-remote_pid=$!
-while IFS= read -r output_line <&"$remote_fd" || [[ -n "$output_line" ]]; do
-    if [[ "$output_line" == "__MTLINK_DEPLOY_EVENT__|"* ]]; then
-        IFS='|' read -r event_prefix event_type event_label event_detail <<<"$output_line"
-        case "$event_type" in
-            START)
-                stop_spinner
-                stage_count=$((stage_count + 1))
-                current_stage="$event_label"
-                printf '[%02d/%02d] START %s\n' "$stage_count" "$stage_total" "$event_label" >&4
-                if [[ -n "$tty_device" ]]; then
-                    start_spinner "[$stage_count/$stage_total] $event_label"
-                else
-                    printf '[%02d/%02d] ... %s\n' "$stage_count" "$stage_total" "$event_label"
-                fi
-                ;;
-            SUCCESS)
-                stop_spinner
-                completed_steps=$((completed_steps + 1))
-                show_step_status SUCCESS "$stage_count" "$event_label" "$event_detail"
-                ;;
-            FAILURE)
-                stop_spinner
-                current_stage="$event_label"
-                show_step_status FAILURE "$stage_count" "$event_label" "$event_detail"
-                ;;
-        esac
-    else
-        stop_spinner
-        printf '%s\n' "$output_line"
-    fi
-done
-exec {remote_fd}<&-
-
-if wait "$remote_pid"; then
-    :
-else
-    remote_status=$?
-    exit "$remote_status"
-fi
-
-if (( completed_steps != stage_total )); then
-    current_stage="Проверка полноты этапов развёртывания"
-    echo "Получено этапов: $completed_steps из $stage_total; ожидалось $stage_total." >&2
-    exit 1
-fi
-
-if (( local_target )); then
-    echo "Локальный компьютер подтвердил успешный запуск MT Link."
-else
-    echo "Удалённый сервер подтвердил успешный запуск MT Link."
-fi
+current_stage="4. Получение контейнеров / 5. Запуск на сервере"
+printf '%s\n' "$remote_script" | "${deployment_command[@]}"
+stage_number=5
+last_completed_stage="5. Запуск на сервере"

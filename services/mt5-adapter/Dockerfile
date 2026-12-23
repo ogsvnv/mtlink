@@ -5,6 +5,8 @@ WORKDIR /src
 COPY . .
 RUN go mod tidy \
     && go mod verify \
+    && go test ./... \
+    && go vet ./... \
     && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/mt5-adapter .
 
 FROM alpine:3.21
