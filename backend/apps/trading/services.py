@@ -334,7 +334,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     account=account,
                     order=trade_request.order,
                 )
-            if result.status not in ("filled", "partially_filled"):
+            if result.status not in ("filled", "partially_filled", "placed"):
                 raise GatewayUnavailable(
                     "Gateway returned an unsupported execution status."
                 )
@@ -397,11 +397,12 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
         )
         return trade_request, True
 
-    trade_request.status = (
-        TradeRequest.Status.FILLED
-        if result.status == "filled"
-        else TradeRequest.Status.PARTIALLY_FILLED
-    )
+    if result.status == "filled":
+        trade_request.status = TradeRequest.Status.FILLED
+    elif result.status == "partially_filled":
+        trade_request.status = TradeRequest.Status.PARTIALLY_FILLED
+    else:
+        trade_request.status = TradeRequest.Status.PLACED
     trade_request.external_id = result.external_id
     trade_request.execution_details = result.details
     trade_request.completed_at = timezone.now()

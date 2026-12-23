@@ -723,6 +723,22 @@ func (s *apiServer) searchServers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+const mt5RetcodePlaced = 10008
+
+func normalizeTradeStatus(operation string, retcode int) (string, bool) {
+	if operation == "place_pending_order" && retcode == mt5RetcodePlaced {
+		return "placed", true
+	}
+	switch retcode {
+	case mtapi.RetcodeDone:
+		return "filled", true
+	case mtapi.RetcodeDonePartial:
+		return "partially_filled", true
+	default:
+		return "", false
+	}
+}
+
 func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 	var input tradeRequest
 	if err := decodeJSON(w, r, &input); err != nil {
@@ -951,13 +967,10 @@ func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 		writeTradeError(w, err)
 		return
 	}
-	if result.Retcode != mtapi.RetcodeDone && result.Retcode != mtapi.RetcodeDonePartial {
+status, accepted := normalizeTradeStatus(input.Operation, result.Retcode)
+	if !accepted {
 		writeError(w, http.StatusBadGateway, "invalid_trade_response", "MT5 returned an unsupported trade result")
 		return
-	}
-	status := "filled"
-	if result.Retcode == mtapi.RetcodeDonePartial {
-		status = "partially_filled"
 	}
 	writeJSON(w, http.StatusOK, tradeResponse{
 		Operation: input.Operation,

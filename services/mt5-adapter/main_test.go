@@ -164,6 +164,53 @@ func TestTradeEndpointValidatesRequestBeforeSessionLookup(t *testing.T) {
 	}
 }
 
+func TestNormalizeTradeStatus(t *testing.T) {
+	tests := []struct {
+		name      string
+		operation string
+		retcode   int
+		status    string
+		accepted  bool
+	}{
+		{
+			name: "pending order placed",
+			operation: "place_pending_order",
+			retcode: mt5RetcodePlaced,
+			status: "placed",
+			accepted: true,
+		},
+		{
+			name: "market order filled",
+			operation: "market_buy",
+			retcode: mtapi.RetcodeDone,
+			status: "filled",
+			accepted: true,
+		},
+		{
+			name: "partial close",
+			operation: "close_position",
+			retcode: mtapi.RetcodeDonePartial,
+			status: "partially_filled",
+			accepted: true,
+		},
+		{
+			name: "placed retcode is not market execution",
+			operation: "market_buy",
+			retcode: mt5RetcodePlaced,
+			accepted: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, accepted := normalizeTradeStatus(test.operation, test.retcode)
+			if status != test.status || accepted != test.accepted {
+				t.Fatalf("normalizeTradeStatus() = (%q, %t), want (%q, %t)", status, accepted, test.status, test.accepted)
+			}
+		})
+	}
+}
+
 func TestServerSearchRequiresCompanyQuery(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/v1/servers/search", nil)
 	request.Header.Set("Authorization", "Bearer test-internal-token")

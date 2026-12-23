@@ -615,7 +615,7 @@ class MT5Gateway:
             ) from None
 
         if not isinstance(result, dict) or result.get("status") not in (
-            "filled", "partially_filled"
+            "filled", "partially_filled", "placed"
         ):
             raise GatewayExecutionUnknown(
                 "MT5 returned an incomplete trade result. Reconcile account activity before retrying."
