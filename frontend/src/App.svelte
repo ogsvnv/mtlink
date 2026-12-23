@@ -123,6 +123,11 @@
     volume: string;
   };
 
+  type AccountTerminalPreferencesPayload = {
+    account_id: string;
+    active_symbols: string[] | null;
+  };
+
   type ListPayload<T> = {
     source: string;
     updated_at: string;
@@ -646,6 +651,25 @@
     });
   }
 
+  async function saveActiveSymbols(accountId: string, symbols: string[]): Promise<void> {
+    await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+    const csrfToken = readCookie("csrftoken");
+    if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+    const response = await fetch("/api/v1/accounts/" + accountId + "/preferences/", {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: JSON.stringify({ active_symbols: symbols }),
+    });
+    if (!response.ok) {
+      throw new Error(await describeFailedResponse(response, "сохранение списка активных символов"));
+    }
+  }
+
   async function loadActiveQuotes(accountId: string, symbols: string[]): Promise<void> {
     if (symbols.length === 0) { quotes = []; return; }
     const query = new URLSearchParams({ symbols: symbols.join(",") });
@@ -657,12 +681,25 @@
     quoteUpdatedAt = payload.updated_at;
   }
 
-  async function toggleActiveSymbol(symbol: string): Promise<void> {
-    if (!selectedAccountId) return;
-    const current = activeSymbolsByAccount[selectedAccountId] ?? [];
-    const next = current.includes(symbol) ? current.filter((item) => item !== symbol) : [...current, symbol];
-    if (next.length > 100) return;
-    activeSymbolsByAccount = { ...activeSymbolsByAccount, [selectedAccountId]: next };
+  async function toggleActiveSymbol(symbol: string): Promise<boolean> {
+    if (!selectedAccountId) return false;
+    const accountId = selectedAccountId;
+    const current = activeSymbolsByAccount[accountId] ?? [];
+    const next = current.includes(symbol)
+      ? current.filter((item) => item !== symbol)
+      : [...current, symbol];
+    if (next.length > 100) return false;
+
+    try {
+      await saveActiveSymbols(accountId, next);
+    } catch (error) {
+      marketError = error instanceof Error
+        ? error.message
+        : "Не удалось сохранить список активных символов на сервере.";
+      return false;
+    }
+
+    activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: next };
     persistTerminalPreferences();
     if (current.includes(symbol)) {
       chartTabs = chartTabs.filter((tab) => next.includes(tab.symbol));
@@ -683,16 +720,24 @@
       }
       persistTerminalPreferences();
     }
-    try { await loadActiveQuotes(selectedAccountId, next); }
-    catch (error) { marketError = error instanceof Error ? error.message : "Не удалось обновить котировки."; }
+    try {
+      await loadActiveQuotes(accountId, next);
+    } catch (error) {
+      marketError = error instanceof Error
+        ? error.message
+        : "Не удалось обновить котировки активных инструментов.";
+    }
+    return true;
   }
-
   function toggleSymbolGroup(path: string): void {
     collapsedSymbolGroups = { ...collapsedSymbolGroups, [path]: !collapsedSymbolGroups[path] };
   }
 
   async function selectSearchInstrument(symbol: string): Promise<void> {
-    if (!activeSymbols.includes(symbol)) await toggleActiveSymbol(symbol);
+    if (!activeSymbols.includes(symbol)) {
+      const saved = await toggleActiveSymbol(symbol);
+      if (!saved) return;
+    }
     openChartForSymbol(symbol);
     symbolSearchOpen = false;
     symbolSearch = "";
@@ -762,11 +807,28 @@
       deals = dealPayload.results;
       riskProfile = riskPayload;
       tradeRequests = tradePayload.slice(0, 10);
-      const nextActiveSymbols = resolveActiveSymbols(accountId, instruments);
+      const preferencesResponse = await fetch(
+        `/api/v1/accounts/${accountId}/preferences/`,
+        { credentials: "same-origin" },
+      );
+      if (!preferencesResponse.ok) {
+        throw new Error(await describeFailedResponse(preferencesResponse, "настройки Market Watch"));
+      }
+      const preferencesPayload = await preferencesResponse.json() as AccountTerminalPreferencesPayload;
+      const availableSymbols = new Set(instruments.map((instrument) => instrument.symbol));
+      const hasServerPreferences = Array.isArray(preferencesPayload.active_symbols);
+      const nextActiveSymbols = hasServerPreferences
+        ? preferencesPayload.active_symbols.filter((symbol) => availableSymbols.has(symbol)).slice(0, 100)
+        : resolveActiveSymbols(accountId, instruments);
+      if (
+        !hasServerPreferences
+        || JSON.stringify(nextActiveSymbols) !== JSON.stringify(preferencesPayload.active_symbols)
+      ) {
+        await saveActiveSymbols(accountId, nextActiveSymbols);
+      }
       await loadActiveQuotes(accountId, nextActiveSymbols);
       activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: nextActiveSymbols };
       persistTerminalPreferences();
-
       if (!activeSymbols.includes(selectedSymbol)) {
         selectedSymbol = activeSymbols[0] ?? "";
       }
