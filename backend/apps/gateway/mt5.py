@@ -437,6 +437,9 @@ class MT5Gateway:
             if item.get("specification_available"):
                 defaults["point"] = _decimal(item.get("point"))
                 defaults["contract_size"] = _decimal(item.get("contract_size"))
+                tick_size = _decimal(item.get("tick_size"))
+                if tick_size > 0:
+                    defaults["tick_size"] = tick_size
 
             raw_volume_limits = (
                 int(item.get("min_volume_raw") or 0),
@@ -758,6 +761,7 @@ class MT5Gateway:
         stop_loss,
         take_profit,
         request_id,
+        comment="",
     ):
         self._validate_account(account)
         if (
@@ -783,6 +787,7 @@ class MT5Gateway:
                 "take_profit": (
                     float(take_profit) if take_profit is not None else None
                 ),
+                "comment": comment,
                 "request_id": request_id,
             },
         )
@@ -799,6 +804,7 @@ class MT5Gateway:
         stop_loss,
         take_profit,
         request_id,
+        comment="",
     ):
         self._validate_account(account)
         type_map = {
@@ -830,6 +836,7 @@ class MT5Gateway:
                 "take_profit": (
                     float(take_profit) if take_profit is not None else None
                 ),
+                "comment": comment,
                 "request_id": request_id,
             },
         )

@@ -612,3 +612,13 @@ func TestSessionTimeOffsetsAreIsolatedByBrokerServer(t *testing.T) {
 		t.Fatalf("forgotten offset = %s, want default 0", got)
 	}
 }
+
+func TestNormalizeTradeComment(t *testing.T) {
+	if got := normalizeTradeComment("  manual entry  "); got != "manual entry" {
+		t.Fatalf("normalized comment = %q", got)
+	}
+	long := strings.Repeat("т", 40)
+	if got := normalizeTradeComment(long); len([]rune(got)) != 31 {
+		t.Fatalf("comment rune count = %d, want 31", len([]rune(got)))
+	}
+}

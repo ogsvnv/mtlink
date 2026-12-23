@@ -100,6 +100,56 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(request.order.external_id, "mt5-ticket-90001")
         self.assertEqual(request.order.status, Order.Status.PENDING)
 
+    def test_market_order_comment_is_stored_and_passed_to_gateway(self):
+        gateway = get_gateway(self.account)
+        with (
+            patch("apps.trading.services.get_gateway", return_value=gateway),
+            patch.object(
+                gateway,
+                "execute_market_order",
+                wraps=gateway.execute_market_order,
+            ) as execute_market_order,
+        ):
+            response = self.submit(
+                {
+                    "operation": "market_buy",
+                    "symbol": "EURUSD",
+                    "volume": "0.10",
+                    "comment": "manual entry",
+                },
+                key="manual-order-comment",
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["comment"], "manual entry")
+        self.assertEqual(
+            execute_market_order.call_args.kwargs["comment"],
+            "manual entry",
+        )
+
+    def test_comment_participates_in_idempotency_hash(self):
+        first = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+                "comment": "first",
+            },
+            key="comment-idempotency",
+        )
+        second = self.submit(
+            {
+                "operation": "market_buy",
+                "symbol": "EURUSD",
+                "volume": "0.10",
+                "comment": "second",
+            },
+            key="comment-idempotency",
+        )
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 409)
+
     def test_market_buy_creates_position_deal_and_audit_events(self):
         response = self.submit()
 

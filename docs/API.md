@@ -221,7 +221,7 @@ Demo Gateway генерирует воспроизводимые синтети�
 
 ### 3.5. Торговые команды и Risk Manager
 
-Реализованный DEMO-поднабор:
+Поддерживаемый поднабор торговых команд:
 
 | Метод | Endpoint | Назначение |
 |---|---|---|
@@ -232,7 +232,9 @@ Demo Gateway генерирует воспроизводимые синтети�
 | POST | /accounts/{account_id}/risk/halt/ | Заблокировать новые входы |
 | POST | /accounts/{account_id}/risk/resume/ | Снять блокировку новых входов |
 
-Поддерживаемые операции: market_buy, market_sell, close_position, place_pending_order, modify_pending_order и cancel_pending_order. Для отложенных заявок поддерживаются LIMIT и STOP; STOP_LIMIT пока не поддерживается, поскольку доменная модель не хранит отдельные trigger и limit prices. Отложенные заявки создаются, изменяются и отменяются через Demo Gateway; автоматическое срабатывание по котировкам пока не моделируется.
+Поддерживаемые операции: market_buy, market_sell, close_position, place_pending_order, modify_pending_order и cancel_pending_order. Для отложенных заявок поддерживаются LIMIT и STOP; STOP_LIMIT пока не поддерживается, поскольку доменная модель не хранит отдельные trigger и limit prices. Рыночные и отложенные заявки проходят через общий Risk Manager и Gateway: Demo Gateway симулирует исполнение, MT5 Gateway отправляет запрос через внутренний Go Adapter и штатные методы локального mtapi fork (Buy/Sell/BuyLimit/SellLimit/BuyStop/SellStop). Перед рыночной операцией адаптер подписывается на котировку символа; при неизвестном результате повторная отправка запрещена до сверки состояния счёта.
+
+Для нового ордера можно передать необязательное поле `comment` длиной до 31 символа. Оно сохраняется в Trade Request, входит в Idempotency-Key fingerprint и передаётся в MT5 как `TradeOptions.Comment`. Спецификация инструмента возвращает `min_volume`, `max_volume`, `volume_step` и `tick_size`, когда сервер MT5 предоставляет их; отсутствие спецификации не заменяет обязательную проверку объёма и цен на сервере.
 
 Для каждого POST торговой команды обязателен заголовок:
 
@@ -256,7 +258,8 @@ Content-Type: application/json
   "symbol": "EURUSD",
   "volume": "0.10",
   "stop_loss": "1.08000",
-  "take_profit": "1.09000"
+  "take_profit": "1.09000",
+  "comment": "manual entry"
 }
 ~~~
 

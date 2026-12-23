@@ -79,6 +79,12 @@
     display_name: string;
     group_path: string;
     digits: number;
+    point: string | null;
+    tick_size: string | null;
+    contract_size: string | null;
+    min_volume: string | null;
+    max_volume: string | null;
+    volume_step: string | null;
   };
 
   type Position = {
@@ -255,6 +261,10 @@
   let tradeVolume = $state("0.10");
   let tradeStopLoss = $state("");
   let tradeTakeProfit = $state("");
+  let newOrderOpen = $state(false);
+  let newOrderType = $state("market");
+  let newOrderPrice = $state("");
+  let newOrderComment = $state("");
   let pendingSide = $state("buy");
   let pendingOrderType = $state("limit");
   let pendingOrderPrice = $state("");
@@ -321,6 +331,21 @@
     [...new Map(accounts.map((account) => [account.broker.slug, account.broker] as const)).values()],
   );
   const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
+  const selectedInstrument = $derived(
+    instruments.find((item) => item.symbol === selectedSymbol),
+  );
+  const selectedQuote = $derived(
+    quotes.find((item) => item.symbol === selectedSymbol),
+  );
+  const newOrderDisabled = $derived(
+    !selectedAccountId
+    || !selectedSymbol
+    || !selectedQuote
+    || riskProfile === null
+    || !riskProfile.trading_enabled
+    || riskProfile.is_halted
+    || tradeSubmitting,
+  );
   const activeSymbols = $derived(activeSymbolsByAccount[selectedAccountId] ?? []);
   const activeWatchRows = $derived(activeSymbols.map((symbol) => ({
     symbol,
@@ -1307,6 +1332,7 @@
 
   function selectAccount(accountId: string): void {
     if (!accountId || accountId === selectedAccountId) return;
+    newOrderOpen = false;
     tradeMessage = "";
     tradeError = "";
     tradePendingKey = "";
@@ -1395,6 +1421,98 @@
     } finally {
       tradeSubmitting = false;
     }
+  }
+
+  function openNewOrder(): void {
+    tradeError = "";
+    tradeMessage = "";
+    tradeStopLoss = "";
+    tradeTakeProfit = "";
+    newOrderComment = "";
+    newOrderPrice = selectedQuote?.ask ?? "";
+    tradeVolume = selectedInstrument?.min_volume ?? tradeVolume;
+    newOrderType = "market";
+    newOrderOpen = true;
+  }
+
+  function handleNewOrderTypeChange(event: Event): void {
+    newOrderType = (event.currentTarget as HTMLSelectElement).value;
+    if (newOrderType === "market") return;
+
+    const tickSize = Number(
+      selectedInstrument?.tick_size
+      || selectedInstrument?.point
+      || 10 ** -(selectedInstrument?.digits ?? 5),
+    );
+    const digits = selectedInstrument?.digits ?? 5;
+    const isBuy = newOrderType.startsWith("buy");
+    const isLimit = newOrderType.endsWith("limit");
+    const basePrice = Number(isBuy ? selectedQuote?.ask : selectedQuote?.bid);
+    if (!Number.isFinite(tickSize) || tickSize <= 0 || !Number.isFinite(basePrice)) return;
+
+    const direction = isBuy === isLimit ? -1 : 1;
+    newOrderPrice = (basePrice + direction * tickSize).toFixed(digits);
+  }
+
+  function adjustNewOrderPrice(field: "sl" | "tp", direction: -1 | 1): void {
+    const tickSize = Number(
+      selectedInstrument?.tick_size
+      || selectedInstrument?.point
+      || 10 ** -(selectedInstrument?.digits ?? 5),
+    );
+    const isBuy = newOrderType === "market" || newOrderType.startsWith("buy");
+    const entryPrice = newOrderType === "market"
+      ? Number(isBuy ? selectedQuote?.ask : selectedQuote?.bid)
+      : Number(newOrderPrice);
+    if (!Number.isFinite(tickSize) || tickSize <= 0 || !Number.isFinite(entryPrice)) return;
+
+    const protectiveOffset = field === "sl"
+      ? (isBuy ? -tickSize : tickSize)
+      : (isBuy ? tickSize : -tickSize);
+    const nearestValidPrice = entryPrice + protectiveOffset;
+    const currentValue = Number(field === "sl" ? tradeStopLoss : tradeTakeProfit);
+    const basePrice = Number.isFinite(currentValue) && currentValue > 0
+      ? currentValue
+      : nearestValidPrice - direction * tickSize;
+    const digits = selectedInstrument?.digits ?? 5;
+    const nextPrice = (basePrice + direction * tickSize).toFixed(digits);
+    if (field === "sl") tradeStopLoss = nextPrice;
+    else tradeTakeProfit = nextPrice;
+  }
+
+  async function submitNewOrder(side?: "buy" | "sell"): Promise<void> {
+    if (!selectedSymbol) {
+      tradeError = "Выберите инструмент.";
+      return;
+    }
+    const common = {
+      symbol: selectedSymbol,
+      volume: tradeVolume,
+      ...(tradeStopLoss.trim() ? { stop_loss: tradeStopLoss.trim() } : {}),
+      ...(tradeTakeProfit.trim() ? { take_profit: tradeTakeProfit.trim() } : {}),
+      ...(newOrderComment.trim() ? { comment: newOrderComment.trim() } : {}),
+    };
+
+    if (newOrderType === "market") {
+      if (!side) return;
+      await submitTrade({
+        operation: side === "buy" ? "market_buy" : "market_sell",
+        ...common,
+      });
+      return;
+    }
+
+    if (!newOrderPrice.trim() || Number(newOrderPrice) <= 0) {
+      tradeError = "Укажите цену отложенного ордера.";
+      return;
+    }
+    await submitTrade({
+      operation: "place_pending_order",
+      ...common,
+      side: newOrderType.startsWith("buy") ? "buy" : "sell",
+      order_type: newOrderType.endsWith("limit") ? "limit" : "stop",
+      price: newOrderPrice.trim(),
+    });
   }
 
   async function submitMarketTrade(operation: "market_buy" | "market_sell"): Promise<void> {
@@ -1983,6 +2101,13 @@
               <button class:active={chartType === "bars"} onclick={() => setChartType("bars")}>Бары</button>
               <button class:active={chartType === "line"} onclick={() => setChartType("line")}>Линия</button>
             </div>
+            <button
+              class:active={newOrderOpen}
+              class="new-order-trigger"
+              type="button"
+              disabled={!selectedSymbol || !selectedQuote}
+              onclick={openNewOrder}
+            >New Order</button>
             {#if barsSynthetic}<span class="synthetic-badge chart-synthetic-indicator">DEMO · SYNTHETIC</span>{/if}
             <div class="chart-zoom">
               <button aria-label="Уменьшить масштаб" onclick={() => zoomChart(-0.2)} disabled={chartScale <= 0.6}>−</button>
@@ -1991,6 +2116,140 @@
             </div>
             <button class="secondary-button advisor-soon" disabled title="Каталог советников появится после реализации Strategy API">Советники · скоро</button>
           </div>
+          {#if newOrderOpen}
+            <button
+              class="new-order-scrim"
+              type="button"
+              aria-label="Закрыть форму нового ордера"
+              onclick={() => newOrderOpen = false}
+            ></button>
+          {/if}
+          <aside
+            class:open={newOrderOpen}
+            class="new-order-drawer"
+            aria-hidden={!newOrderOpen}
+          >
+            <div class="new-order-header">
+              <div>
+                <strong>New Order</strong>
+                <span>{selectedSymbol}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Закрыть форму"
+                onclick={() => newOrderOpen = false}
+              >×</button>
+            </div>
+            <label class="filter-field new-order-field">
+              <span>Тип исполнения</span>
+              <select bind:value={newOrderType} onchange={handleNewOrderTypeChange}>
+                <option value="market">Market Execution</option>
+                <option value="buy_limit">Buy Limit</option>
+                <option value="sell_limit">Sell Limit</option>
+                <option value="buy_stop">Buy Stop</option>
+                <option value="sell_stop">Sell Stop</option>
+              </select>
+            </label>
+            {#if newOrderType !== "market"}
+              <label class="filter-field new-order-field">
+                <span>Цена ордера</span>
+                <input
+                  type="number"
+                  inputmode="decimal"
+                  min="0"
+                  step={selectedInstrument?.tick_size ?? selectedInstrument?.point ?? "any"}
+                  bind:value={newOrderPrice}
+                />
+              </label>
+            {/if}
+            <label class="filter-field new-order-field">
+              <span>Volume</span>
+              <input
+                type="number"
+                min={selectedInstrument?.min_volume ?? undefined}
+                max={selectedInstrument?.max_volume ?? undefined}
+                step={selectedInstrument?.volume_step ?? "any"}
+                bind:value={tradeVolume}
+              />
+            </label>
+            {#if selectedInstrument?.min_volume && selectedInstrument?.max_volume && selectedInstrument?.volume_step}
+              <small class="new-order-hint">
+                Min {selectedInstrument.min_volume} · Max {selectedInstrument.max_volume} · Step {selectedInstrument.volume_step}
+              </small>
+            {:else}
+              <small class="new-order-hint">
+                Ограничения объёма не получены от сервера. Проверка будет выполнена Risk Manager.
+              </small>
+            {/if}
+            <div class="new-order-price-field">
+              <label for="new-order-stop-loss">Stop Loss</label>
+              <div class="new-order-stepper">
+                <button type="button" aria-label="Уменьшить Stop Loss" onclick={() => adjustNewOrderPrice("sl", -1)}>−</button>
+                <input
+                  id="new-order-stop-loss"
+                  type="number"
+                  inputmode="decimal"
+                  step={selectedInstrument?.tick_size ?? selectedInstrument?.point ?? "any"}
+                  bind:value={tradeStopLoss}
+                />
+                <button type="button" aria-label="Увеличить Stop Loss" onclick={() => adjustNewOrderPrice("sl", 1)}>+</button>
+              </div>
+            </div>
+            <div class="new-order-price-field">
+              <label for="new-order-take-profit">Take Profit</label>
+              <div class="new-order-stepper">
+                <button type="button" aria-label="Уменьшить Take Profit" onclick={() => adjustNewOrderPrice("tp", -1)}>−</button>
+                <input
+                  id="new-order-take-profit"
+                  type="number"
+                  inputmode="decimal"
+                  step={selectedInstrument?.tick_size ?? selectedInstrument?.point ?? "any"}
+                  bind:value={tradeTakeProfit}
+                />
+                <button type="button" aria-label="Увеличить Take Profit" onclick={() => adjustNewOrderPrice("tp", 1)}>+</button>
+              </div>
+            </div>
+            <label class="filter-field new-order-field">
+              <span>Comment</span>
+              <input type="text" maxlength="31" bind:value={newOrderComment} placeholder="Необязательно" />
+            </label>
+            {#if !riskProfile?.trading_enabled || riskProfile?.is_halted}
+              <p class="new-order-warning">
+                Торговля отключена или заблокирована профилем риска счёта.
+              </p>
+            {/if}
+            {#if tradeError}<p class="inline-error new-order-feedback">{tradeError}</p>{/if}
+            {#if tradeMessage}<p class="trade-message new-order-feedback">{tradeMessage}</p>{/if}
+            {#if newOrderType === "market"}
+              <div class="new-order-market-actions">
+                <div>
+                  <span>Bid · {selectedQuote?.bid ?? "—"}</span>
+                  <button
+                    class="trade-sell-button"
+                    type="button"
+                    disabled={newOrderDisabled}
+                    onclick={() => submitNewOrder("sell")}
+                  >SELL</button>
+                </div>
+                <div>
+                  <span>Ask · {selectedQuote?.ask ?? "—"}</span>
+                  <button
+                    class="trade-buy-button"
+                    type="button"
+                    disabled={newOrderDisabled}
+                    onclick={() => submitNewOrder("buy")}
+                  >BUY</button>
+                </div>
+              </div>
+            {:else}
+              <button
+                class="trade-buy-button new-order-place"
+                type="button"
+                disabled={newOrderDisabled}
+                onclick={() => submitNewOrder()}
+              >Place order</button>
+            {/if}
+          </aside>
           <article class="chart-card terminal-chart-card">
             {#if marketError}
               <div class="chart-empty inline-error">{marketError}</div>

@@ -190,6 +190,7 @@ class MT5GatewayTests(TestCase):
             "operation": "market_buy",
             "symbol": "EURUSD",
             "volume": 0.1,
+            "comment": "manual entry",
             "request_id": "test-request",
         }
         self.gateway.client.post.return_value = {

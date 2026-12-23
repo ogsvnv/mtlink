@@ -169,6 +169,7 @@ class DemoGateway:
         stop_loss: Decimal | None,
         take_profit: Decimal | None,
         request_id: str,
+        comment: str = "",
     ) -> GatewayExecutionResult:
         self._validate_account(account)
         if (
@@ -257,6 +258,7 @@ class DemoGateway:
         stop_loss: Decimal | None,
         take_profit: Decimal | None,
         request_id: str,
+        comment: str = "",
     ) -> GatewayExecutionResult:
         self._validate_account(account)
         if (

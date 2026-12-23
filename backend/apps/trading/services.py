@@ -46,6 +46,7 @@ def _payload_hash(account, payload):
         "volume": _canonical_decimal(payload.get("volume")),
         "stop_loss": _canonical_decimal(payload.get("stop_loss")),
         "take_profit": _canonical_decimal(payload.get("take_profit")),
+        "comment": payload.get("comment", ""),
         "stop_loss_provided": "stop_loss" in payload,
         "take_profit_provided": "take_profit" in payload,
     }
@@ -145,6 +146,7 @@ def _get_or_create_idempotent_request(
         volume=volume,
         stop_loss=stop_loss,
         take_profit=take_profit,
+        comment=payload.get("comment", ""),
         idempotency_key=idempotency_key,
         payload_hash=payload_hash,
     )
@@ -307,6 +309,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     stop_loss=trade_request.stop_loss,
                     take_profit=trade_request.take_profit,
                     request_id=str(trade_request.pk),
+                    comment=trade_request.comment,
                 )
             elif operation == TradeRequest.Operation.PLACE_PENDING_ORDER:
                 result = gateway.place_pending_order(
@@ -319,6 +322,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     stop_loss=trade_request.stop_loss,
                     take_profit=trade_request.take_profit,
                     request_id=str(trade_request.pk),
+                    comment=trade_request.comment,
                 )
             elif operation == TradeRequest.Operation.MODIFY_PENDING_ORDER:
                 result = gateway.modify_pending_order(

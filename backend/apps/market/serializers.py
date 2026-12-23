@@ -31,6 +31,7 @@ class TradingInstrumentSerializer(serializers.ModelSerializer):
             "quote_currency",
             "digits",
             "point",
+            "tick_size",
             "contract_size",
             "min_volume",
             "max_volume",
