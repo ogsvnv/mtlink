@@ -499,7 +499,7 @@ class MT5GatewayTests(TestCase):
                 "server": "AlfaForex-Demo-2",
                 "profile_key": "alfa-forex",
                 "ws_host": "",
-                "tls_server_name": "",
+                "tls_server_name": "trade.alfaforex.ru",
                 "server_time_offset_seconds": 0,
             },
         )
