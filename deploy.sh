@@ -80,10 +80,10 @@ show_step_status() {
         else
             printf '%s\n' "$plain" >"$tty_device"
         fi
+        printf '%s\n' "$plain" >&4
     else
         printf '%s\n' "$plain"
     fi
-    printf '%s\n' "$plain" >&4
 }
 
 finish_deploy() {
@@ -99,7 +99,7 @@ finish_deploy() {
         echo "Развёртывание отменено пользователем."
     elif [[ "$exit_code" -eq 0 ]]; then
         echo "DEPLOYMENT SUCCESSFUL"
-        printf 'Этапы: %d/%d завершены успешно.\\n' "$completed_steps" "$stage_total"
+        printf 'Этапы: %d/%d завершены успешно.\n' "$completed_steps" "$stage_total"
         echo "Ветка: $deploy_branch"
         echo "Сервер: $deploy_server"
         echo "Каталог: $remote_dir"
@@ -111,7 +111,7 @@ finish_deploy() {
         echo "Успешно завершено этапов: $completed_steps из $stage_total"
         echo "Код ошибки: $exit_code"
     fi
-    printf 'Общее время: %d мин %d сек.\\n' "$((elapsed / 60))" "$((elapsed % 60))"
+    printf 'Общее время: %d мин %d сек.\n' "$((elapsed / 60))" "$((elapsed % 60))"
     echo "Лог: $deploy_log"
     echo "============================================================"
     exit "$exit_code"
@@ -245,7 +245,7 @@ elif [[ "${MTLINK_DEPLOY_CONFIRM:-}" != "yes" ]]; then
 fi
 
 current_stage="Подключение к целевому серверу"
-printf 'Запуск этапов развёртывания: %d\\n' "$stage_total"
+printf 'Запуск этапов развёртывания: %d\n' "$stage_total"
 
 exec {remote_fd}< <("${deployment_command[@]}" <<'REMOTE'
 set -Eeuo pipefail
@@ -254,7 +254,7 @@ branch="$1"
 remote_dir="$2"
 
 emit_event() {
-    printf '__MTLINK_DEPLOY_EVENT__|%s|%s|%s\\n' "$1" "$2" "$3"
+    printf '__MTLINK_DEPLOY_EVENT__|%s|%s|%s\n' "$1" "$2" "$3"
 }
 
 run_step() {
@@ -431,11 +431,11 @@ while IFS= read -r output_line <&"$remote_fd" || [[ -n "$output_line" ]]; do
                 stop_spinner
                 stage_count=$((stage_count + 1))
                 current_stage="$event_label"
-                printf '[%02d/%02d] START %s\\n' "$stage_count" "$stage_total" "$event_label" >&4
+                printf '[%02d/%02d] START %s\n' "$stage_count" "$stage_total" "$event_label" >&4
                 if [[ -n "$tty_device" ]]; then
                     start_spinner "[$stage_count/$stage_total] $event_label"
                 else
-                    printf '[%02d/%02d] ... %s\\n' "$stage_count" "$stage_total" "$event_label"
+                    printf '[%02d/%02d] ... %s\n' "$stage_count" "$stage_total" "$event_label"
                 fi
                 ;;
             SUCCESS)
@@ -451,7 +451,7 @@ while IFS= read -r output_line <&"$remote_fd" || [[ -n "$output_line" ]]; do
         esac
     else
         stop_spinner
-        printf '%s\\n' "$output_line"
+        printf '%s\n' "$output_line"
     fi
 done
 exec {remote_fd}<&-
