@@ -91,6 +91,7 @@ type session interface {
 	Orders(ctx context.Context) ([]mtapi.Order, error)
 	Deals(ctx context.Context, from, to time.Time) ([]mtapi.Deal, error)
 	OnReconnect(fn func())
+	OnTrade(fn func(mtapi.TradeEvent))
 	Close() error
 }
 
@@ -116,8 +117,11 @@ type Worker struct {
 	since          time.Time
 	connectedSince time.Time
 	lastErr        string
-	reconnects     int
-	client         session
+	reconnects         int
+	everConnected      bool
+	onReconnectHandler func()
+	onTradeHandler     func(mtapi.TradeEvent)
+	client             session
 	realClient     *mtapi.Client
 	authFailed     bool
 	closed         bool
@@ -155,6 +159,25 @@ func (w *Worker) Client() *mtapi.Client {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.realClient
+}
+
+// OnTrade registers a non-blocking observer for trade callbacks on the current
+// session and every replacement session.
+func (w *Worker) OnTrade(fn func(mtapi.TradeEvent)) {
+	w.mu.Lock()
+	w.onTradeHandler = fn
+	current := w.client
+	w.mu.Unlock()
+	if current != nil {
+		current.OnTrade(fn)
+	}
+}
+
+// OnReconnect registers an observer invoked after the worker reconnects.
+func (w *Worker) OnReconnect(fn func()) {
+	w.mu.Lock()
+	w.onReconnectHandler = fn
+	w.mu.Unlock()
 }
 
 // Account returns the account state from the live session.
@@ -309,12 +332,23 @@ func (w *Worker) maintain() {
 			return
 		}
 		if err == nil {
+			reconnected := w.everConnected
+			w.everConnected = true
+			if reconnected {
+				w.reconnects++
+			}
 			w.client = sess
 			w.realClient = real
+			tradeHandler := w.onTradeHandler
+			reconnectHandler := w.onReconnectHandler
 			w.setStateLocked(StateConnected, "")
 			w.mu.Unlock()
 			sess.OnReconnect(w.onReconnect)
+			sess.OnTrade(tradeHandler)
 			w.finishFirst(nil)
+			if reconnected && reconnectHandler != nil {
+				reconnectHandler()
+			}
 			backoff = time.Second
 			continue
 		}
@@ -354,12 +388,17 @@ func (w *Worker) finishFirst(err error) {
 
 func (w *Worker) onReconnect() {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed || w.client == nil {
+		w.mu.Unlock()
 		return
 	}
 	w.reconnects++
 	w.setStateLocked(StateConnected, "")
+	handler := w.onReconnectHandler
+	w.mu.Unlock()
+	if handler != nil {
+		handler()
+	}
 }
 
 // awaitClient waits until a live session exists, honouring ctx, and

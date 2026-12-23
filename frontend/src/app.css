@@ -602,6 +602,23 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .terminal-history-filters strong { color: #e5edf7; font-size: 12px; }
 .terminal-history-filters span { color: #7889a1; font-size: 9px; }
 .terminal-history-filters .filter-field { min-width: 130px; }
+.terminal-journal-toolbar { display: flex; align-items: end; gap: 12px; margin-bottom: 12px; }
+.terminal-journal-toolbar .terminal-history-filters { flex: 1; margin-bottom: 0; }
+.terminal-journal-toolbar .filter-field { min-width: 110px; }
+.journal-table-wrap { max-height: 390px; overflow: auto; }
+.journal-table { min-width: 900px; }
+.journal-table td { vertical-align: top; }
+.journal-event-cell { min-width: 320px; text-align: left !important; white-space: normal !important; }
+.journal-event-cell strong { display: block; color: #dce5f0; font-size: 10px; }
+.journal-event-cell p { margin: 4px 0; color: #9eafc5; font-size: 10px; line-height: 1.5; }
+.journal-event-cell details { margin-top: 5px; color: #8292a9; font-size: 9px; }
+.journal-event-cell summary { cursor: pointer; }
+.journal-event-cell pre { max-width: 420px; overflow: auto; margin: 6px 0 0; padding: 8px; border-radius: 5px; background: rgba(5,12,22,.55); color: #9fb3ca; font-size: 9px; }
+.journal-level { display: inline-block; padding: 3px 6px; border-radius: 4px; background: rgba(125,145,170,.12); color: #a7b5c8; font-size: 8px; white-space: nowrap; }
+.journal-level-warning { background: rgba(224,167,76,.12); color: #e8bd78; }
+.journal-level-error, .journal-level-critical { background: rgba(222,94,105,.14); color: #ef8991; }
+.journal-level-info { background: rgba(84,212,178,.09); color: #80dbc2; }
+.journal-load-more { display: flex; justify-content: center; padding-top: 12px; }
 .terminal-placeholder { display: flex; min-height: 205px; flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; }
 .terminal-placeholder-icon { display: grid; width: 44px; height: 44px; place-items: center; margin-bottom: 13px; border: 1px solid rgba(84,212,178,.22); border-radius: 12px; background: rgba(84,212,178,.07); color: #78ddbf; font-size: 22px; }
 .terminal-placeholder strong { color: #dce5f0; font-size: 12px; }
@@ -658,6 +675,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .terminal-dock-content { max-height: 480px; padding: 10px 9px; }
   .terminal-dock-content .trade-controls, .terminal-dock-content .pending-order-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .terminal-history-filters { align-items: stretch; flex-wrap: wrap; }
+  .terminal-journal-toolbar { align-items: stretch; flex-direction: column; }
   .terminal-history-filters > div { flex-basis: 100%; }
   .terminal-history-filters .filter-field { min-width: calc(50% - 8px); flex: 1; }
   .terminal-onboarding { min-height: 340px; padding: 26px 20px; }

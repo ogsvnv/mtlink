@@ -17,6 +17,7 @@
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `MT5_ADAPTER_API_TOKEN` | yes | — | Bearer token for all private API routes |
+| `MTLINK_JOURNAL_URL` | no | empty | Internal Django base URL for forwarding MT5 trade and reconnect events to Journal |
 | `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
 | `MT5_WS_HOST` | no | empty | Legacy adapter-wide fallback; configure the endpoint per broker server in Django instead |
 | `MT5_SERVER_TIME_OFFSET` | no | `0s` | Legacy adapter-wide fallback; configure server time per broker server in Django instead |
@@ -91,6 +92,7 @@ All routes except `GET /healthz` require the Bearer token. JSON errors have the 
 ```json
 {
   "login": 12345678,
+  "account_id": "<Django TradingAccount UUID>",
   "password": "<secret>",
   "server": "<broker MT5 server name>",
   "profile_key": "broker-slug"
@@ -106,7 +108,7 @@ curl -X POST http://mt5-adapter:8081/v1/sessions \
   --data '{"login":12345678,"password":"<secret>","server":"<server>"}'
 ```
 
-Direct adapter sessions without `profile_key` are unique by (login, server). Django-managed sessions use a separate worker pool per broker profile and are unique by (profile_key, login, server). The profile key is an adapter-side namespace only; the original server name is passed unchanged to MT5. To change credentials, close the existing session first, then open it again. If the initial connection attempt fails, the adapter logs a safe diagnostic category and removes the failed worker so a later user retry starts a fresh connection.
+Direct adapter sessions without `profile_key` are unique by (login, server). Django-managed sessions include `account_id`, use a separate worker pool per broker profile and are unique by (profile_key, login, server). The account UUID links trade callbacks and reconnect events to the owning user's Journal. The profile key is an adapter-side namespace only; the original server name is passed unchanged to MT5. To change credentials, close the existing session first, then open it again. If the initial connection attempt fails, the adapter logs a safe diagnostic category and removes the failed worker so a later user retry starts a fresh connection.
 
 ### Read data
 
@@ -150,3 +152,8 @@ CGO_ENABLED=0 go build ./...
 ```
 
 No live broker credentials or connectivity checks are used in CI.
+
+
+## Journal event forwarding
+
+When `MTLINK_JOURNAL_URL` is configured, the adapter subscribes to MT5 trade callbacks for sessions opened with an `account_id`. Order opening, deal execution and successful reconnect callbacks are queued without blocking the MT5 receive loop and forwarded to Django at `POST /api/v1/internal/accounts/{account_id}/journal-events/` using the adapter Bearer token. Failed network/5xx deliveries are retried with bounded exponential backoff; the in-memory queue is bounded and does not survive adapter process restarts. Session requests created outside Django may omit `account_id` and will not be linked to a user Journal.

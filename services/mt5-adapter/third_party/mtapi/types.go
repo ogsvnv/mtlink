@@ -187,17 +187,29 @@ type TradeResult struct {
 	Comment   string
 }
 
+// Trade action values from the Op record embedded in command-19 events.
+const (
+	TradeActionInstant  = 2
+	TradeActionMarket   = 3
+	TradeActionExchange = 4
+	TradeActionPending  = 5
+)
+
 // TradeEvent is a trade execution report pushed by the server
 // (command 19). It carries the same fields as TradeResult.
 type TradeEvent struct {
-	Retcode   int
-	Deal      int64
-	Order     int64
-	Position  int64
-	Volume    float64 // lots
-	RawVolume int64
-	Price     float64
-	Comment   string
+	Symbol        string
+	TradeAction   int
+	Type          int
+	TradePosition int64
+	Retcode       int
+	Deal          int64
+	Order         int64
+	Position      int64
+	Volume        float64 // lots
+	RawVolume     int64
+	Price         float64
+	Comment       string
 }
 
 // SymbolSpec is a full symbol specification pushed by the server

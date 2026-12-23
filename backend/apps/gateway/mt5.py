@@ -8,8 +8,8 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from django.conf import settings
-from django.db import transaction
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
@@ -223,6 +223,7 @@ class MT5Gateway:
                     "/v1/sessions",
                     {
                         "login": login,
+                        "account_id": str(account.pk),
                         "password": password,
                         "server": account.server,
                         "profile_key": account.broker.slug,
