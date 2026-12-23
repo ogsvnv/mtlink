@@ -38,6 +38,7 @@ type apiServer struct {
 	directory             *mtapi.DirectoryCache
 	tlsServerName         string
 	tlsInsecureSkipVerify bool
+	serverTimeOffset      time.Duration
 	mu                    sync.Mutex
 	connecting            map[workers.Key]struct{}
 	symbolCacheMu         sync.Mutex
@@ -189,12 +190,17 @@ func main() {
 	if err != nil && strings.TrimSpace(os.Getenv("MT5_TLS_INSECURE_SKIP_VERIFY")) != "" {
 		log.Fatalf("MT5_TLS_INSECURE_SKIP_VERIFY must be a boolean: %v", err)
 	}
+	serverTimeOffset, err := configuredMT5ServerTimeOffset()
+	if err != nil {
+		log.Fatalf("invalid MT5_SERVER_TIME_OFFSET: %v", err)
+	}
 	handler := newHandler(
 		token,
 		pool,
 		mtapi.NewDirectoryCache(24*time.Hour),
 		strings.TrimSpace(os.Getenv("MT5_TLS_SERVER_NAME")),
 		tlsInsecureSkipVerify,
+		serverTimeOffset,
 	)
 	server := &http.Server{
 		Addr:              addr,
@@ -227,12 +233,14 @@ func newHandler(
 	directory *mtapi.DirectoryCache,
 	tlsServerName string,
 	tlsInsecureSkipVerify bool,
+	serverTimeOffset time.Duration,
 ) http.Handler {
 	api := &apiServer{
 		pool:                  pool,
 		directory:             directory,
 		tlsServerName:         tlsServerName,
 		tlsInsecureSkipVerify: tlsInsecureSkipVerify,
+		serverTimeOffset:      serverTimeOffset,
 		connecting:            make(map[workers.Key]struct{}),
 		symbolCaches:          make(map[workers.Key]*symbolCache),
 	}
@@ -533,17 +541,17 @@ func (s *apiServer) quotes(w http.ResponseWriter, r *http.Request) {
 		writeBrokerError(w, err)
 		return
 	}
-	if len(quotes) != len(names) {
-		writeError(w, http.StatusBadGateway, "quotes_incomplete", "the broker did not return quotes for every requested symbol")
-		return
-	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": quoteResponses(names, quotes),
+	})
+}
 
-	result := make([]quoteResponse, 0, len(names))
+func quoteResponses(names []string, quotes map[string]mtapi.Quote) []quoteResponse {
+	result := make([]quoteResponse, 0, len(quotes))
 	for _, name := range names {
 		quote, exists := quotes[name]
 		if !exists {
-			writeError(w, http.StatusBadGateway, "quotes_incomplete", "the broker did not return quotes for every requested symbol")
-			return
+			continue
 		}
 		result = append(result, quoteResponse{
 			Symbol: quote.Symbol,
@@ -552,7 +560,7 @@ func (s *apiServer) quotes(w http.ResponseWriter, r *http.Request) {
 			Time:   quote.Time,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+	return result
 }
 
 func (s *apiServer) quote(w http.ResponseWriter, r *http.Request) {
@@ -610,7 +618,7 @@ func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {
 			Swap:       position.Swap,
 			Commission: position.Commission,
 			Comment:    position.Comment,
-			OpenedAt:   position.Time,
+			OpenedAt:   brokerServerTimeToUTC(position.Time, s.serverTimeOffset),
 			Magic:      position.Magic,
 		})
 	}
@@ -667,7 +675,9 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := requestContext(r)
 	defer cancel()
-	deals, err := worker.Deals(ctx, from, to)
+	serverFrom := utcToBrokerServerTime(from, s.serverTimeOffset)
+	serverTo := utcToBrokerServerTime(to, s.serverTimeOffset)
+	deals, err := worker.Deals(ctx, serverFrom, serverTo)
 	if err != nil {
 		writeBrokerError(w, err)
 		return
@@ -687,7 +697,7 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 			Commission: deal.Commission,
 			Swap:       deal.Swap,
 			Comment:    deal.Comment,
-			ExecutedAt: deal.Time,
+			ExecutedAt: brokerServerTimeToUTC(deal.Time, s.serverTimeOffset),
 			Magic:      deal.Magic,
 		})
 	}
@@ -730,7 +740,7 @@ func (s *apiServer) candles(w http.ResponseWriter, r *http.Request) {
 	result := make([]candleResponse, 0, len(candles))
 	for _, candle := range candles {
 		result = append(result, candleResponse{
-			Time:       candle.Time,
+			Time:       brokerServerTimeToUTC(candle.Time, s.serverTimeOffset),
 			Open:       candle.Open,
 			High:       candle.High,
 			Low:        candle.Low,
@@ -968,4 +978,33 @@ func newTLSConfig(serverName string, insecureSkipVerify bool) *tls.Config {
 		ServerName:         serverName,
 		InsecureSkipVerify: insecureSkipVerify,
 	}
+}
+
+func configuredMT5ServerTimeOffset() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv("MT5_SERVER_TIME_OFFSET"))
+	if raw == "" {
+		return 0, nil
+	}
+	offset, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("must be a Go duration such as 3h: %w", err)
+	}
+	if offset < -14*time.Hour || offset > 14*time.Hour {
+		return 0, errors.New("must be between -14h and 14h")
+	}
+	return offset, nil
+}
+
+func utcToBrokerServerTime(value time.Time, offset time.Duration) time.Time {
+	if value.IsZero() {
+		return value
+	}
+	return value.Add(offset)
+}
+
+func brokerServerTimeToUTC(value time.Time, offset time.Duration) time.Time {
+	if value.IsZero() {
+		return value
+	}
+	return value.Add(-offset).UTC()
 }

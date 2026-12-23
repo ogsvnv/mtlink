@@ -356,11 +356,11 @@ class MT5Gateway:
             for instrument in batch:
                 item = by_symbol.get(instrument.symbol)
                 if item is None:
-                    raise GatewayUnavailable("MT5 quote response is incomplete.")
+                    continue
                 bid = _decimal(item.get("bid"))
                 ask = _decimal(item.get("ask"))
                 if bid <= 0 or ask < bid:
-                    raise GatewayUnavailable("MT5 returned an invalid quote.")
+                    continue
                 quote, _ = Quote.objects.update_or_create(
                     account=account,
                     instrument=instrument,
@@ -520,11 +520,15 @@ class MT5Gateway:
         entry_map = {
             "in": Deal.EntryType.IN,
             "out": Deal.EntryType.OUT,
-            "inout": Deal.EntryType.INOUT,
+            "entry_2": Deal.EntryType.INOUT,
+            "entry_3": Deal.EntryType.OUT,
         }
         for item in data.get("results", []):
-            instrument = instruments.get(item.get("symbol"))
+            if not item.get("symbol"):
+                continue
+
             side = item.get("side")
+            instrument = instruments.get(item.get("symbol"))
             entry_type = entry_map.get(item.get("entry"))
             if (
                 instrument is None
