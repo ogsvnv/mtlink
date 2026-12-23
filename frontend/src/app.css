@@ -548,6 +548,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .chart-range .filter-field { min-width: 125px; }
 .chart-range .filter-field input { min-height: 30px; }
 .chart-range .secondary-button { min-height: 30px; font-size: 9px; }
+.chart-range-limit-note { align-self: center; color: #b9a16f; font-size: 9px; }
 .terminal-chart-card { margin-top: 5px; padding: 7px 4px 9px; border: 0; background: #0d1728; }
 .terminal-chart-card .chart-scroll { min-height: 240px; }
 .terminal-chart-card .candlestick-chart { max-width: none; }
