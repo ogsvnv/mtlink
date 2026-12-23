@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>MT Link</title>
+  <rect width="64" height="64" rx="15" fill="#08284C"/>
+  <g fill="none" stroke-linecap="round" stroke-width="6">
+    <rect x="5" y="28" width="29" height="16" rx="8"
+      transform="rotate(-45 19.5 36)" stroke="#FFFFFF"/>
+    <rect x="23" y="12" width="29" height="16" rx="8"
+      transform="rotate(-45 37.5 20)" stroke="#12D6CE"/>
+  </g>
+  <g fill="#12D6CE">
+    <rect x="40" y="47" width="4.5" height="9" rx="1"/>
+    <rect x="47" y="41" width="4.5" height="15" rx="1"/>
+    <rect x="54" y="33" width="4.5" height="23" rx="1"/>
+  </g>
+</svg>
