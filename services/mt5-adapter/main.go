@@ -36,9 +36,12 @@ const (
 type apiServer struct {
 	pool                  *workers.Pool
 	directory             *mtapi.DirectoryCache
+	defaultWSHost         string
 	tlsServerName         string
 	tlsInsecureSkipVerify bool
 	serverTimeOffset      time.Duration
+	sessionOffsetsMu      sync.RWMutex
+	sessionOffsets        map[workers.Key]time.Duration
 	mu                    sync.Mutex
 	connecting            map[workers.Key]struct{}
 	symbolCacheMu         sync.Mutex
@@ -66,9 +69,12 @@ type errorResponse struct {
 }
 
 type connectRequest struct {
-	Login    uint64 `json:"login"`
-	Password string `json:"password"`
-	Server   string `json:"server"`
+	Login                   uint64  `json:"login"`
+	Password                string  `json:"password"`
+	Server                  string  `json:"server"`
+	WSHost                  *string `json:"ws_host"`
+	TLSServerName           *string `json:"tls_server_name"`
+	ServerTimeOffsetSeconds *int64  `json:"server_time_offset_seconds"`
 }
 
 type sessionResponse struct {
@@ -198,6 +204,7 @@ func main() {
 		token,
 		pool,
 		mtapi.NewDirectoryCache(24*time.Hour),
+		configuredMT5Host(),
 		strings.TrimSpace(os.Getenv("MT5_TLS_SERVER_NAME")),
 		tlsInsecureSkipVerify,
 		serverTimeOffset,
@@ -231,6 +238,7 @@ func newHandler(
 	token string,
 	pool *workers.Pool,
 	directory *mtapi.DirectoryCache,
+	defaultWSHost string,
 	tlsServerName string,
 	tlsInsecureSkipVerify bool,
 	serverTimeOffset time.Duration,
@@ -238,9 +246,11 @@ func newHandler(
 	api := &apiServer{
 		pool:                  pool,
 		directory:             directory,
+		defaultWSHost:         defaultWSHost,
 		tlsServerName:         tlsServerName,
 		tlsInsecureSkipVerify: tlsInsecureSkipVerify,
 		serverTimeOffset:      serverTimeOffset,
+		sessionOffsets:        make(map[workers.Key]time.Duration),
 		connecting:            make(map[workers.Key]struct{}),
 		symbolCaches:          make(map[workers.Key]*symbolCache),
 	}
@@ -314,6 +324,23 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := workers.Key{Login: input.Login, Server: input.Server}
+	wsHost := s.defaultWSHost
+	if input.WSHost != nil {
+		wsHost = strings.TrimSpace(*input.WSHost)
+	}
+	tlsServerName := s.tlsServerName
+	if input.TLSServerName != nil {
+		tlsServerName = strings.TrimSpace(*input.TLSServerName)
+	}
+	serverTimeOffset := s.serverTimeOffset
+	if input.ServerTimeOffsetSeconds != nil {
+		seconds := *input.ServerTimeOffsetSeconds
+		if seconds < -14*60*60 || seconds > 14*60*60 {
+			writeError(w, http.StatusBadRequest, "invalid_server_time_offset", "server time offset must be between -14 and 14 hours")
+			return
+		}
+		serverTimeOffset = time.Duration(seconds) * time.Second
+	}
 	s.mu.Lock()
 	if _, pending := s.connecting[key]; pending {
 		s.mu.Unlock()
@@ -342,11 +369,11 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		Login:         input.Login,
 		Password:      input.Password,
 		Server:        input.Server,
-		Host:          configuredMT5Host(),
+		Host:          wsHost,
 		Timeout:       10 * time.Second,
 		AutoReconnect: true,
 		Directory:     s.directory,
-		TLSConfig:     newTLSConfig(s.tlsServerName, s.tlsInsecureSkipVerify),
+		TLSConfig:     newTLSConfig(tlsServerName, s.tlsInsecureSkipVerify),
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), connectTimeout)
@@ -354,7 +381,7 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	worker, err := s.pool.GetOrStart(ctx, cfg)
 	if err != nil {
 		code, message := connectionDiagnostic(err)
-		s.pool.Stop(workers.Key{Login: input.Login, Server: input.Server})
+		s.pool.Stop(key)
 		log.Printf("MT5 connection failed: login=%d server=%q code=%s", input.Login, input.Server, code)
 		status := http.StatusBadGateway
 		if code == "broker_auth_failed" {
@@ -363,6 +390,7 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, code, message)
 		return
 	}
+	s.setSessionTimeOffset(key, serverTimeOffset)
 	writeJSON(w, http.StatusCreated, toSessionResponse(worker.Status()))
 }
 
@@ -376,6 +404,7 @@ func (s *apiServer) disconnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.forgetSymbols(key)
+	s.forgetSessionTimeOffset(key)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -491,6 +520,27 @@ func (s *apiServer) cachedSymbols(
 		}
 	}
 	return result, nil
+}
+
+func (s *apiServer) setSessionTimeOffset(key workers.Key, offset time.Duration) {
+	s.sessionOffsetsMu.Lock()
+	s.sessionOffsets[key] = offset
+	s.sessionOffsetsMu.Unlock()
+}
+
+func (s *apiServer) sessionTimeOffset(key workers.Key) time.Duration {
+	s.sessionOffsetsMu.RLock()
+	defer s.sessionOffsetsMu.RUnlock()
+	if offset, exists := s.sessionOffsets[key]; exists {
+		return offset
+	}
+	return s.serverTimeOffset
+}
+
+func (s *apiServer) forgetSessionTimeOffset(key workers.Key) {
+	s.sessionOffsetsMu.Lock()
+	delete(s.sessionOffsets, key)
+	s.sessionOffsetsMu.Unlock()
 }
 
 func (s *apiServer) forgetSymbols(key workers.Key) {
@@ -618,7 +668,7 @@ func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {
 			Swap:       position.Swap,
 			Commission: position.Commission,
 			Comment:    position.Comment,
-			OpenedAt:   brokerServerTimeToUTC(position.Time, s.serverTimeOffset),
+			OpenedAt:   brokerServerTimeToUTC(position.Time, s.sessionTimeOffset(worker.Status().Key)),
 			Magic:      position.Magic,
 		})
 	}
@@ -675,8 +725,9 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := requestContext(r)
 	defer cancel()
-	serverFrom := utcToBrokerServerTime(from, s.serverTimeOffset)
-	serverTo := utcToBrokerServerTime(to, s.serverTimeOffset)
+	offset := s.sessionTimeOffset(worker.Status().Key)
+	serverFrom := utcToBrokerServerTime(from, offset)
+	serverTo := utcToBrokerServerTime(to, offset)
 	deals, err := worker.Deals(ctx, serverFrom, serverTo)
 	if err != nil {
 		writeBrokerError(w, err)
@@ -697,7 +748,7 @@ func (s *apiServer) deals(w http.ResponseWriter, r *http.Request) {
 			Commission: deal.Commission,
 			Swap:       deal.Swap,
 			Comment:    deal.Comment,
-			ExecutedAt: brokerServerTimeToUTC(deal.Time, s.serverTimeOffset),
+			ExecutedAt: brokerServerTimeToUTC(deal.Time, offset),
 			Magic:      deal.Magic,
 		})
 	}
@@ -740,7 +791,7 @@ func (s *apiServer) candles(w http.ResponseWriter, r *http.Request) {
 	result := make([]candleResponse, 0, len(candles))
 	for _, candle := range candles {
 		result = append(result, candleResponse{
-			Time:       brokerServerTimeToUTC(candle.Time, s.serverTimeOffset),
+			Time:       brokerServerTimeToUTC(candle.Time, s.sessionTimeOffset(worker.Status().Key)),
 			Open:       candle.Open,
 			High:       candle.High,
 			Low:        candle.Low,
