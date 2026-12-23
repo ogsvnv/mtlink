@@ -36,6 +36,7 @@ const (
 
 type apiServer struct {
 	pool                  *workers.Pool
+	quoteHub              *quoteStreamHub
 	profilePoolsMu        sync.RWMutex
 	profilePools          map[string]*workers.Pool
 	directory             *mtapi.DirectoryCache
@@ -317,6 +318,7 @@ func newAPIServer(
 		sessionOffsets:        make(map[workers.Key]time.Duration),
 		connecting:            make(map[workers.Key]struct{}),
 		symbolCaches:          make(map[workers.Key]*symbolCache),
+		quoteHub:              newQuoteStreamHub(),
 	}
 }
 
@@ -330,6 +332,7 @@ func (s *apiServer) handler(token string) http.Handler {
 	protected.HandleFunc("GET /v1/sessions/{login}/account", s.account)
 	protected.HandleFunc("GET /v1/sessions/{login}/symbols", s.symbols)
 	protected.HandleFunc("GET /v1/sessions/{login}/quotes", s.quotes)
+	protected.HandleFunc("GET /v1/sessions/{login}/quotes/stream", s.quoteStream)
 	protected.HandleFunc("GET /v1/sessions/{login}/quotes/{symbol}", s.quote)
 	protected.HandleFunc("GET /v1/sessions/{login}/positions", s.positions)
 	protected.HandleFunc("GET /v1/sessions/{login}/orders", s.orders)

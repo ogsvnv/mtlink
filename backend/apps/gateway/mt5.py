@@ -257,6 +257,20 @@ class MT5Gateway:
             connection.save()
         return login, params
 
+    def quote_stream_details(self, account, symbol):
+        self._validate_account(account)
+        instrument = TradingInstrument.objects.filter(
+            broker=account.broker,
+            symbol=symbol,
+            is_active=True,
+        ).first()
+        if instrument is None:
+            raise GatewayUnavailable(
+                "The selected MT5 symbol is not available for this broker."
+            )
+        login, params = self._ensure_session(account)
+        return login, params, instrument.symbol
+
     def _fetch(self, path, params):
         try:
             return self.client.get(path, params=params)

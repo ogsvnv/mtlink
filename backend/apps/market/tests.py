@@ -11,6 +11,10 @@ from apps.accounts.models import Broker
 from apps.accounts.services import create_demo_account
 from apps.gateway.contracts import GatewayCapabilities
 from apps.gateway.exceptions import GatewayUnavailable
+from apps.market.consumers import (
+    MarketStreamAccessError,
+    build_market_stream_config,
+)
 from apps.market.models import (
     BrokerSymbolMapping,
     BrokerSymbolRule,
@@ -24,6 +28,38 @@ from apps.market.symbols import (
 
 
 User = get_user_model()
+
+
+class MarketStreamConfigTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="market-stream-user",
+            password="test-password",
+        )
+        self.other_user = User.objects.create_user(
+            username="market-stream-other",
+            password="test-password",
+        )
+        self.account, _ = create_demo_account(self.user)
+
+    def test_demo_gateway_does_not_claim_to_provide_live_ticks(self):
+        config = build_market_stream_config(
+            self.account.pk,
+            self.user.pk,
+            "EURUSD",
+        )
+
+        self.assertIsNone(config)
+
+    def test_user_cannot_subscribe_to_another_users_account(self):
+        other_account, _ = create_demo_account(self.other_user)
+
+        with self.assertRaises(MarketStreamAccessError):
+            build_market_stream_config(
+                other_account.pk,
+                self.user.pk,
+                "EURUSD",
+            )
 
 
 class MarketBarsApiTests(TestCase):
