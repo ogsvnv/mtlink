@@ -12,6 +12,10 @@
     H4: 14400,
     D1: 86400,
   };
+  const CHART_PLOT_LEFT = 16;
+  const CHART_PLOT_RIGHT = 988;
+  const CHART_PLOT_TOP = 18;
+  const CHART_PLOT_BOTTOM = 238;
 
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
@@ -166,6 +170,17 @@
     bullish: boolean;
   };
 
+  type ChartPriceTick = {
+    y: number;
+    label: string;
+  };
+
+  type ChartTimeTick = {
+    x: number;
+    label: string;
+    kind: "date" | "time";
+  };
+
   type LiveQuote = {
     symbol: string;
     bid: number;
@@ -239,7 +254,6 @@
   let barsSource = $state("");
   let barsSynthetic = $state(false);
   let barsUpdatedAt = $state("");
-  let barsRangeLimited = $state(false);
   let creatingDemo = $state(false);
   let showMT5Form = $state(false);
   let creatingMT5 = $state(false);
@@ -316,8 +330,8 @@
     });
   });
 
-  const chartCandles = $derived.by((): CandleShape[] => {
-    if (!bars.length) return [];
+  const chartPriceScale = $derived.by(() => {
+    if (!bars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
 
     const values = bars.flatMap((bar) => [
       Number(bar.high),
@@ -325,21 +339,57 @@
       Number(bar.open),
       Number(bar.close),
     ]);
-    const minPrice = Math.min(...values);
-    const maxPrice = Math.max(...values);
-    const spread = maxPrice - minPrice || 1;
-    const chartWidth = 968;
-    const chartHeight = 220;
+    const rawMinimum = Math.min(...values);
+    const rawMaximum = Math.max(...values);
+    const digits = Math.max(
+      0,
+      Math.min(8, instruments.find((item) => item.symbol === selectedSymbol)?.digits ?? 5),
+    );
+    const targetStep = Math.max(rawMaximum - rawMinimum, 10 ** -digits * 10) / 4;
+    const magnitude = 10 ** Math.floor(Math.log10(targetStep));
+    const normalizedStep = targetStep / magnitude;
+    const multiplier = [1, 2, 2.5, 5, 10].find((value) => value >= normalizedStep) ?? 10;
+    const step = multiplier * magnitude;
+
+    return {
+      minimum: Math.floor(rawMinimum / step) * step - step,
+      maximum: Math.ceil(rawMaximum / step) * step + step,
+      step,
+      digits,
+    };
+  });
+
+  const chartPriceTicks = $derived.by((): ChartPriceTick[] => {
+    if (!bars.length) return [];
+
+    const { minimum, maximum, step, digits } = chartPriceScale;
+    const ticks: ChartPriceTick[] = [];
+    const firstPrice = Math.ceil(minimum / step - 1e-9) * step;
+
+    for (let price = firstPrice; price < maximum - step * 1e-9; price += step) {
+      const y = CHART_PLOT_BOTTOM
+        - ((price - minimum) / (maximum - minimum)) * (CHART_PLOT_BOTTOM - CHART_PLOT_TOP);
+      ticks.push({ y, label: price.toFixed(digits) });
+    }
+
+    return ticks;
+  });
+
+  const chartCandles = $derived.by((): CandleShape[] => {
+    if (!bars.length) return [];
+
+    const { minimum, maximum } = chartPriceScale;
+    const chartHeight = CHART_PLOT_BOTTOM - CHART_PLOT_TOP;
     const priceY = (value: string): number =>
-      244 - ((Number(value) - minPrice) / spread) * chartHeight;
-    const slotWidth = chartWidth / bars.length;
+      CHART_PLOT_BOTTOM - ((Number(value) - minimum) / (maximum - minimum)) * chartHeight;
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / bars.length;
 
     return bars.map((bar, index) => {
       const openY = priceY(bar.open);
       const closeY = priceY(bar.close);
       return {
         time: bar.time,
-        x: 16 + (index + 0.5) * slotWidth,
+        x: CHART_PLOT_LEFT + (index + 0.5) * slotWidth,
         highY: priceY(bar.high),
         lowY: priceY(bar.low),
         bodyY: Math.min(openY, closeY),
@@ -348,6 +398,45 @@
         bullish: Number(bar.close) >= Number(bar.open),
       };
     });
+  });
+
+  const chartTimeTicks = $derived.by((): ChartTimeTick[] => {
+    if (!bars.length) return [];
+
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / bars.length;
+    const minimumGap = 84 / chartScale;
+    const barStep = Math.max(1, Math.ceil(minimumGap / slotWidth));
+    const ticks: ChartTimeTick[] = [];
+    let previousDay = "";
+
+    bars.forEach((bar, index) => {
+      const date = new Date(bar.time);
+      if (!Number.isFinite(date.getTime())) return;
+
+      const day = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+      const isNewDay = day !== previousDay;
+      previousDay = day;
+
+      if (!isNewDay && index % barStep !== 0) return;
+
+      const x = CHART_PLOT_LEFT + (index + 0.5) * slotWidth;
+      const previousTick = ticks[ticks.length - 1];
+      if (previousTick && x - previousTick.x < minimumGap) {
+        if (isNewDay && previousTick.kind === "time") ticks.pop();
+        else return;
+      }
+
+      const showDate = isNewDay || timeframe === "D1";
+      ticks.push({
+        x,
+        label: showDate
+          ? date.toLocaleDateString("en-US", { month: "short", day: "numeric" })
+          : date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }),
+        kind: showDate ? "date" : "time",
+      });
+    });
+
+    return ticks;
   });
 
   const chartLinePoints = $derived(
@@ -430,29 +519,10 @@
     return entry ? decodeURIComponent(entry.slice(prefix.length)) : "";
   }
 
-  function getRangeStart(): string {
-    return new Date(`${startDate}T00:00:00.000Z`).toISOString();
-  }
-
-  function getRangeEnd(): string {
-    const end = new Date(`${endDate}T00:00:00.000Z`);
-    end.setUTCDate(end.getUTCDate() + 1);
-    const now = new Date();
-    return (end > now ? now : end).toISOString();
-  }
-
-  function getMarketBarsStart(end: string): { start: string; limited: boolean } {
+  function getMarketBarsStart(end: string): string {
     const intervalMs = (TIMEFRAME_SECONDS[timeframe] ?? 60) * 1000;
-    const requestedStart = Date.parse(getRangeStart());
-    const endTimestamp = Date.parse(end);
-    const alignedEnd = Math.ceil(endTimestamp / intervalMs) * intervalMs;
-    const latestAllowedStart = alignedEnd - MARKET_BARS_LIMIT * intervalMs;
-    const startTimestamp = Math.max(requestedStart, latestAllowedStart);
-
-    return {
-      start: new Date(startTimestamp).toISOString(),
-      limited: startTimestamp > requestedStart,
-    };
+    const startTimestamp = Date.parse(end) - MARKET_BARS_LIMIT * intervalMs;
+    return new Date(startTimestamp).toISOString();
   }
 
   async function loadMarketBars(accountId: string): Promise<void> {
@@ -460,18 +530,16 @@
     if (!selectedSymbol) {
       bars = [];
       barsSource = "";
-      barsRangeLimited = false;
       return;
     }
 
-    const rangeEnd = getRangeEnd();
+    const rangeEnd = new Date().toISOString();
     const rangeStart = getMarketBarsStart(rangeEnd);
-    barsRangeLimited = false;
     const query = new URLSearchParams({
       account_id: accountId,
       symbol: selectedSymbol,
       timeframe,
-      from: rangeStart.start,
+      from: rangeStart,
       to: rangeEnd,
       limit: String(MARKET_BARS_LIMIT),
     });
@@ -487,14 +555,12 @@
 
       bars = payload.results as Bar[];
       barsSource = payload.source as string;
-      barsRangeLimited = rangeStart.limited;
       barsSynthetic = Boolean(payload.synthetic);
       barsUpdatedAt = payload.updated_at as string;
       if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
       bars = [];
       barsSource = "";
-      barsRangeLimited = false;
       marketError = error instanceof Error
         ? error.message
         : "Не удалось загрузить исторические свечи.";
@@ -1008,10 +1074,6 @@
 
   function handleAccountChange(event: Event): void {
     selectAccount((event.currentTarget as HTMLSelectElement).value);
-  }
-
-  async function applyMarketFilters(): Promise<void> {
-    await loadMarketBars(selectedAccountId);
   }
 
   async function submitTrade(payload: Record<string, string | null>): Promise<void> {
@@ -1650,29 +1712,6 @@
 
       <div class="terminal-workspace">
         <section class="terminal-chart-panel">
-          <div class="terminal-panel-heading">
-            <div>
-              <span class="eyebrow">MARKET CHART</span>
-              <div class="chart-title-row">
-                <h1>{selectedSymbol || "График"}</h1>
-                {#if marketStreamState !== "idle"}
-                  <span class={"market-stream-badge " + marketStreamState}>
-                    {marketStreamState === "live"
-                      ? "LIVE · тики"
-                      : marketStreamState === "connecting"
-                        ? "Подключение потока"
-                        : marketStreamState === "reconnecting"
-                          ? "Восстановление потока"
-                          : marketStreamState === "error"
-                            ? "Ошибка потока"
-                            : "Поток недоступен"}
-                  </span>
-                {/if}
-              </div>
-              <p>{barsSource || quoteSource || "Источник данных"} · {formatDateTime(barsUpdatedAt || quoteUpdatedAt)}</p>
-            </div>
-            {#if barsSynthetic}<span class="synthetic-badge">DEMO · SYNTHETIC</span>{/if}
-          </div>
           <div class="chart-tabs" role="tablist" aria-label="Открытые графики">
             {#each chartTabs as chartTab (chartTab.id)}
               <div class={activeChartId === chartTab.id ? "chart-tab active" : "chart-tab"}>
@@ -1686,8 +1725,7 @@
           </div>
           <div class="chart-toolbar">
             <label class="filter-field chart-timeframe">
-              <span>Период</span>
-              <select value={timeframe} onchange={setChartTimeframe}>
+              <select aria-label="Таймфрейм" value={timeframe} onchange={setChartTimeframe}>
                 <option value="M1">M1</option><option value="M5">M5</option><option value="M15">M15</option>
                 <option value="M30">M30</option><option value="H1">H1</option><option value="H4">H4</option><option value="D1">D1</option>
               </select>
@@ -1697,6 +1735,7 @@
               <button class:active={chartType === "bars"} onclick={() => setChartType("bars")}>Бары</button>
               <button class:active={chartType === "line"} onclick={() => setChartType("line")}>Линия</button>
             </div>
+            {#if barsSynthetic}<span class="synthetic-badge chart-synthetic-indicator">DEMO · SYNTHETIC</span>{/if}
             <div class="chart-zoom">
               <button aria-label="Уменьшить масштаб" onclick={() => zoomChart(-0.2)} disabled={chartScale <= 0.6}>−</button>
               <span>{Math.round(chartScale * 100)}%</span>
@@ -1704,45 +1743,54 @@
             </div>
             <button class="secondary-button advisor-soon" disabled title="Каталог советников появится после реализации Strategy API">Советники · скоро</button>
           </div>
-          <div class="chart-range">
-            <label class="filter-field"><span>С</span><input type="date" bind:value={startDate} /></label>
-            <label class="filter-field"><span>По</span><input type="date" bind:value={endDate} /></label>
-            <button class="secondary-button" onclick={applyMarketFilters} disabled={monitorLoading || !selectedSymbol}>Обновить график</button>
-            {#if barsRangeLimited && !marketError}
-              <small class="chart-range-limit-note">Показаны последние {MARKET_BARS_LIMIT} баров выбранного периода.</small>
-            {/if}
-          </div>
           <article class="chart-card terminal-chart-card">
             {#if marketError}
               <div class="chart-empty inline-error">{marketError}</div>
             {:else if chartCandles.length === 0}
               <div class="chart-empty">Нет данных для выбранного инструмента и периода.</div>
             {:else}
-              <div class="chart-scroll">
-                <svg class="candlestick-chart" style={"width: " + chartScale * 100 + "%"} viewBox="0 0 1000 270" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
-                  {#each [0, 1, 2, 3, 4] as line}
-                    <line x1="12" x2="988" y1={18 + line * 55} y2={18 + line * 55} class="chart-grid" />
+              <div class="chart-layout">
+                <div class="chart-scroll">
+                  <svg class="candlestick-chart" style={"width: " + chartScale * 100 + "%"} viewBox="0 0 1000 300" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
+                    {#each chartPriceTicks as tick}
+                      <line x1="12" x2="988" y1={tick.y} y2={tick.y} class="chart-grid" />
+                    {/each}
+                    {#each chartTimeTicks as tick}
+                      <line x1={tick.x} x2={tick.x} y1={CHART_PLOT_TOP} y2={CHART_PLOT_BOTTOM} class="chart-time-grid" />
+                    {/each}
+                    {#if chartType === "candles"}
+                      {#each chartCandles as candle (candle.time)}
+                        <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                        <rect x={candle.x - candle.width / 2} y={candle.bodyY} width={candle.width} height={candle.bodyHeight} rx="1" class={candle.bullish ? "candle-body bullish" : "candle-body bearish"} />
+                      {/each}
+                    {:else if chartType === "bars"}
+                      {#each chartCandles as candle (candle.time)}
+                        <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                        <line x1={candle.x - candle.width * 0.45} x2={candle.x} y1={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} y2={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                        <line x1={candle.x} x2={candle.x + candle.width * 0.45} y1={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} y2={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                      {/each}
+                    {:else}
+                      <polyline points={chartLinePoints} class="chart-line" />
+                    {/if}
+                    <line x1="12" x2="988" y1="252" y2="252" class="chart-axis-line" />
+                    {#each chartTimeTicks as tick}
+                      <line x1={tick.x} x2={tick.x} y1="252" y2="260" class="chart-axis-tick" />
+                      <text
+                        x={tick.x}
+                        y="280"
+                        text-anchor={tick.x < 45 ? "start" : tick.x > CHART_PLOT_RIGHT - 45 ? "end" : "middle"}
+                        class={tick.kind === "date" ? "chart-time-label chart-date-label" : "chart-time-label"}
+                      >{tick.label}</text>
+                    {/each}
+                  </svg>
+                </div>
+                <svg class="chart-price-scale" viewBox="0 0 86 300" role="img" aria-label="Ценовая шкала">
+                  <line x1="0" x2="0" y1={CHART_PLOT_TOP} y2={CHART_PLOT_BOTTOM} class="chart-axis-line" />
+                  {#each chartPriceTicks as tick}
+                    <line x1="0" x2="6" y1={tick.y} y2={tick.y} class="chart-axis-tick" />
+                    <text x="82" y={tick.y + 3} text-anchor="end" class="chart-price-label">{tick.label}</text>
                   {/each}
-                  {#if chartType === "candles"}
-                    {#each chartCandles as candle (candle.time)}
-                      <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
-                      <rect x={candle.x - candle.width / 2} y={candle.bodyY} width={candle.width} height={candle.bodyHeight} rx="1" class={candle.bullish ? "candle-body bullish" : "candle-body bearish"} />
-                    {/each}
-                  {:else if chartType === "bars"}
-                    {#each chartCandles as candle (candle.time)}
-                      <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
-                      <line x1={candle.x - candle.width * 0.45} x2={candle.x} y1={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} y2={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
-                      <line x1={candle.x} x2={candle.x + candle.width * 0.45} y1={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} y2={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
-                    {/each}
-                  {:else}
-                    <polyline points={chartLinePoints} class="chart-line" />
-                  {/if}
                 </svg>
-              </div>
-              <div class="chart-legend">
-                <span>Свечей: {bars.length}</span>
-                <span>Последняя: {formatDateTime(bars[bars.length - 1].time)}</span>
-                <span>{barsSynthetic ? "Синтетические данные Demo Gateway" : barsSource}</span>
               </div>
             {/if}
           </article>
