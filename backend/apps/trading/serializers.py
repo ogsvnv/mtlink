@@ -81,6 +81,12 @@ class TradeRequestInputSerializer(serializers.Serializer):
         choices=TradeRequest.Operation.choices
     )
     symbol = serializers.CharField(max_length=32, required=False)
+    comment = serializers.CharField(
+        max_length=31,
+        required=False,
+        allow_blank=True,
+        trim_whitespace=True,
+    )
     position_id = serializers.UUIDField(required=False)
     order_id = serializers.UUIDField(required=False)
     side = serializers.ChoiceField(choices=Order.Side.choices, required=False)
@@ -120,6 +126,14 @@ class TradeRequestInputSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         operation = attrs["operation"]
+        if attrs.get("comment") and operation not in (
+            TradeRequest.Operation.MARKET_BUY,
+            TradeRequest.Operation.MARKET_SELL,
+            TradeRequest.Operation.PLACE_PENDING_ORDER,
+        ):
+            raise serializers.ValidationError(
+                {"comment": "Comments are only supported for new orders."}
+            )
         if operation in (
             TradeRequest.Operation.MARKET_BUY,
             TradeRequest.Operation.MARKET_SELL,
@@ -245,6 +259,7 @@ class TradeRequestSerializer(serializers.ModelSerializer):
             "volume",
             "stop_loss",
             "take_profit",
+            "comment",
             "status",
             "risk_code",
             "risk_message",
