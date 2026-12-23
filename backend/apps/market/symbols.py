@@ -44,14 +44,13 @@ def resolve_broker_instrument(broker, symbol):
         broker=broker,
         is_active=True,
     )
-    exact = instruments.filter(symbol=symbol).first()
-    if exact is not None:
-        return exact
-
     matches = list(instruments.filter(canonical_symbol=symbol)[:2])
     if len(matches) > 1:
         raise AmbiguousBrokerSymbolError(
             "Canonical symbol maps to multiple broker instruments; "
-            "use the exact broker symbol."
+            "configure an exact mapping or remove the conflicting rule."
         )
-    return matches[0] if matches else None
+    if matches:
+        return matches[0]
+
+    return instruments.filter(symbol=symbol).first()
