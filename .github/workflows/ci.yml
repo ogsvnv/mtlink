@@ -141,7 +141,7 @@ jobs:
             docker rm -f "$container_id" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
-          port="$(docker port "$container_id" 8081/tcp | sed -E 's/.*:([0-9]+)$/\\1/' | head -n 1)"
+          port="$(docker port "$container_id" 8081/tcp | awk -F: 'NF { print $NF; exit }')"
           test -n "$port"
           for attempt in $(seq 1 20); do
             if curl --fail --silent --max-time 3 "http://127.0.0.1:$port/healthz" >/dev/null; then
