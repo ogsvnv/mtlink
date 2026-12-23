@@ -8,6 +8,8 @@
     id: string;
     slug: string;
     name: string;
+    adapter_key: string;
+    web_terminal_url: string;
     capabilities: Record<string, boolean>;
   };
 
@@ -19,7 +21,12 @@
     currency: string;
     connection_status: string;
     credentials_configured: boolean;
-    broker: { name: string; slug: string };
+    broker: {
+      name: string;
+      slug: string;
+      adapter_key: string;
+      capabilities: Record<string, boolean>;
+    };
     snapshot: {
       balance: string;
       equity: string;
@@ -180,16 +187,12 @@
   let barsSynthetic = $state(false);
   let barsUpdatedAt = $state("");
   let creatingDemo = $state(false);
-  let brokers = $state<Broker[]>([]);
-  let mt5BrokerId = $state("");
-  let brokersLoading = $state(false);
   let showMT5Form = $state(false);
   let creatingMT5 = $state(false);
   let connectingAccountId = $state("");
-  let mt5AccountName = $state("Alfa Forex demo");
+  let mt5WebTerminalUrl = $state("");
   let mt5Login = $state("");
   let mt5Password = $state("");
-  let mt5Server = $state("");
   let accountMessage = $state("");
   let monitorLoading = $state(false);
   let accountError = $state("");
@@ -558,21 +561,27 @@
       }
 
       const operation = String(payload.operation ?? "");
-      tradeMessage = result.status === "risk_rejected"
-        ? `Отклонено Risk Manager: ${result.risk_message} (${result.risk_code})`
-        : operation === "place_pending_order"
-          ? "Отложенная заявка создана и ожидает исполнения."
-          : operation === "modify_pending_order"
-            ? "Параметры отложенной заявки изменены."
-            : operation === "cancel_pending_order"
-              ? "Отложенная заявка отменена."
-              : operation === "modify_position_protection"
-                ? "Защитные уровни позиции обновлены."
-                : result.status === "filled"
-                ? "Демо-операция исполнена."
-                : result.status === "partially_filled"
-                  ? "Часть позиции закрыта."
-                  : `Статус команды: ${result.status}`;
+      if (result.status === "unknown") {
+        tradeError = "Брокер не подтвердил результат. Обновите позиции и историю сделок; не отправляйте эту команду повторно.";
+      } else {
+        const account = accounts.find((item) => item.id === selectedAccountId);
+        const isDemo = account?.broker.adapter_key === "demo-gateway";
+        tradeMessage = result.status === "risk_rejected"
+          ? `Отклонено Risk Manager: ${result.risk_message} (${result.risk_code})`
+          : operation === "place_pending_order"
+            ? "Отложенная заявка создана и ожидает исполнения."
+            : operation === "modify_pending_order"
+              ? "Параметры отложенной заявки изменены."
+              : operation === "cancel_pending_order"
+                ? "Отложенная заявка отменена."
+                : operation === "modify_position_protection"
+                  ? "Защитные уровни позиции обновлены."
+                  : result.status === "filled"
+                    ? (isDemo ? "Демо-операция исполнена." : "Торговая операция исполнена брокером.")
+                    : result.status === "partially_filled"
+                      ? "Часть позиции закрыта."
+                      : `Статус команды: ${result.status}`;
+      }
       await loadAccountData(selectedAccountId);
     } catch (error) {
       tradeError = error instanceof Error
@@ -724,33 +733,10 @@
     }
   }
 
-  async function loadBrokers(): Promise<void> {
-    brokersLoading = true;
-    try {
-      const response = await fetch("/api/v1/brokers/", {
-        credentials: "same-origin",
-      });
-      if (!response.ok) throw new Error("Не удалось загрузить список брокеров.");
-      brokers = await response.json() as Broker[];
-      mt5BrokerId = brokers.find((broker) => broker.slug === "alfa-forex")?.id ?? "";
-    } finally {
-      brokersLoading = false;
-    }
-  }
-
-  async function openMT5Form(): Promise<void> {
+  function openMT5Form(): void {
     showMT5Form = !showMT5Form;
     accountError = "";
     accountMessage = "";
-    if (showMT5Form && !mt5BrokerId && !brokersLoading) {
-      try {
-        await loadBrokers();
-      } catch (error) {
-        accountError = error instanceof Error
-          ? error.message
-          : "Не удалось загрузить список брокеров.";
-      }
-    }
   }
 
   function apiErrorMessage(payload: Record<string, unknown>, fallback: string): string {
@@ -829,10 +815,7 @@
           "X-CSRFToken": csrfToken,
         },
         body: JSON.stringify({
-          broker_id: mt5BrokerId,
-          name: mt5AccountName.trim(),
-          environment: "demo",
-          server: mt5Server.trim(),
+          web_terminal_url: mt5WebTerminalUrl.trim(),
           credentials: {
             login: mt5Login.trim(),
             password: mt5Password,
@@ -853,7 +836,8 @@
       showMT5Form = false;
       selectedAccountId = accountId;
       mt5Password = "";
-      accountMessage = "Счёт сохранён. Проверяю подключение к брокеру…";
+      mt5WebTerminalUrl = "";
+      accountMessage = "Счёт сохранён. Проверяю подключение к торговому серверу MT5…";
       await testMT5Connection(accountId);
     } catch (error) {
       accountError = error instanceof Error
@@ -1065,48 +1049,40 @@
         >
           <div class="mt5-form-heading">
             <div>
-              <strong>Подключение MT5</strong>
-              <p>Пока поддерживаются только демо-счета Alfa Forex.</p>
+              <strong>Подключение торгового счёта MT5</strong>
+              <p>Укажите адрес веб-терминала брокера и данные торгового счёта.</p>
             </div>
-            <span class="readonly-badge">READ ONLY</span>
           </div>
-          {#if brokersLoading}
-            <p class="form-note">Загрузка списка брокеров…</p>
-          {:else if !mt5BrokerId}
-            <p class="inline-error">Брокер Alfa Forex не найден в API. Проверьте миграции Django.</p>
-          {:else}
-            <div class="mt5-form-grid">
-              <label class="filter-field">
-                <span>Брокер</span>
-                <input value={brokers.find((broker) => broker.id === mt5BrokerId)?.name ?? "Alfa Forex"} readonly />
-              </label>
-              <label class="filter-field">
-                <span>Название счёта</span>
-                <input bind:value={mt5AccountName} maxlength="120" required />
-              </label>
-              <label class="filter-field">
-                <span>Логин MT5</span>
-                <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="off" required />
-              </label>
-              <label class="filter-field">
-                <span>Пароль MT5</span>
-                <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
-              </label>
-              <label class="filter-field mt5-server-field">
-                <span>Имя торгового сервера MT5</span>
-                <input bind:value={mt5Server} maxlength="128" autocomplete="off" placeholder="Точное имя сервера из MT5" required />
-              </label>
-            </div>
-            <p class="form-note">Пароль передаётся по текущей сессии, шифруется сервером и не отображается повторно. Укажите точное имя сервера, как в MetaTrader 5. Торговые операции отключены.</p>
-            <div class="button-row mt5-actions">
-              <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5Server.trim()}>
-                {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
-              </button>
-              <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
-                Отмена
-              </button>
-            </div>
-          {/if}
+          <div class="mt5-form-grid">
+            <label class="filter-field mt5-server-field">
+              <span>Адрес веб-терминала</span>
+              <input
+                bind:value={mt5WebTerminalUrl}
+                type="url"
+                maxlength="500"
+                autocomplete="url"
+                placeholder="https://gerchik.co/ru/mt5web"
+                required
+              />
+            </label>
+            <label class="filter-field">
+              <span>Логин счёта MT5</span>
+              <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="username" required />
+            </label>
+            <label class="filter-field">
+              <span>Пароль основного счёта MT5</span>
+              <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
+            </label>
+          </div>
+          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Адрес веб-терминала помогает определить брокера и торговый сервер; соединение устанавливается напрямую с MT5. Пароль шифруется сервером и не отображается повторно. Торговля включается отдельно после проверки соединения.</p>
+          <div class="button-row mt5-actions">
+            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5WebTerminalUrl.trim()}>
+              {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
+            </button>
+            <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
+              Отмена
+            </button>
+          </div>
         </form>
       {/if}
 
@@ -1212,8 +1188,8 @@
 
         <div class="section-heading monitor-heading">
           <div>
-            <h2>Демо-торговля</h2>
-            <p>Все команды проходят серверный Risk Manager и исполняются только в Demo Gateway</p>
+            <h2>Торговля</h2>
+            <p>Торговые команды проходят серверный Risk Manager перед отправкой в подключённый шлюз</p>
           </div>
           {#if riskProfile}
             <span class={riskProfile.is_halted ? "halt-badge halted" : "halt-badge"}>

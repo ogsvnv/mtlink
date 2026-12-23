@@ -4,7 +4,6 @@ from decimal import Decimal
 
 from django.utils import timezone
 
-from apps.accounts.models import TradingAccount
 from apps.market.models import Quote
 from apps.trading.models import (
     AccountRiskState,

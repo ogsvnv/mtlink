@@ -28,8 +28,8 @@ class BrokerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Broker
         fields = (
-            "id", "slug", "name", "web_terminal_url", "description",
-            "capabilities", "servers",
+            "id", "slug", "name", "adapter_key", "web_terminal_url",
+            "description", "capabilities", "servers",
         )
         read_only_fields = fields
 
