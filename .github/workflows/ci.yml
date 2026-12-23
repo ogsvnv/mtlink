@@ -105,6 +105,16 @@ jobs:
           Path("/tmp/mtlink-deploy-remote.sh").write_text(remote + "\n")
           PY
           bash -n /tmp/mtlink-deploy-remote.sh
+          source <(sed -n '/^resolve_remote_dir() {/,/^}/p' /tmp/mtlink-deploy-remote.sh)
+          export HOME=/home/ci
+          test "$(resolve_remote_dir './mtlink')" = '/home/ci/mtlink'
+          test "$(resolve_remote_dir '~/mtlink')" = '/home/ci/mtlink'
+          test "$(resolve_remote_dir '/srv/mtlink')" = '/srv/mtlink'
+          if resolve_remote_dir './../outside'; then
+            echo 'Relative paths outside HOME must be rejected' >&2
+            exit 1
+          fi
+          grep -Fq 'git pull --no-tags --no-rebase --ff-only origin "$branch"' /tmp/mtlink-deploy-remote.sh
       - name: Check deployment progress stages
         run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\.' deploy.sh)" -eq 5
       - name: Check whitespace
