@@ -66,11 +66,7 @@ def _site_matches(host, site):
     site_host = _host(site)
     if not site_host or "." not in site_host:
         return False
-    return (
-        host == site_host
-        or host.endswith(f".{site_host}")
-
-    )
+    return host == site_host or host.endswith(f".{site_host}")
 
 
 def _broker_slug(company, host):
@@ -164,7 +160,7 @@ def resolve_web_terminal(web_terminal_url):
                     broker=broker,
                     name=candidate["name"],
                     defaults={
-                        "tls_server_name": _host(candidate.get("site") or "") or host,
+                        "tls_server_name": "",
                         "is_demo": bool(candidate.get("is_demo")),
                         "is_active": True,
                     },
@@ -240,7 +236,7 @@ def resolve_web_terminal(web_terminal_url):
             broker=broker,
             name=selected["name"],
             defaults={
-                "tls_server_name": _host(selected.get("site") or "") or host,
+                "tls_server_name": "",
                 "is_demo": bool(selected.get("is_demo")),
                 "is_default": len(matches) == 1,
                 "is_active": True,
@@ -248,17 +244,12 @@ def resolve_web_terminal(web_terminal_url):
         )
         if not created:
             server.is_demo = bool(selected.get("is_demo"))
-            if not server.tls_server_name:
-                server.tls_server_name = (
-                    _host(selected.get("site") or "") or host
-                )
             if not broker.servers.filter(is_default=True).exists():
                 server.is_default = True
             server.is_active = True
             server.save(
                 update_fields=(
-                    "is_demo", "tls_server_name", "is_default", "is_active",
-                    "updated_at",
+                    "is_demo", "is_default", "is_active", "updated_at",
                 )
             )
         elif not server.is_default and not broker.servers.filter(

@@ -710,8 +710,12 @@ class MT5Gateway:
                 "order_type": order_type,
                 "volume": float(volume),
                 "price": float(price),
-                "stop_loss": float(stop_loss or 0),
-                "take_profit": float(take_profit or 0),
+                "stop_loss": (
+                    float(stop_loss) if stop_loss is not None else None
+                ),
+                "take_profit": (
+                    float(take_profit) if take_profit is not None else None
+                ),
                 "request_id": request_id,
             },
         )

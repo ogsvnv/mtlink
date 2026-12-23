@@ -302,7 +302,7 @@ class AccountApiTests(TestCase):
         self.assertEqual(broker.web_terminal_url, "https://gerchik.co/ru/mt5web")
         self.assertEqual(account.environment, TradingAccount.Environment.REAL)
         self.assertEqual(account.server, "Gerchik-Real")
-        self.assertEqual(server.tls_server_name, "gerchik.co")
+        self.assertEqual(server.tls_server_name, "")
         self.assertTrue(server.is_default)
         risk_profile, _ = RiskProfile.objects.get_or_create(account=account)
         self.assertFalse(risk_profile.trading_enabled)
