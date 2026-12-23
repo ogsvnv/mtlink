@@ -93,6 +93,37 @@ class MT5GatewayTests(TestCase):
                     }
                 ]
             }
+        if path.endswith("/orders"):
+            return {
+                "results": [
+                    {
+                        "ticket": 2001,
+                        "symbol": "EURUSD",
+                        "type": "buy_limit",
+                        "volume": 0.1,
+                        "price": 1.07,
+                    }
+                ]
+            }
+        if path.endswith("/deals"):
+            return {
+                "results": [
+                    {
+                        "ticket": 3001,
+                        "order": 2001,
+                        "position": 1001,
+                        "symbol": "EURUSD",
+                        "side": "buy",
+                        "entry": "in",
+                        "volume": 0.1,
+                        "price": 1.07,
+                        "profit": 0,
+                        "commission": -0.1,
+                        "swap": 0,
+                        "executed_at": "2026-12-22T10:01:00Z",
+                    }
+                ]
+            }
         if path.endswith("/positions"):
             return {
                 "results": [
@@ -159,6 +190,26 @@ class MT5GatewayTests(TestCase):
         quote = Quote.objects.get(account=self.account)
         self.assertEqual(quote.bid, Decimal("1.08"))
         self.assertEqual(quote.ask, Decimal("1.0802"))
+
+    def test_order_sync_is_idempotent_and_keeps_unknown_timestamp_null(self):
+        first = self.gateway.list_orders(self.account)
+        second = self.gateway.list_orders(self.account)
+
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0].pk, second[0].pk)
+        self.assertEqual(first[0].external_id, "2001")
+        self.assertEqual(first[0].side, "buy")
+        self.assertIsNone(first[0].created_at_broker)
+
+    def test_deal_sync_is_idempotent(self):
+        first = self.gateway.list_deals(self.account)
+        second = self.gateway.list_deals(self.account)
+
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0].pk, second[0].pk)
+        self.assertEqual(first[0].external_id, "3001")
+        self.assertEqual(first[0].entry_type, "in")
+        self.assertEqual(first[0].commission, Decimal("-0.1"))
 
     def test_position_sync_is_idempotent_and_closes_missing_positions(self):
         instrument = TradingInstrument.objects.create(
