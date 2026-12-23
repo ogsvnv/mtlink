@@ -45,6 +45,8 @@
     bid: string;
     ask: string;
     observed_at: string;
+    daily_change?: string | null;
+    daily_change_percent?: string | null;
   };
 
   type Position = {
@@ -143,6 +145,16 @@
     bullish: boolean;
   };
 
+  type ChartType = "candles" | "line" | "bars";
+  type TerminalPanel = "trade" | "history" | "journal" | "advisor";
+  type TerminalChartTab = {
+    id: string;
+    symbol: string;
+    timeframe: string;
+    chartType: ChartType;
+    scale: number;
+  };
+
   let apiStatus = $state<ServiceStatus>("checking");
   let databaseStatus = $state<ServiceStatus>("checking");
   let gatewayStatus = $state<ServiceStatus>("checking");
@@ -179,6 +191,12 @@
   let selectedAccountId = $state("");
   let selectedSymbol = $state("");
   let timeframe = $state("M5");
+  let chartType = $state<ChartType>("candles");
+  let chartScale = $state(1);
+  let chartTabs = $state<TerminalChartTab[]>([]);
+  let activeChartId = $state("");
+  let activePanel = $state<TerminalPanel>("trade");
+  let showMarketWatch = $state(true);
   let startDate = $state(new Date().toISOString().slice(0, 10));
   let endDate = $state(new Date().toISOString().slice(0, 10));
   let quoteSource = $state("");
@@ -198,20 +216,15 @@
   let accountError = $state("");
   let marketError = $state("");
 
-  const today = new Intl.DateTimeFormat("ru-RU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  }).format(new Date());
-
-  const navigation = [
-    { label: "Обзор", active: true, icon: "◫" },
-    { label: "Счета", active: false, icon: "▤" },
-    { label: "Рынок", active: false, icon: "⌁" },
-    { label: "Позиции", active: false, icon: "⇄" },
-    { label: "Советники", active: false, icon: "⌘" },
-    { label: "Риск-контроль", active: false, icon: "◇" },
-  ];
+  const availableBrokers = $derived(
+    [...new Map(accounts.map((account) => [account.broker.slug, account.broker] as const)).values()],
+  );
+  const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
+  const brokerAccounts = $derived(
+    activeAccount
+      ? accounts.filter((account) => account.broker.slug === activeAccount.broker.slug)
+      : accounts,
+  );
 
   const filteredPositions = $derived(
     selectedSymbol ? positions.filter((item) => item.symbol === selectedSymbol) : positions,
@@ -267,6 +280,17 @@
       };
     });
   });
+
+  const chartLinePoints = $derived(
+    chartCandles
+      .map((candle) => {
+        const closeY = candle.bullish
+          ? candle.bodyY
+          : candle.bodyY + candle.bodyHeight;
+        return `${candle.x},${closeY}`;
+      })
+      .join(" "),
+  );
 
   function getStatusClass(status: ServiceStatus): string {
     if (status === "online") return "online";
@@ -431,6 +455,7 @@
       if (!quotes.some((quote) => quote.symbol === selectedSymbol)) {
         selectedSymbol = quotes[0]?.symbol ?? "";
       }
+      ensureChartTabs();
       gatewayStatus = "online";
       await loadMarketBars(accountId);
     } catch (error) {
@@ -506,13 +531,158 @@
     }
   }
 
-  function handleAccountChange(event: Event): void {
-    const accountId = (event.currentTarget as HTMLSelectElement).value;
+
+  function persistTerminalPreferences(): void {
+    try {
+      window.localStorage.setItem("mtlink.terminal.preferences.v1", JSON.stringify({
+        selectedAccountId, chartTabs, activeChartId, activePanel, showMarketWatch,
+      }));
+    } catch {
+      // Preferences are optional; terminal functionality must remain available.
+    }
+  }
+
+  function restoreTerminalPreferences(): void {
+    try {
+      const raw = window.localStorage.getItem("mtlink.terminal.preferences.v1");
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof saved.selectedAccountId === "string") selectedAccountId = saved.selectedAccountId;
+      if (typeof saved.activeChartId === "string") activeChartId = saved.activeChartId;
+      if (saved.activePanel === "history" || saved.activePanel === "journal" || saved.activePanel === "advisor") {
+        activePanel = saved.activePanel;
+      } else if (saved.activePanel === "trade") {
+        activePanel = "trade";
+      }
+      if (typeof saved.showMarketWatch === "boolean") showMarketWatch = saved.showMarketWatch;
+      if (Array.isArray(saved.chartTabs)) {
+        chartTabs = saved.chartTabs.flatMap((item): TerminalChartTab[] => {
+          if (!item || typeof item !== "object") return [];
+          const tab = item as Record<string, unknown>;
+          if (typeof tab.id !== "string" || typeof tab.symbol !== "string" || typeof tab.timeframe !== "string") return [];
+          const savedChartType: ChartType = tab.chartType === "line" || tab.chartType === "bars" ? tab.chartType : "candles";
+          const savedScale = typeof tab.scale === "number" && Number.isFinite(tab.scale)
+            ? Math.min(2.4, Math.max(0.6, tab.scale))
+            : 1;
+          return [{ id: tab.id, symbol: tab.symbol, timeframe: tab.timeframe, chartType: savedChartType, scale: savedScale }];
+        });
+      }
+    } catch {
+      chartTabs = [];
+      activeChartId = "";
+    }
+  }
+
+  function updateActiveChartTab(): void {
+    chartTabs = chartTabs.map((tab) => tab.id === activeChartId
+      ? { ...tab, symbol: selectedSymbol, timeframe, chartType, scale: chartScale }
+      : tab);
+    persistTerminalPreferences();
+  }
+
+  function ensureChartTabs(): void {
+    const symbols = new Set(quotes.map((quote) => quote.symbol));
+    chartTabs = chartTabs.filter((tab) => symbols.has(tab.symbol));
+    if (chartTabs.length === 0 && selectedSymbol) {
+      const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol: selectedSymbol, timeframe, chartType, scale: chartScale };
+      chartTabs = [tab];
+      activeChartId = tab.id;
+    }
+    const activeTab = chartTabs.find((tab) => tab.id === activeChartId) ?? chartTabs[0];
+    if (activeTab) {
+      activeChartId = activeTab.id;
+      selectedSymbol = activeTab.symbol;
+      timeframe = activeTab.timeframe;
+      chartType = activeTab.chartType;
+      chartScale = activeTab.scale;
+    }
+    persistTerminalPreferences();
+  }
+
+  function selectChartTab(tabId: string): void {
+    const tab = chartTabs.find((item) => item.id === tabId);
+    if (!tab) return;
+    activeChartId = tab.id;
+    selectedSymbol = tab.symbol;
+    timeframe = tab.timeframe;
+    chartType = tab.chartType;
+    chartScale = tab.scale;
+    persistTerminalPreferences();
+    void loadMarketBars(selectedAccountId);
+  }
+
+  function openChartForSymbol(symbol: string): void {
+    const existing = chartTabs.find((tab) => tab.symbol === symbol);
+    if (existing) {
+      selectChartTab(existing.id);
+      return;
+    }
+    const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol, timeframe: "M5", chartType: "candles", scale: 1 };
+    chartTabs = [...chartTabs, tab];
+    activeChartId = tab.id;
+    selectedSymbol = tab.symbol;
+    timeframe = tab.timeframe;
+    chartType = tab.chartType;
+    chartScale = tab.scale;
+    persistTerminalPreferences();
+    void loadMarketBars(selectedAccountId);
+  }
+
+  function addChartTab(): void {
+    const quote = quotes.find((item) => !chartTabs.some((tab) => tab.symbol === item.symbol)) ?? quotes[0];
+    if (quote) openChartForSymbol(quote.symbol);
+  }
+
+  function closeChartTab(tabId: string): void {
+    if (chartTabs.length <= 1) return;
+    chartTabs = chartTabs.filter((tab) => tab.id !== tabId);
+    if (activeChartId === tabId) {
+      selectChartTab(chartTabs[0].id);
+    } else {
+      persistTerminalPreferences();
+    }
+  }
+
+  function setChartTimeframe(event: Event): void {
+    timeframe = (event.currentTarget as HTMLSelectElement).value;
+    updateActiveChartTab();
+    void loadMarketBars(selectedAccountId);
+  }
+
+  function setChartType(value: ChartType): void {
+    chartType = value;
+    updateActiveChartTab();
+  }
+
+  function zoomChart(delta: number): void {
+    chartScale = Math.min(2.4, Math.max(0.6, Number((chartScale + delta).toFixed(1))));
+    updateActiveChartTab();
+  }
+
+  function setActivePanel(panel: TerminalPanel): void {
+    activePanel = panel;
+    persistTerminalPreferences();
+  }
+
+  function handleBrokerChange(event: Event): void {
+    const slug = (event.currentTarget as HTMLSelectElement).value;
+    const account = accounts.find((item) => item.broker.slug === slug);
+    if (account) selectAccount(account.id);
+  }
+
+  function selectAccount(accountId: string): void {
+    if (!accountId || accountId === selectedAccountId) return;
     tradeMessage = "";
     tradeError = "";
     tradePendingKey = "";
     tradePendingFingerprint = "";
+    selectedAccountId = accountId;
+    persistTerminalPreferences();
     void loadAccountData(accountId);
+  }
+
+  function handleAccountChange(event: Event): void {
+    selectAccount((event.currentTarget as HTMLSelectElement).value);
   }
 
   async function applyMarketFilters(): Promise<void> {
@@ -937,6 +1107,7 @@
   }
 
   onMount(async () => {
+    restoreTerminalPreferences();
     try {
       const response = await fetch("/api/v1/ready/");
       if (!response.ok) throw new Error("API is not ready");
@@ -960,135 +1131,139 @@
   />
 </svelte:head>
 
-<div class="app-shell">
-  <aside class="sidebar">
-    <a class="brand" href="/" aria-label="MT Link — главная">
+<div class="terminal-shell">
+  <header class="terminal-topbar">
+    <a class="terminal-brand" href="/" aria-label="MT Link">
       <span class="brand-mark">M</span>
-      <span class="brand-copy">
-        <strong>MT Link</strong>
-        <small>TRADING PLATFORM</small>
-      </span>
+      <span><strong>MT Link</strong><small>WEB TRADING TERMINAL</small></span>
     </a>
-
-    <div class="workspace-label">РАБОЧЕЕ ПРОСТРАНСТВО</div>
-    <nav aria-label="Основная навигация">
-      {#each navigation as item}
-        <div class={item.active ? "nav-item active" : "nav-item"}>
-          <span class="nav-icon">{item.icon}</span>
-          <span>{item.label}</span>
-          {#if item.label !== "Обзор"}
-            <span class="nav-soon">скоро</span>
-          {/if}
-        </div>
-      {/each}
-    </nav>
-
-    <div class="sidebar-bottom">
-      <div class="environment">
-        <span class="environment-dot"></span>
-        <span>PLATFORM CORE</span>
-      </div>
-      <div class="sidebar-version">MT Link · 0.3.0</div>
+    <div class="terminal-context">
+      <label class="terminal-select">
+        <span>Брокер</span>
+        <select value={activeAccount?.broker.slug ?? ""} onchange={handleBrokerChange} disabled={availableBrokers.length === 0}>
+          {#each availableBrokers as broker (broker.slug)}
+            <option value={broker.slug}>{broker.name}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="terminal-select account-select">
+        <span>Торговый счёт</span>
+        <select value={selectedAccountId} onchange={handleAccountChange} disabled={brokerAccounts.length === 0}>
+          {#each brokerAccounts as account (account.id)}
+            <option value={account.id}>{account.name} · {account.external_id || account.environment.toUpperCase()}</option>
+          {/each}
+        </select>
+      </label>
     </div>
-  </aside>
+    <div class="terminal-topbar-right">
+      {#if activeAccount}
+        <span class={activeAccount.connection_status === "connected" ? "connection-badge connected" : "connection-badge"}>
+          <span class="connection-dot"></span>
+          {activeAccount.connection_status === "connected" ? "Подключён" : activeAccount.connection_status}
+        </span>
+        <span class="terminal-updated">Обновлено: {formatDateTime(quoteUpdatedAt || activeAccount.snapshot?.observed_at)}</span>
+      {:else}
+        <span class="connection-badge">Нет подключённого счёта</span>
+      {/if}
+      <span class={"status-pill " + getStatusClass(apiStatus)}>API {apiStatus === "online" ? "●" : "○"}</span>
+      <span class={"status-pill " + getStatusClass(databaseStatus)}>DB {databaseStatus === "online" ? "●" : "○"}</span>
+      <span class={"status-pill " + getStatusClass(gatewayStatus)}>GW {gatewayStatus === "online" ? "●" : "○"}</span>
+      <button class="terminal-icon-button" aria-label="Обновить данные" title="Обновить данные" onclick={() => selectedAccountId && loadAccountData(selectedAccountId)} disabled={!selectedAccountId || monitorLoading}>↻</button>
+      <a class="terminal-admin-link" href="/admin/" aria-label="Администрирование">⚙</a>
+    </div>
+  </header>
 
-  <main class="main-content">
-    <header class="topbar">
-      <div class="breadcrumbs">Рабочее пространство <span>/</span> Обзор</div>
-      <div class="topbar-right">
-        <span class="mode-badge">DEMO GATEWAY</span>
-        <a class="avatar" href="/admin/login/?next=/" aria-label="Вход в платформу">U</a>
+  <main class="terminal-main">
+    {#if accountStatus === "loading"}
+      <div class="terminal-state"><span class="terminal-spinner"></span><strong>Подключение к MT Link…</strong><p>Загружаем торговые счета и состояние шлюза.</p></div>
+    {:else if accountStatus === "auth"}
+      <div class="terminal-state">
+        <span class="terminal-state-icon">◈</span>
+        <strong>Требуется вход</strong>
+        <p>Пользовательская авторизация MT Link пока находится в отдельном этапе разработки. Для текущей версии используйте существующую сессию Django.</p>
+        <a class="primary-button link-button" href="/admin/login/?next=/">Войти в MT Link</a>
       </div>
-    </header>
-
-    <section class="page">
-      <div class="page-heading">
-        <div>
-          <div class="eyebrow">ПАНЕЛЬ УПРАВЛЕНИЯ</div>
-          <h1>Обзор платформы</h1>
-          <p>Состояние MT Link и мониторинг торговых счетов.</p>
-        </div>
-        <div class="date-label">{today}</div>
+    {:else if accountStatus === "error"}
+      <div class="terminal-state error-state">
+        <strong>Не удалось загрузить рабочее пространство</strong>
+        <p>{accountError}</p>
+        <button class="primary-button" onclick={loadAccounts}>Повторить</button>
       </div>
-
-      <section class="welcome-card">
-        <div class="welcome-copy">
-          <span class="welcome-label">MT LINK CORE</span>
-          <h2>Единая платформа для торговых счетов и стратегий.</h2>
-          <p>
-            Ядро MT Link работает независимо от брокеров. Demo Gateway предоставляет
-            демонстрационные данные без подключения к реальным торговым серверам.
-          </p>
+    {:else if accounts.length === 0}
+      <section class="terminal-onboarding">
+        <div class="terminal-onboarding-copy">
+          <span class="eyebrow">MT LINK · WORKSPACE</span>
+          <h1>Подключите торговый счёт</h1>
+          <p>Добавьте поддерживаемый счёт или создайте демонстрационный. Подключение и проверка выполняются в рамках текущего рабочего пространства.</p>
+          <div class="button-row">
+            <button class="primary-button" onclick={openMT5Form}>{showMT5Form ? "Скрыть форму MT5" : "Подключить MT5"}</button>
+            <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>{creatingDemo ? "Создание…" : "Создать демо-счёт"}</button>
+          </div>
+          {#if accountMessage}<p class="inline-success">{accountMessage}</p>{/if}
+          {#if accountError}<p class="inline-error">{accountError}</p>{/if}
         </div>
-        <div class="welcome-symbol" aria-hidden="true">
-          <div class="symbol-ring ring-one"></div>
-          <div class="symbol-ring ring-two"></div>
-          <div class="symbol-core">M</div>
-        </div>
+        <div class="terminal-onboarding-symbol" aria-hidden="true">M</div>
       </section>
-
-      <div class="section-heading">
-        <div>
-          <h2>Состояние системы</h2>
-          <p>Статус сервисов и доступность шлюза</p>
-        </div>
-      </div>
-
-      <div class="status-grid">
-        <article class="status-card">
-          <div class="status-card-top">
-            <span class="status-icon api-icon">API</span>
-            <span class={`status-pill ${getStatusClass(apiStatus)}`}>
-              {apiStatus === "online" ? "Работает" : apiStatus === "error" ? "Недоступен" : "Проверка"}
-            </span>
+      {#if showMT5Form}
+        <form
+          class="mt5-form"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void createMT5Account();
+          }}
+        >
+          <div class="mt5-form-heading">
+            <div>
+              <strong>Подключение торгового счёта MT5</strong>
+              <p>Укажите адрес веб-терминала брокера и данные торгового счёта.</p>
+            </div>
           </div>
-          <h3>Backend API</h3>
-          <p>Django REST Framework</p>
-        </article>
-
-        <article class="status-card">
-          <div class="status-card-top">
-            <span class="status-icon db-icon">DB</span>
-            <span class={`status-pill ${getStatusClass(databaseStatus)}`}>
-              {databaseStatus === "online" ? "Работает" : databaseStatus === "error" ? "Недоступна" : "Проверка"}
-            </span>
+          <div class="mt5-form-grid">
+            <label class="filter-field mt5-server-field">
+              <span>Адрес веб-терминала</span>
+              <input
+                bind:value={mt5WebTerminalUrl}
+                type="url"
+                maxlength="500"
+                autocomplete="url"
+                placeholder="https://gerchik.co/ru/mt5web"
+                required
+              />
+            </label>
+            <label class="filter-field">
+              <span>Логин счёта MT5</span>
+              <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="username" required />
+            </label>
+            <label class="filter-field">
+              <span>Пароль основного счёта MT5</span>
+              <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
+            </label>
           </div>
-          <h3>База данных</h3>
-          <p>PostgreSQL</p>
-        </article>
-
-        <article class="status-card">
-          <div class="status-card-top">
-            <span class="status-icon gateway-icon">GW</span>
-            <span class={`status-pill ${getStatusClass(gatewayStatus)}`}>
-              {gatewayStatus === "online" ? "Доступен" : gatewayStatus === "error" ? "Ошибка" : accountStatus === "ready" ? "Нет счёта" : "Требуется вход"}
-            </span>
+          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Адрес веб-терминала помогает определить брокера и торговый сервер; соединение устанавливается напрямую с MT5. Пароль шифруется сервером и не отображается повторно. Торговля включается отдельно после проверки соединения.</p>
+          <div class="button-row mt5-actions">
+            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5WebTerminalUrl.trim()}>
+              {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
+            </button>
+            <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
+              Отмена
+            </button>
           </div>
-          <h3>Demo Gateway</h3>
-          <p>Broker-neutral read-only adapter</p>
-        </article>
-      </div>
-
-      <div class="section-heading account-heading">
-        <div>
-          <h2>Торговые счета</h2>
-          <p>Баланс и данные загружаются через Gateway API</p>
+        </form>
+      {/if}
+    {:else}
+      <div class="terminal-account-actions">
+        <div class="terminal-account-summary">
+          <span class="account-broker">{activeAccount?.broker.name} · {activeAccount?.environment.toUpperCase()}</span>
+          <strong>{activeAccount?.name}</strong>
+          <span>Баланс {formatMoney(activeAccount?.snapshot?.balance, activeAccount?.currency || "USD")} · Equity {formatMoney(activeAccount?.snapshot?.equity, activeAccount?.currency || "USD")} · Свободная маржа {formatMoney(activeAccount?.snapshot?.free_margin, activeAccount?.currency || "USD")}</span>
         </div>
         <div class="button-row">
-          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5}>
-            {showMT5Form ? "Закрыть форму" : "Подключить MT5"}
-          </button>
-          {#if accounts.length > 0}
-            <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>
-              {creatingDemo ? "Обновление…" : "Обновить демо-данные"}
-            </button>
-          {/if}
-          <button class="primary-button" onclick={createDemoAccount} disabled={creatingDemo}>
-            {creatingDemo ? "Создание…" : "Добавить демо-счёт"}
-          </button>
+          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5}>{showMT5Form ? "Скрыть подключение" : "Подключить счёт"}</button>
+          <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>{creatingDemo ? "Создание…" : "Добавить Demo"}</button>
         </div>
       </div>
-
+      {#if accountMessage}<p class="inline-success terminal-message">{accountMessage}</p>{/if}
+      {#if accountError}<p class="inline-error terminal-message">{accountError}</p>{/if}
       {#if showMT5Form}
         <form
           class="mt5-form"
@@ -1136,107 +1311,127 @@
         </form>
       {/if}
 
-      {#if accountMessage}
-        <p class="inline-success">{accountMessage}</p>
-      {/if}
-      {#if accountError}
-        <p class="inline-error">{accountError}</p>
-      {/if}
-
-      {#if accountStatus === "loading"}
-        <div class="empty-state">Загрузка счетов…</div>
-      {:else if accountStatus === "auth"}
-        <div class="empty-state auth-state">
-          <strong>Требуется авторизация</strong>
-          <p>Войдите через панель Django, чтобы просматривать свои счета и создавать демо-счёт.</p>
-          <a class="primary-button link-button" href="/admin/login/?next=/">Войти в MT Link</a>
-        </div>
-      {:else if accountStatus === "error"}
-        <div class="empty-state error-state">{accountError}</div>
-      {:else if accounts.length === 0}
-        <div class="empty-state">
-          <strong>Демо-счётов пока нет</strong>
-          <p>Создайте персональный демонстрационный счёт с котировками, позициями и историей.</p>
-        </div>
-      {:else}
-        <div class="account-toolbar">
-          <label class="filter-field">
-            <span>Торговый счёт</span>
-            <select bind:value={selectedAccountId} onchange={handleAccountChange}>
-              {#each accounts as account (account.id)}
-                <option value={account.id}>{account.name} · {account.broker.name}</option>
-              {/each}
-            </select>
-          </label>
-        </div>
-
-        {#each accounts.filter((account) => account.id === selectedAccountId) as account (account.id)}
-          <article class="account-card">
-            <div class="account-card-header">
-              <div>
-                <span class="account-broker">{account.broker.name} · {account.environment.toUpperCase()}</span>
-                <h3>{account.name}</h3>
-                <span class="account-id">{account.external_id}</span>
-              </div>
-              <div class="account-actions">
-                <span class={account.connection_status === "connected" ? "connection-badge connected" : "connection-badge"}>
-                  {account.connection_status === "connected" ? "Подключён" : account.connection_status}
-                </span>
-                {#if account.broker.slug === "alfa-forex" && account.credentials_configured && account.connection_status !== "connected"}
-                  <button
-                    class="secondary-button"
-                    onclick={() => testMT5Connection(account.id)}
-                    disabled={connectingAccountId === account.id}
-                  >
-                    {connectingAccountId === account.id ? "Проверка…" : "Проверить соединение"}
-                  </button>
+      <div class="terminal-workspace">
+        <section class="terminal-chart-panel">
+          <div class="terminal-panel-heading">
+            <div>
+              <span class="eyebrow">MARKET CHART</span>
+              <h1>{selectedSymbol || "График"}</h1>
+              <p>{barsSource || quoteSource || "Источник данных"} · {formatDateTime(barsUpdatedAt || quoteUpdatedAt)}</p>
+            </div>
+            {#if barsSynthetic}<span class="synthetic-badge">DEMO · SYNTHETIC</span>{/if}
+          </div>
+          <div class="chart-tabs" role="tablist" aria-label="Открытые графики">
+            {#each chartTabs as chartTab (chartTab.id)}
+              <div class={activeChartId === chartTab.id ? "chart-tab active" : "chart-tab"}>
+                <button class="chart-tab-select" role="tab" aria-selected={activeChartId === chartTab.id} onclick={() => selectChartTab(chartTab.id)}>{chartTab.symbol}</button>
+                {#if chartTabs.length > 1}
+                  <button class="chart-tab-close" aria-label={"Закрыть график " + chartTab.symbol} onclick={() => closeChartTab(chartTab.id)}>×</button>
                 {/if}
               </div>
-            </div>
-            <div class="account-metrics">
-              <div><span>Баланс</span><strong>{formatMoney(account.snapshot?.balance, account.currency || "USD")}</strong></div>
-              <div><span>Equity</span><strong>{formatMoney(account.snapshot?.equity, account.currency || "USD")}</strong></div>
-              <div><span>Маржа</span><strong>{formatMoney(account.snapshot?.margin, account.currency || "USD")}</strong></div>
-              <div><span>Свободная маржа</span><strong>{formatMoney(account.snapshot?.free_margin, account.currency || "USD")}</strong></div>
-              <div><span>Открытые позиции</span><strong>{positions.length}</strong></div>
-            </div>
-            <div class="data-source">
-              Источник snapshot: {account.snapshot?.source ?? "—"}
-              <span>Обновлено: {formatDateTime(account.snapshot?.observed_at)}</span>
-            </div>
-          </article>
-        {/each}
-
-        {#if accountError}
-          <p class="inline-error">{accountError}</p>
-        {/if}
-
-        <div class="section-heading quote-heading">
-          <div>
-            <h2>Котировки</h2>
-            <p>{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</p>
+            {/each}
+            <button class="chart-tab-add" aria-label="Добавить график" title="Добавить график" onclick={addChartTab} disabled={quotes.length === 0}>+</button>
           </div>
-        </div>
-        <div class="quote-table-wrap">
-          <table class="quote-table data-table">
-            <thead><tr><th>Инструмент</th><th>Bid</th><th>Ask</th><th>Спред</th><th>Время</th></tr></thead>
-            <tbody>
-              {#each quotes as quote (quote.id)}
-                <tr>
-                  <td class="symbol-cell">{quote.symbol}</td>
-                  <td>{quote.bid}</td>
-                  <td>{quote.ask}</td>
-                  <td>{(Number(quote.ask) - Number(quote.bid)).toFixed(5)}</td>
-                  <td>{formatDateTime(quote.observed_at)}</td>
-                </tr>
-              {:else}
-                <tr><td colspan="5" class="table-empty">Нет котировок</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
+          <div class="chart-toolbar">
+            <label class="filter-field chart-timeframe">
+              <span>Период</span>
+              <select value={timeframe} onchange={setChartTimeframe}>
+                <option value="M1">M1</option><option value="M5">M5</option><option value="M15">M15</option>
+                <option value="M30">M30</option><option value="H1">H1</option><option value="H4">H4</option><option value="D1">D1</option>
+              </select>
+            </label>
+            <div class="chart-type-switch" aria-label="Вид графика">
+              <button class:active={chartType === "candles"} onclick={() => setChartType("candles")}>Свечи</button>
+              <button class:active={chartType === "bars"} onclick={() => setChartType("bars")}>Бары</button>
+              <button class:active={chartType === "line"} onclick={() => setChartType("line")}>Линия</button>
+            </div>
+            <div class="chart-zoom">
+              <button aria-label="Уменьшить масштаб" onclick={() => zoomChart(-0.2)} disabled={chartScale <= 0.6}>−</button>
+              <span>{Math.round(chartScale * 100)}%</span>
+              <button aria-label="Увеличить масштаб" onclick={() => zoomChart(0.2)} disabled={chartScale >= 2.4}>+</button>
+            </div>
+            <button class="secondary-button advisor-soon" disabled title="Каталог советников появится после реализации Strategy API">Советники · скоро</button>
+          </div>
+          <div class="chart-range">
+            <label class="filter-field"><span>С</span><input type="date" bind:value={startDate} /></label>
+            <label class="filter-field"><span>По</span><input type="date" bind:value={endDate} /></label>
+            <button class="secondary-button" onclick={applyMarketFilters} disabled={monitorLoading || !selectedSymbol}>Обновить график</button>
+          </div>
+          <article class="chart-card terminal-chart-card">
+            {#if marketError}
+              <div class="chart-empty inline-error">{marketError}</div>
+            {:else if chartCandles.length === 0}
+              <div class="chart-empty">Нет данных для выбранного инструмента и периода.</div>
+            {:else}
+              <div class="chart-scroll">
+                <svg class="candlestick-chart" style={"width: " + chartScale * 100 + "%"} viewBox="0 0 1000 270" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
+                  {#each [0, 1, 2, 3, 4] as line}
+                    <line x1="12" x2="988" y1={18 + line * 55} y2={18 + line * 55} class="chart-grid" />
+                  {/each}
+                  {#if chartType === "candles"}
+                    {#each chartCandles as candle (candle.time)}
+                      <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                      <rect x={candle.x - candle.width / 2} y={candle.bodyY} width={candle.width} height={candle.bodyHeight} rx="1" class={candle.bullish ? "candle-body bullish" : "candle-body bearish"} />
+                    {/each}
+                  {:else if chartType === "bars"}
+                    {#each chartCandles as candle (candle.time)}
+                      <line x1={candle.x} x2={candle.x} y1={candle.highY} y2={candle.lowY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                      <line x1={candle.x - candle.width * 0.45} x2={candle.x} y1={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} y2={candle.bullish ? candle.bodyY + candle.bodyHeight : candle.bodyY} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                      <line x1={candle.x} x2={candle.x + candle.width * 0.45} y1={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} y2={candle.bullish ? candle.bodyY : candle.bodyY + candle.bodyHeight} class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"} />
+                    {/each}
+                  {:else}
+                    <polyline points={chartLinePoints} class="chart-line" />
+                  {/if}
+                </svg>
+              </div>
+              <div class="chart-legend">
+                <span>Свечей: {bars.length}</span>
+                <span>Последняя: {formatDateTime(bars[bars.length - 1].time)}</span>
+                <span>{barsSynthetic ? "Синтетические данные Demo Gateway" : barsSource}</span>
+              </div>
+            {/if}
+          </article>
+        </section>
 
-        <div class="section-heading monitor-heading">
+        {#if showMarketWatch}
+          <aside class="market-watch-panel">
+            <div class="market-watch-heading">
+              <div><span class="eyebrow">MARKET WATCH</span><h2>Обзор рынка</h2></div>
+              <span class="count-badge">{quotes.length}</span>
+            </div>
+            <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
+            <div class="market-watch-table-wrap">
+              <table class="market-watch-table">
+                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th></tr></thead>
+                <tbody>
+                  {#each quotes as quote (quote.id)}
+                    <tr class:active={quote.symbol === selectedSymbol}>
+                      <td><button class="market-symbol-button" onclick={() => openChartForSymbol(quote.symbol)}>{quote.symbol}</button></td>
+                      <td>{quote.bid}</td><td>{quote.ask}</td>
+                      <td class="daily-change" title="Дневное изменение не предоставляется текущим API">{quote.daily_change ?? quote.daily_change_percent ?? "—"}</td>
+                    </tr>
+                  {:else}
+                    <tr><td colspan="4" class="table-empty">Нет инструментов</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            <p class="market-watch-note">Дневное изменение отображается только при наличии данных от адаптера.</p>
+          </aside>
+        {/if}
+      </div>
+
+      <section class="terminal-dock">
+        <nav class="terminal-dock-tabs" aria-label="Панели терминала">
+          <button class:active={activePanel === "trade"} onclick={() => setActivePanel("trade")}>Trade <span>{positions.length}</span></button>
+          <button class:active={activePanel === "history"} onclick={() => setActivePanel("history")}>History</button>
+          <button class:active={activePanel === "journal"} onclick={() => setActivePanel("journal")}>Journal</button>
+          <button class:active={activePanel === "advisor"} onclick={() => setActivePanel("advisor")}>Advisor</button>
+          <button class="dock-market-toggle" onclick={() => { showMarketWatch = !showMarketWatch; persistTerminalPreferences(); }}>{showMarketWatch ? "Скрыть Market Watch" : "Показать Market Watch"}</button>
+        </nav>
+        <div class="terminal-dock-content">
+          {#if activePanel === "trade"}
+            <div class="section-heading monitor-heading">
           <div>
             <h2>Торговля</h2>
             <p>Торговые команды проходят серверный Risk Manager перед отправкой в подключённый шлюз</p>
@@ -1411,95 +1606,8 @@
           {/if}
         {/if}
 
-        <div class="section-heading monitor-heading">
-          <div>
-            <h2>Рыночная история</h2>
-            <p>Исторические OHLC-свечи и фильтры торговых данных</p>
-          </div>
-        </div>
-
-        <div class="filter-panel">
-          <label class="filter-field">
-            <span>Инструмент</span>
-            <select bind:value={selectedSymbol}>
-              {#each quotes as quote (quote.id)}
-                <option value={quote.symbol}>{quote.symbol}</option>
-              {/each}
-            </select>
-          </label>
-          <label class="filter-field">
-            <span>Таймфрейм</span>
-            <select bind:value={timeframe}>
-              <option value="M1">M1</option>
-              <option value="M5">M5</option>
-              <option value="M15">M15</option>
-              <option value="M30">M30</option>
-              <option value="H1">H1</option>
-              <option value="H4">H4</option>
-              <option value="D1">D1</option>
-            </select>
-          </label>
-          <label class="filter-field">
-            <span>С</span>
-            <input type="date" bind:value={startDate} />
-          </label>
-          <label class="filter-field">
-            <span>По</span>
-            <input type="date" bind:value={endDate} />
-          </label>
-          <button class="primary-button filter-submit" onclick={applyMarketFilters} disabled={monitorLoading || !selectedSymbol}>
-            Показать
-          </button>
-        </div>
-
-        <article class="chart-card">
-          <div class="chart-header">
-            <div>
-              <strong>{selectedSymbol || "—"} · {timeframe}</strong>
-              <span>{barsSource || "Исторические данные"} · {formatDateTime(barsUpdatedAt)}</span>
-            </div>
-            {#if barsSynthetic}
-              <span class="synthetic-badge">СИНТЕТИЧЕСКИЕ ДАННЫЕ</span>
-            {/if}
-          </div>
-          {#if marketError}
-            <div class="chart-empty inline-error">{marketError}</div>
-          {:else if bars.length === 0}
-            <div class="chart-empty">Нет свечей для выбранных параметров.</div>
-          {:else}
-            <div class="chart-scroll">
-              <svg class="candlestick-chart" viewBox="0 0 1000 270" role="img" aria-label="График свечей {selectedSymbol} {timeframe}">
-                {#each [0, 1, 2, 3, 4] as line}
-                  <line x1="12" x2="988" y1={18 + line * 55} y2={18 + line * 55} class="chart-grid" />
-                {/each}
-                {#each chartCandles as candle (candle.time)}
-                  <line
-                    x1={candle.x}
-                    x2={candle.x}
-                    y1={candle.highY}
-                    y2={candle.lowY}
-                    class={candle.bullish ? "candle-wick bullish" : "candle-wick bearish"}
-                  />
-                  <rect
-                    x={candle.x - candle.width / 2}
-                    y={candle.bodyY}
-                    width={candle.width}
-                    height={candle.bodyHeight}
-                    rx="1"
-                    class={candle.bullish ? "candle-body bullish" : "candle-body bearish"}
-                  />
-                {/each}
-              </svg>
-            </div>
-            <div class="chart-legend">
-              <span>Свечей: {bars.length}</span>
-              <span>Последняя: {formatDateTime(bars[bars.length - 1].time)}</span>
-              <span>Объём — условные единицы</span>
-            </div>
-          {/if}
-        </article>
-
-        <div class="section-heading monitor-heading">
+        
+            <div class="section-heading monitor-heading">
           <div>
             <h2>Открытые позиции <span class="count-badge">{filteredPositions.length}</span></h2>
             <p>Позиции, открытые на выбранном счёте</p>
@@ -1677,7 +1785,14 @@
           </table>
         </div>
 
-        <div class="section-heading monitor-heading">
+        
+          {:else if activePanel === "history"}
+            <div class="terminal-history-filters">
+              <div><strong>История операций</strong><span>Данные сделок выбранного счёта</span></div>
+              <label class="filter-field"><span>С</span><input type="date" bind:value={startDate} /></label>
+              <label class="filter-field"><span>По</span><input type="date" bind:value={endDate} /></label>
+            </div>
+            <div class="section-heading monitor-heading">
           <div>
             <h2>История сделок <span class="count-badge">{filteredDeals.length}</span></h2>
             <p>Исполненные сделки за выбранный период и инструмент</p>
@@ -1707,49 +1822,27 @@
             </tbody>
           </table>
         </div>
-      {/if}
-
-      <div class="section-heading roadmap-heading">
-        <div>
-          <h2>Ближайшие этапы</h2>
-          <p>Последовательность создания платформы</p>
-        </div>
-        <a href="https://github.com/ogsvnv/mtlink/blob/main/docs/ROADMAP.md" target="_blank" rel="noreferrer">
-          Вся дорожная карта <span>↗</span>
-        </a>
-      </div>
-
-      <section class="roadmap-list">
-        <div class="roadmap-item completed">
-          <span class="roadmap-number">01</span>
-          <div class="roadmap-copy">
-            <strong>Основа платформы</strong>
-            <span>Django, Svelte, PostgreSQL, Docker Compose и CI</span>
-          </div>
-          <span class="roadmap-state complete">Готово</span>
-        </div>
-        <div class="roadmap-item completed">
-          <span class="roadmap-number">02</span>
-          <div class="roadmap-copy">
-            <strong>Доменная модель и мониторинг</strong>
-            <span>Счета, котировки, свечи, позиции, ордера и история сделок</span>
-          </div>
-          <span class="roadmap-state complete">Готово</span>
-        </div>
-        <div class="roadmap-item current">
-          <span class="roadmap-number">03</span>
-          <div class="roadmap-copy">
-            <strong>Торговый контур и Risk Manager</strong>
-            <span>Демо-операции, лимиты, защита от дублей и аудит</span>
-          </div>
-          <span class="roadmap-state in-progress">Следующий этап</span>
+          {:else if activePanel === "journal"}
+            <div class="terminal-placeholder">
+              <span class="terminal-placeholder-icon">≋</span>
+              <strong>Журнал событий пока не подключён</strong>
+              <p>Для полноценного Journal требуется серверный ресурс JournalEvent и поток событий. Торговые команды не подменяют системный журнал и поэтому здесь не отображаются как события.</p>
+            </div>
+          {:else}
+            <div class="terminal-placeholder">
+              <span class="terminal-placeholder-icon">⌘</span>
+              <strong>Советники появятся после запуска Strategy Runner</strong>
+              <p>Каталог, запуск экземпляров, настройки по parameter_schema и журнал Advisor будут добавлены отдельным этапом. Переключение счёта в терминале не меняет привязку уже запущенного экземпляра.</p>
+            </div>
+          {/if}
         </div>
       </section>
-
-      <footer class="page-footer">
-        <span>MT Link — независимая торговая платформа</span>
-        <span>Реальная торговля отключена</span>
-      </footer>
-    </section>
+    {/if}
   </main>
+
+  <footer class="terminal-footer">
+    <span>MT Link · broker-neutral trading workspace</span>
+    <span>{activeAccount ? activeAccount.broker.name + " / " + activeAccount.environment.toUpperCase() : "Счёт не выбран"} · Торговля контролируется серверным Risk Manager</span>
+  </footer>
 </div>
+

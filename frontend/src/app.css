@@ -490,3 +490,163 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .account-actions { align-items: flex-end; }
   .account-actions .secondary-button { min-height: 30px; padding: 0 8px; font-size: 9px; }
 }
+
+
+/* Terminal workspace */
+.terminal-shell { display: flex; min-height: 100vh; flex-direction: column; background: #0b1220; color: #e8edf7; }
+.terminal-topbar { position: sticky; top: 0; z-index: 5; display: flex; min-height: 76px; align-items: center; gap: 28px; padding: 10px 24px; border-bottom: 1px solid rgba(133,155,184,.15); background: rgba(11,18,32,.97); backdrop-filter: blur(16px); }
+.terminal-brand { display: flex; min-width: 190px; align-items: center; gap: 11px; color: inherit; text-decoration: none; }
+.terminal-brand > span:last-child { display: flex; flex-direction: column; gap: 3px; }
+.terminal-brand strong { font-size: 15px; letter-spacing: .2px; }
+.terminal-brand small { color: #657790; font-size: 8px; font-weight: 800; letter-spacing: 1.1px; }
+.terminal-context { display: flex; min-width: 0; align-items: center; gap: 10px; }
+.terminal-select { display: flex; min-width: 155px; flex-direction: column; gap: 5px; }
+.terminal-select.account-select { min-width: 235px; }
+.terminal-select > span, .chart-range .filter-field > span { color: #75869e; font-size: 8px; font-weight: 750; letter-spacing: .7px; text-transform: uppercase; }
+.terminal-select select { max-width: 100%; min-height: 34px; padding: 0 29px 0 10px; border: 1px solid #2a3a51; border-radius: 6px; outline: 0; background: #111d30; color: #dce5f0; font: inherit; font-size: 10px; color-scheme: dark; }
+.terminal-select select:focus { border-color: rgba(84,212,178,.65); }
+.terminal-topbar-right { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.terminal-updated { color: #70819a; font-size: 9px; white-space: nowrap; }
+.connection-badge { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.connection-dot { width: 6px; height: 6px; border-radius: 50%; background: #8c9bb0; }
+.connection-badge.connected .connection-dot { background: #62d8b9; box-shadow: 0 0 8px rgba(98,216,185,.65); }
+.terminal-icon-button, .terminal-admin-link { display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--border); border-radius: 7px; background: rgba(120,139,164,.08); color: #aebdd0; cursor: pointer; font-size: 17px; text-decoration: none; }
+.terminal-icon-button:disabled { cursor: wait; opacity: .45; }
+.terminal-main { width: 100%; max-width: 1920px; flex: 1; margin: 0 auto; padding: 16px 20px 20px; }
+.terminal-account-actions { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 14px; padding: 12px 15px; border: 1px solid var(--border); border-radius: 9px; background: rgba(17,27,44,.68); }
+.terminal-account-summary { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.terminal-account-summary strong { color: #e9f0f8; font-size: 13px; }
+.terminal-account-summary > span:last-child { overflow: hidden; color: #8292a9; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-message { margin: 8px 0; }
+.terminal-workspace { display: grid; grid-template-columns: minmax(0,1fr) 360px; align-items: stretch; gap: 14px; }
+.terminal-chart-panel, .market-watch-panel, .terminal-dock { min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: rgba(15,25,41,.93); }
+.terminal-chart-panel { overflow: hidden; padding: 16px 17px 12px; }
+.terminal-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.terminal-panel-heading h1 { margin: 5px 0 3px; font-size: 21px; }
+.terminal-panel-heading p { margin: 0; color: #7788a0; font-size: 9px; }
+.chart-tabs { display: flex; min-height: 39px; align-items: stretch; gap: 3px; overflow-x: auto; margin: 16px -17px 0; padding: 0 17px; border-bottom: 1px solid rgba(133,155,184,.13); }
+.chart-tab { display: flex; min-width: 90px; align-items: center; border: 1px solid transparent; border-bottom: 0; border-radius: 6px 6px 0 0; background: rgba(120,139,164,.04); }
+.chart-tab.active { border-color: rgba(84,212,178,.22); background: rgba(84,212,178,.08); }
+.chart-tab-select, .chart-tab-close, .chart-tab-add { border: 0; background: transparent; color: #8c9bb0; cursor: pointer; }
+.chart-tab-select { overflow: hidden; flex: 1; padding: 0 9px; font: inherit; font-size: 10px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.chart-tab.active .chart-tab-select { color: #8be5cd; }
+.chart-tab-close { width: 25px; height: 100%; color: #73839a; font-size: 15px; }
+.chart-tab-close:hover { color: #e58d92; }
+.chart-tab-add { width: 32px; border: 1px dashed #34465d; border-radius: 6px 6px 0 0; font-size: 17px; }
+.chart-tab-add:disabled { opacity: .4; cursor: default; }
+.chart-toolbar { display: flex; min-height: 58px; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 1px solid rgba(133,155,184,.1); }
+.chart-timeframe { min-width: 90px; max-width: 110px; }
+.chart-type-switch { display: flex; align-items: center; gap: 3px; padding: 3px; border: 1px solid #293950; border-radius: 7px; background: #0d1728; }
+.chart-type-switch button { min-height: 26px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: #7f90a8; cursor: pointer; font-size: 9px; }
+.chart-type-switch button.active { background: rgba(84,212,178,.13); color: #85e1ca; }
+.chart-zoom { display: flex; align-items: center; gap: 7px; margin-left: auto; }
+.chart-zoom button { width: 27px; height: 27px; border: 1px solid #2b3b52; border-radius: 5px; background: #111d30; color: #b6c4d5; cursor: pointer; }
+.chart-zoom button:disabled { opacity: .4; cursor: default; }
+.chart-zoom span { min-width: 38px; color: #7f90a8; font-size: 9px; text-align: center; }
+.advisor-soon { min-height: 32px; font-size: 9px; white-space: nowrap; }
+.chart-range { display: flex; align-items: end; gap: 9px; padding: 11px 0 4px; }
+.chart-range .filter-field { min-width: 125px; }
+.chart-range .filter-field input { min-height: 30px; }
+.chart-range .secondary-button { min-height: 30px; font-size: 9px; }
+.terminal-chart-card { margin-top: 5px; padding: 7px 4px 9px; border: 0; background: #0d1728; }
+.terminal-chart-card .chart-scroll { min-height: 240px; }
+.terminal-chart-card .candlestick-chart { max-width: none; }
+.chart-line { fill: none; stroke: #70d8bd; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.market-watch-panel { display: flex; flex-direction: column; overflow: hidden; }
+.market-watch-heading { display: flex; align-items: center; justify-content: space-between; padding: 17px 16px 7px; }
+.market-watch-heading h2 { margin: 5px 0 0; color: #e7eef8; font-size: 14px; }
+.market-watch-meta { padding: 0 16px 12px; color: #71829a; font-size: 8px; }
+.market-watch-table-wrap { overflow: auto; }
+.market-watch-table { width: 100%; border-collapse: collapse; text-align: right; }
+.market-watch-table th, .market-watch-table td { padding: 10px 9px; border-top: 1px solid rgba(133,155,184,.1); font-size: 9px; white-space: nowrap; }
+.market-watch-table th { color: #71829a; font-size: 8px; font-weight: 750; }
+.market-watch-table th:first-child, .market-watch-table td:first-child { padding-left: 15px; text-align: left; }
+.market-watch-table tbody tr.active { background: rgba(84,212,178,.065); }
+.market-watch-table td { color: #ccd6e4; font-variant-numeric: tabular-nums; }
+.market-symbol-button { padding: 0; border: 0; background: none; color: #79dfc1; cursor: pointer; font: inherit; font-weight: 750; }
+.daily-change { color: #8192aa !important; }
+.market-watch-note { margin: auto 14px 12px; padding-top: 12px; border-top: 1px solid rgba(133,155,184,.1); color: #71829a; font-size: 8px; line-height: 1.5; }
+.terminal-dock { overflow: hidden; margin-top: 14px; }
+.terminal-dock-tabs { display: flex; min-height: 45px; align-items: stretch; gap: 3px; padding: 0 12px; border-bottom: 1px solid rgba(133,155,184,.14); background: rgba(12,20,33,.78); }
+.terminal-dock-tabs > button { display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #8494aa; cursor: pointer; font-size: 10px; font-weight: 750; }
+.terminal-dock-tabs > button.active { border-bottom-color: #54d4b2; color: #8ce5ce; }
+.terminal-dock-tabs > button span { color: #6f8199; font-size: 8px; }
+.terminal-dock-tabs > button.dock-market-toggle { margin-left: auto; font-size: 8px; font-weight: 500; }
+.terminal-dock-content { max-height: 490px; overflow: auto; padding: 13px 15px 16px; }
+.terminal-dock-content .section-heading { margin-top: 14px; }
+.terminal-dock-content .section-heading:first-child { margin-top: 0; }
+.terminal-dock-content .trade-panel { padding: 13px 14px; }
+.terminal-dock-content .trade-controls { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.terminal-dock-content .pending-order-controls { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.terminal-dock-content .quote-table-wrap { max-height: 270px; overflow: auto; }
+.terminal-dock-content .data-table { min-width: 900px; }
+.terminal-history-filters { display: flex; align-items: end; gap: 12px; margin-bottom: 10px; }
+.terminal-history-filters > div { display: flex; flex: 1; flex-direction: column; gap: 4px; }
+.terminal-history-filters strong { color: #e5edf7; font-size: 12px; }
+.terminal-history-filters span { color: #7889a1; font-size: 9px; }
+.terminal-history-filters .filter-field { min-width: 130px; }
+.terminal-placeholder { display: flex; min-height: 205px; flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; }
+.terminal-placeholder-icon { display: grid; width: 44px; height: 44px; place-items: center; margin-bottom: 13px; border: 1px solid rgba(84,212,178,.22); border-radius: 12px; background: rgba(84,212,178,.07); color: #78ddbf; font-size: 22px; }
+.terminal-placeholder strong { color: #dce5f0; font-size: 12px; }
+.terminal-placeholder p { max-width: 560px; margin: 8px 0 0; color: #8292a9; font-size: 10px; line-height: 1.7; }
+.terminal-state { display: flex; min-height: 58vh; flex-direction: column; align-items: center; justify-content: center; padding: 30px; text-align: center; }
+.terminal-state strong { color: #edf3fa; font-size: 17px; }
+.terminal-state p { max-width: 540px; margin: 9px 0 18px; color: #8494aa; font-size: 11px; line-height: 1.7; }
+.terminal-state-icon { display: grid; width: 52px; height: 52px; place-items: center; margin-bottom: 15px; border: 1px solid rgba(84,212,178,.22); border-radius: 15px; background: rgba(84,212,178,.08); color: #73dfc1; font-size: 25px; }
+.terminal-spinner { width: 24px; height: 24px; margin-bottom: 15px; border: 2px solid rgba(84,212,178,.18); border-top-color: #54d4b2; border-radius: 50%; animation: terminal-spin .8s linear infinite; }
+@keyframes terminal-spin { to { transform: rotate(360deg); } }
+.terminal-onboarding { position: relative; display: flex; min-height: 370px; align-items: center; justify-content: space-between; overflow: hidden; padding: 44px 55px; border: 1px solid rgba(84,212,178,.22); border-radius: 14px; background: radial-gradient(circle at 85% 50%, rgba(36,150,132,.18), transparent 18rem), linear-gradient(110deg,#14283a,#122638 58%,#132b38); }
+.terminal-onboarding-copy { position: relative; z-index: 1; max-width: 580px; }
+.terminal-onboarding-copy h1 { margin: 10px 0; color: #eff8f5; font-size: clamp(25px,3vw,34px); }
+.terminal-onboarding-copy p { margin: 0 0 20px; color: #a3b9c4; font-size: 12px; line-height: 1.7; }
+.terminal-onboarding-symbol { color: rgba(105,225,197,.16); font-size: 180px; font-weight: 850; line-height: 1; }
+.terminal-footer { display: flex; justify-content: space-between; gap: 15px; padding: 12px 22px; border-top: 1px solid rgba(133,155,184,.1); color: #596b83; font-size: 8px; }
+.terminal-main .mt5-form { max-width: 900px; margin: 14px auto; }
+@media (max-width: 1150px) {
+  .terminal-topbar { gap: 14px; padding: 10px 16px; }
+  .terminal-brand { min-width: 155px; }
+  .terminal-workspace { grid-template-columns: minmax(0,1fr) 300px; }
+  .terminal-updated { display: none; }
+  .terminal-dock-content .trade-controls, .terminal-dock-content .pending-order-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 850px) {
+  .terminal-topbar { flex-wrap: wrap; }
+  .terminal-topbar-right { flex: 1; }
+  .terminal-workspace { grid-template-columns: minmax(0,1fr); }
+  .market-watch-panel { max-height: 310px; }
+  .market-watch-note { margin-top: 10px; }
+  .terminal-dock-content { max-height: 420px; }
+}
+@media (max-width: 600px) {
+  .terminal-topbar { gap: 10px; padding: 10px 12px; }
+  .terminal-brand { min-width: 0; }
+  .terminal-brand small { display: none; }
+  .terminal-context { order: 3; width: 100%; }
+  .terminal-select { min-width: 0; flex: 1; }
+  .terminal-select.account-select { min-width: 0; }
+  .terminal-topbar-right { gap: 6px; }
+  .terminal-topbar-right .status-pill { display: none; }
+  .terminal-main { padding: 10px 9px 14px; }
+  .terminal-account-actions { align-items: flex-start; flex-direction: column; padding: 11px; }
+  .terminal-account-actions .button-row { width: 100%; }
+  .terminal-account-actions .button-row button { flex: 1; }
+  .terminal-chart-panel { padding: 12px 10px 9px; }
+  .chart-tabs { margin-right: -10px; margin-left: -10px; padding: 0 10px; }
+  .chart-toolbar { flex-wrap: wrap; gap: 8px; }
+  .chart-zoom { margin-left: 0; }
+  .advisor-soon { margin-left: auto; }
+  .chart-range { flex-wrap: wrap; }
+  .chart-range .filter-field { min-width: calc(50% - 5px); flex: 1; }
+  .chart-range .secondary-button { width: 100%; }
+  .terminal-dock-tabs { overflow-x: auto; padding: 0 6px; }
+  .terminal-dock-tabs > button { padding: 0 9px; }
+  .terminal-dock-tabs > button.dock-market-toggle { display: none; }
+  .terminal-dock-content { max-height: 480px; padding: 10px 9px; }
+  .terminal-dock-content .trade-controls, .terminal-dock-content .pending-order-controls { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .terminal-history-filters { align-items: stretch; flex-wrap: wrap; }
+  .terminal-history-filters > div { flex-basis: 100%; }
+  .terminal-history-filters .filter-field { min-width: calc(50% - 8px); flex: 1; }
+  .terminal-onboarding { min-height: 340px; padding: 26px 20px; }
+  .terminal-onboarding-symbol { position: absolute; right: -15px; bottom: -20px; font-size: 130px; }
+  .terminal-footer { flex-direction: column; gap: 5px; padding: 10px 12px; }
+}
