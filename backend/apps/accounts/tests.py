@@ -12,9 +12,9 @@ from apps.accounts.models import (
     BrokerServer,
     TradingAccount,
 )
-from apps.trading.models import RiskProfile
 from apps.accounts.services import create_demo_account
 from apps.gateway.exceptions import GatewayUnavailable
+from apps.trading.models import RiskProfile
 
 
 User = get_user_model()
@@ -154,7 +154,9 @@ class AccountApiTests(TestCase):
 
 
     @patch("apps.accounts.views.get_gateway")
-    def test_account_gateway_returns_underlying_safe_diagnostic(self, get_gateway):
+    def test_account_gateway_returns_underlying_safe_diagnostic(
+        self, get_gateway
+    ):
         account, _ = create_demo_account(self.user)
         get_gateway.side_effect = GatewayUnavailable(
             "MT5 TLS Server Name is not configured."
