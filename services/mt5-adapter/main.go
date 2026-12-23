@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -176,7 +176,7 @@ type serverSearchResponse struct {
 }
 
 type serverCompanyResponse struct {
-	Company string                `json:"company"`
+	Company string               `json:"company"`
 	Servers []serverInfoResponse `json:"servers"`
 }
 
@@ -924,14 +924,14 @@ func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, tradeResponse{
 		Operation: input.Operation,
-		Status: status,
-		Retcode: result.Retcode,
-		Deal: result.Deal,
-		Order: result.Order,
-		Position: result.Position,
-		Volume: result.Volume,
-		Price: result.Price,
-		Comment: result.Comment,
+		Status:    status,
+		Retcode:   result.Retcode,
+		Deal:      result.Deal,
+		Order:     result.Order,
+		Position:  result.Position,
+		Volume:    result.Volume,
+		Price:     result.Price,
+		Comment:   result.Comment,
 	})
 }
 

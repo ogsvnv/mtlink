@@ -745,6 +745,14 @@
       if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
 
       const isHalted = riskProfile.is_halted;
+      if (
+        isHalted
+        && riskProfile.halt_reason.toLowerCase().includes("unconfirmed")
+        && !window.confirm(
+          "Перед снятием блокировки необходимо сверить открытые позиции и историю сделок MT5. Вы выполнили сверку?"
+        )
+      ) return;
+
       const response = await fetch(
         `/api/v1/accounts/${selectedAccountId}/risk/${isHalted ? "resume" : "halt"}/`,
         {
@@ -1067,7 +1075,7 @@
           <p>Баланс и данные загружаются через Gateway API</p>
         </div>
         <div class="button-row">
-          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5 || brokersLoading}>
+          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5}>
             {showMT5Form ? "Закрыть форму" : "Подключить MT5"}
           </button>
           {#if accounts.length > 0}
