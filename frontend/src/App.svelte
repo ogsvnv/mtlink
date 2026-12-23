@@ -1914,10 +1914,6 @@
 
         {#if showMarketWatch}
           <aside class="market-watch-panel">
-            <div class="market-watch-heading">
-              <div><span class="eyebrow">MARKET WATCH</span><h2>Обзор рынка</h2></div>
-            </div>
-            <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
             <div class="market-watch-symbol-search">
               <div class="market-watch-search-field">
                 <input
@@ -2015,7 +2011,6 @@
                 </tbody>
               </table>
             </div>
-            <p class="market-watch-note">Активные символы обновляются потоком MT5. Дневное изменение доступно только при поддержке источника.</p>
           </aside>
         {/if}
       </div>
