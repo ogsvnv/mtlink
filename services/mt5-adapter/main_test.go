@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -186,5 +187,88 @@ func TestBulkQuotesRejectsTooManySymbols(t *testing.T) {
 
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
+type fakeSymbolSource struct {
+	directory map[string]mtapi.Symbol
+	live      map[string]mtapi.Symbol
+	loadCalls int
+}
+
+func (f *fakeSymbolSource) Symbols(context.Context) (map[string]mtapi.Symbol, error) {
+	f.loadCalls++
+	return f.directory, nil
+}
+
+func (f *fakeSymbolSource) Symbol(name string) (mtapi.Symbol, bool) {
+	symbol, ok := f.live[name]
+	return symbol, ok
+}
+
+func TestCachedSymbolsPreserveLiveSpecification(t *testing.T) {
+	key := workers.Key{Login: 123456, Server: "test-server"}
+	server := &apiServer{
+		symbolCaches: make(map[workers.Key]*symbolCache),
+	}
+	source := &fakeSymbolSource{
+		directory: map[string]mtapi.Symbol{
+			"EURUSD": {Name: "EURUSD", ID: 1, Digits: 5},
+		},
+		live: map[string]mtapi.Symbol{
+			"EURUSD": {Name: "EURUSD", ID: 1, Digits: 5},
+		},
+	}
+
+	first, err := server.cachedSymbols(context.Background(), key, source)
+	if err != nil {
+		t.Fatalf("first cachedSymbols() error = %v", err)
+	}
+	if len(first) != 1 || first[0].Point != 0 {
+		t.Fatalf("first symbols = %+v, want initial directory metadata", first)
+	}
+
+	source.live["EURUSD"] = mtapi.Symbol{
+		Name:         "EURUSD",
+		ID:           1,
+		Digits:       5,
+		Point:        0.00001,
+		ContractSize: 100000,
+	}
+	second, err := server.cachedSymbols(context.Background(), key, source)
+	if err != nil {
+		t.Fatalf("second cachedSymbols() error = %v", err)
+	}
+	if source.loadCalls != 1 {
+		t.Fatalf("directory loads = %d, want 1", source.loadCalls)
+	}
+	if len(second) != 1 || second[0].Point != 0.00001 || second[0].ContractSize != 100000 {
+		t.Fatalf("second symbols = %+v, want live specification", second)
+	}
+}
+
+func TestForgetSymbolsReloadsDirectoryOnNextRead(t *testing.T) {
+	key := workers.Key{Login: 123456, Server: "test-server"}
+	server := &apiServer{
+		symbolCaches: make(map[workers.Key]*symbolCache),
+	}
+	source := &fakeSymbolSource{
+		directory: map[string]mtapi.Symbol{
+			"EURUSD": {Name: "EURUSD", ID: 1},
+		},
+		live: map[string]mtapi.Symbol{
+			"EURUSD": {Name: "EURUSD", ID: 1},
+		},
+	}
+
+	if _, err := server.cachedSymbols(context.Background(), key, source); err != nil {
+		t.Fatal(err)
+	}
+	server.forgetSymbols(key)
+	if _, err := server.cachedSymbols(context.Background(), key, source); err != nil {
+		t.Fatal(err)
+	}
+	if source.loadCalls != 2 {
+		t.Fatalf("directory loads = %d, want 2 after invalidation", source.loadCalls)
 	}
 }

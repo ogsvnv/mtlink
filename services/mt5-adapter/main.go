@@ -38,6 +38,19 @@ type apiServer struct {
 	tlsServerName string
 	mu            sync.Mutex
 	connecting    map[workers.Key]struct{}
+	symbolCacheMu sync.Mutex
+	symbolCaches  map[workers.Key]*symbolCache
+}
+
+type symbolSource interface {
+	Symbols(context.Context) (map[string]mtapi.Symbol, error)
+	Symbol(string) (mtapi.Symbol, bool)
+}
+
+type symbolCache struct {
+	mu     sync.Mutex
+	names  []string
+	loaded bool
 }
 
 type apiError struct {
@@ -210,6 +223,7 @@ func newHandler(
 		directory:     directory,
 		tlsServerName: tlsServerName,
 		connecting:    make(map[workers.Key]struct{}),
+		symbolCaches:  make(map[workers.Key]*symbolCache),
 	}
 
 	protected := http.NewServeMux()
@@ -343,6 +357,7 @@ func (s *apiServer) disconnect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session_not_found", "session not found")
 		return
 	}
+	s.forgetSymbols(key)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -392,21 +407,16 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := requestContext(r)
 	defer cancel()
-	symbols, err := client.Symbols(ctx)
+
+	key := worker.Status().Key
+	symbols, err := s.cachedSymbols(ctx, key, client)
 	if err != nil {
 		writeBrokerError(w, err)
 		return
 	}
 
-	names := make([]string, 0, len(symbols))
-	for name := range symbols {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
-	result := make([]symbolResponse, 0, len(names))
-	for _, name := range names {
-		symbol := symbols[name]
+	result := make([]symbolResponse, 0, len(symbols))
+	for _, symbol := range symbols {
 		result = append(result, symbolResponse{
 			Name:                   symbol.Name,
 			ID:                     symbol.ID,
@@ -425,6 +435,50 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": result})
+}
+
+func (s *apiServer) cachedSymbols(
+	ctx context.Context,
+	key workers.Key,
+	source symbolSource,
+) ([]mtapi.Symbol, error) {
+	s.symbolCacheMu.Lock()
+	cache, exists := s.symbolCaches[key]
+	if !exists {
+		cache = &symbolCache{}
+		s.symbolCaches[key] = cache
+	}
+	s.symbolCacheMu.Unlock()
+
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+
+	if !cache.loaded {
+		directory, err := source.Symbols(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cache.names = make([]string, 0, len(directory))
+		for name := range directory {
+			cache.names = append(cache.names, name)
+		}
+		sort.Strings(cache.names)
+		cache.loaded = true
+	}
+
+	result := make([]mtapi.Symbol, 0, len(cache.names))
+	for _, name := range cache.names {
+		if symbol, ok := source.Symbol(name); ok {
+			result = append(result, symbol)
+		}
+	}
+	return result, nil
+}
+
+func (s *apiServer) forgetSymbols(key workers.Key) {
+	s.symbolCacheMu.Lock()
+	delete(s.symbolCaches, key)
+	s.symbolCacheMu.Unlock()
 }
 
 func (s *apiServer) quotes(w http.ResponseWriter, r *http.Request) {
