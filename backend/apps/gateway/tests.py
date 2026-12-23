@@ -131,6 +131,7 @@ class MT5GatewayTests(TestCase):
 
     def test_missing_credentials_returns_unavailable_health(self):
         self.account.credentials.delete()
+        self.account = TradingAccount.objects.get(pk=self.account.pk)
 
         health = self.gateway.test_connection(self.account)
 
