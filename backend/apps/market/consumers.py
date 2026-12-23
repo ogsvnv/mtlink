@@ -31,7 +31,7 @@ def build_market_stream_config(account_id, user_id, symbol):
     gateway = MT5Gateway()
     login, params, broker_symbol = gateway.quote_stream_details(account, symbol)
     return {
-        "base_url": settings.MT5_ADAPTER_URL,
+        "base_url": settings.MT5_ADAPTER_URL.rstrip("/"),
         "token": settings.MT5_ADAPTER_API_TOKEN,
         "login": login,
         "params": {**params, "symbols": broker_symbol},
