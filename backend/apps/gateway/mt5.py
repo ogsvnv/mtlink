@@ -979,11 +979,6 @@ class MT5Gateway:
             raise GatewayUnavailable("The MT5 close volume is invalid.")
 
         exit_types = (Deal.EntryType.OUT, Deal.EntryType.INOUT)
-        previous_exit_volume = self._position_deal_volume(
-            account,
-            ticket,
-            exit_types,
-        )
         result = self._submit_trade(
             account,
             {
@@ -992,6 +987,11 @@ class MT5Gateway:
                 "volume": float(volume),
             },
         )
+        deal_ticket = str(result.get("deal") or "")
+        if not deal_ticket:
+            raise GatewayExecutionUnknown(
+                "MT5 did not return the close deal ticket. Reconcile positions and deal history before retrying."
+            )
         executed_volume = _decimal(result.get("volume") or volume)
         if executed_volume <= 0 or executed_volume > volume:
             raise GatewayExecutionUnknown(
@@ -1009,13 +1009,15 @@ class MT5Gateway:
                 "MT5 accepted the close request, but the updated position and deal history could not be verified."
             ) from error
 
-        confirmed_exit_volume = (
-            self._position_deal_volume(account, ticket, exit_types)
-            - previous_exit_volume
-        )
-        if confirmed_exit_volume < executed_volume:
+        close_deal = Deal.objects.filter(
+            account=account,
+            external_id=deal_ticket,
+            external_position_id=str(ticket),
+            entry_type__in=exit_types,
+        ).first()
+        if close_deal is None or close_deal.volume < executed_volume:
             raise GatewayExecutionUnknown(
-                "MT5 returned a successful close response without a matching exit deal. Reconcile the account before retrying."
+                "MT5 returned a successful close response without the matching exit deal. Reconcile the account before retrying."
             )
 
         live_position = next(

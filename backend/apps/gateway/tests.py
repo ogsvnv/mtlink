@@ -655,6 +655,68 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(result.status, "filled")
         self.assertEqual(position.status, Position.Status.CLOSED)
 
+    def test_partial_close_requires_matching_exit_deal_and_remaining_position_volume(self):
+        instrument = TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol="EURUSD",
+            display_name="EURUSD",
+            point=Decimal("0.00001"),
+            contract_size=Decimal("100000"),
+        )
+        position = Position.objects.create(
+            account=self.account,
+            instrument=instrument,
+            external_id="1001",
+            side=Position.Side.BUY,
+            volume=Decimal("0.10"),
+            open_price=Decimal("1.07"),
+            opened_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+        )
+        self.position_results = [
+            {
+                "ticket": 1001, "symbol": "EURUSD", "side": "buy",
+                "volume": 0.05, "open_price": 1.07,
+                "stop_loss": 0, "take_profit": 1.09,
+                "profit": 0.5, "swap": 0, "commission": -0.05,
+                "opened_at": "2026-12-22T10:00:00Z",
+            }
+        ]
+        self.deal_results = [
+            {
+                "ticket": 5001, "order": 2001, "position": 1001,
+                "symbol": "EURUSD", "side": "buy", "entry": "in",
+                "volume": 0.1, "price": 1.07, "profit": 0,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-22T10:00:00Z",
+            },
+            {
+                "ticket": 5002, "order": 2002, "position": 1001,
+                "symbol": "EURUSD", "side": "sell", "entry": "out",
+                "volume": 0.05, "price": 1.08, "profit": 0.5,
+                "commission": 0, "swap": 0,
+                "executed_at": "2026-12-22T11:00:00Z",
+            },
+        ]
+        self.gateway.client.post.return_value = {
+            "status": "partially_filled",
+            "order": 0,
+            "deal": 5002,
+            "position": 1001,
+            "volume": 0.05,
+            "retcode": 10010,
+        }
+
+        result = self.gateway.close_position(
+            self.account,
+            position,
+            Decimal("0.10"),
+        )
+
+        position.refresh_from_db()
+        self.assertEqual(result.status, "partially_filled")
+        self.assertEqual(position.status, Position.Status.OPEN)
+        self.assertEqual(position.volume, Decimal("0.05000000"))
+
     def test_real_mt5_account_can_read_quotes(self):
         self.account.environment = TradingAccount.Environment.REAL
         self.account.save(update_fields=("environment",))
