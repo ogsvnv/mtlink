@@ -527,7 +527,8 @@
 
   function getMarketBarsStart(end: string): string {
     const intervalMs = (TIMEFRAME_SECONDS[timeframe] ?? 60) * 1000;
-    const startTimestamp = Date.parse(end) - MARKET_BARS_LIMIT * intervalMs;
+    const alignedEnd = Math.floor(Date.parse(end) / intervalMs) * intervalMs;
+    const startTimestamp = alignedEnd - (MARKET_BARS_LIMIT - 1) * intervalMs;
     return new Date(startTimestamp).toISOString();
   }
 
