@@ -28,7 +28,8 @@ class BrokerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Broker
         fields = (
-            "id", "slug", "name", "description", "capabilities", "servers"
+            "id", "slug", "name", "web_terminal_url", "description",
+            "capabilities", "servers",
         )
         read_only_fields = fields
 
@@ -66,26 +67,76 @@ class MT5CredentialsSerializer(serializers.Serializer):
 
 
 class TradingAccountCreateSerializer(serializers.Serializer):
+    web_terminal_url = serializers.CharField(max_length=500, required=False)
     broker_id = serializers.PrimaryKeyRelatedField(
         source="broker",
         queryset=Broker.objects.filter(is_active=True),
+        required=False,
     )
-    name = serializers.CharField(max_length=120)
+    name = serializers.CharField(max_length=120, required=False)
     environment = serializers.ChoiceField(
         choices=TradingAccount.Environment.choices,
-        default=TradingAccount.Environment.DEMO,
+        required=False,
     )
-    server = serializers.CharField(max_length=128)
+    server = serializers.CharField(max_length=128, required=False)
     credentials = MT5CredentialsSerializer()
 
     def validate(self, attrs):
+        web_terminal_url = attrs.pop("web_terminal_url", "").strip()
+        user = self.context["request"].user
+
+        if web_terminal_url:
+            if any(key in attrs for key in ("broker", "name", "environment", "server")):
+                raise serializers.ValidationError(
+                    "Use either the web-terminal URL or the legacy broker/server fields."
+                )
+            from apps.accounts.broker_discovery import (
+                BrokerResolutionError,
+                resolve_web_terminal,
+            )
+
+            try:
+                broker, server = resolve_web_terminal(web_terminal_url)
+            except BrokerResolutionError as error:
+                raise serializers.ValidationError(
+                    {"web_terminal_url": str(error)}
+                ) from None
+            attrs.update(
+                {
+                    "broker": broker,
+                    "server": server.name,
+                    "environment": (
+                        TradingAccount.Environment.DEMO
+                        if server.is_demo
+                        else TradingAccount.Environment.REAL
+                    ),
+                    "name": f"{broker.name} {attrs['credentials']['login']}"[:120],
+                }
+            )
+            if TradingAccount.objects.filter(
+                user=user,
+                broker=broker,
+                environment=attrs["environment"],
+                external_id=attrs["credentials"]["login"],
+            ).exists():
+                raise serializers.ValidationError(
+                    {"credentials": {"login": "This MT5 account is already connected."}}
+                )
+            return attrs
+
+        required = ("broker", "name", "environment", "server")
+        missing = [field for field in required if field not in attrs]
+        if missing:
+            raise serializers.ValidationError(
+                {field: "This field is required." for field in missing}
+            )
         if attrs["broker"].adapter_key != "mt5":
             raise serializers.ValidationError(
                 {"broker_id": "This endpoint currently supports MT5 brokers only."}
             )
         if attrs["environment"] != TradingAccount.Environment.DEMO:
             raise serializers.ValidationError(
-                {"environment": "Only demo MT5 accounts are enabled at this stage."}
+                {"environment": "Use a broker web-terminal URL to add a real account."}
             )
         user = self.context["request"].user
         if TradingAccount.objects.filter(

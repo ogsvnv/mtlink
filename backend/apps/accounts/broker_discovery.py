@@ -1,0 +1,222 @@
+from hashlib import sha256
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
+from django.db import transaction
+from django.utils.text import slugify
+
+from apps.accounts.models import Broker, BrokerServer
+
+
+class BrokerResolutionError(ValueError):
+    """Raised when a web-terminal URL cannot be mapped to one MT5 server."""
+
+
+def _host(value):
+    candidate = value if "://" in value else f"https://{value}"
+    try:
+        return (urlsplit(candidate).hostname or "").strip(".").lower()
+    except ValueError:
+        return ""
+
+
+def _validate_web_terminal_url(value):
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").strip(".").lower()
+    except ValueError:
+        host = ""
+        parsed = None
+
+    if (
+        parsed is None
+        or parsed.scheme.lower() != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.port not in (None, 443)
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise BrokerResolutionError(
+            "Укажите HTTPS-адрес веб-терминала без логина, пароля и параметров."
+        )
+    try:
+        ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise BrokerResolutionError(
+            "Укажите доменное имя веб-терминала, а не IP-адрес."
+        )
+    if "." not in host or host.endswith((".local", ".localhost")):
+        raise BrokerResolutionError("Не удалось определить домен брокера.")
+
+    path = parsed.path.rstrip("/")
+    return host, f"https://{parsed.netloc.lower()}{path}"
+
+
+def _site_matches(host, site):
+    site_host = _host(site)
+    if not site_host or "." not in site_host:
+        return False
+    return (
+        host == site_host
+        or host.endswith(f".{site_host}")
+        or site_host.endswith(f".{host}")
+    )
+
+
+def _broker_slug(company, host):
+    base = slugify(company)[:54].strip("-") or "mt5-broker"
+    return base if not Broker.objects.filter(slug=base).exclude(
+        web_terminal_url=""
+    ).exclude(web_terminal_url__isnull=True).exists() else (
+        f"{base}-{sha256(host.encode()).hexdigest()[:8]}"
+    )
+
+
+def resolve_web_terminal(web_terminal_url):
+    host, normalized_url = _validate_web_terminal_url(web_terminal_url)
+
+    from apps.gateway.mt5 import MT5AdapterClient
+
+    query_host = host
+    for prefix in ("www.", "terminal.", "web."):
+        if query_host.startswith(prefix):
+            query_host = query_host[len(prefix):]
+            break
+
+    try:
+        result = MT5AdapterClient().get(
+            "/v1/servers/search",
+            params={"company": query_host},
+        )
+    except Exception:
+        raise BrokerResolutionError(
+            "Каталог MT5 сейчас недоступен. Повторите подключение позже."
+        ) from None
+
+    matches = []
+    for company in result.get("results", []):
+        company_name = str(company.get("company") or "").strip()
+        for server in company.get("servers", []):
+            if company_name and server.get("name") and _site_matches(
+                host, str(server.get("site") or "")
+            ):
+                matches.append((company_name, server))
+
+    unique = {}
+    for company_name, server in matches:
+        unique[(company_name, server["name"])] = server
+    matches = [(company, server) for (company, _), server in unique.items()]
+
+    if not matches:
+        raise BrokerResolutionError(
+            "Брокер для этого веб-терминала не найден в каталоге MetaTrader 5."
+        )
+
+    company_names = {company for company, _ in matches}
+    if len(company_names) != 1:
+        raise BrokerResolutionError(
+            "Домен соответствует нескольким брокерам в каталоге MT5."
+        )
+    company_name = next(iter(company_names))
+    slug = _broker_slug(company_name, host)
+    broker = Broker.objects.filter(slug=slug).first()
+
+    if len(matches) > 1:
+        if broker is None:
+            raise BrokerResolutionError(
+                "У брокера несколько MT5-серверов. Сначала задайте сервер по умолчанию в настройках брокера."
+            )
+        candidates = {server["name"] for _, server in matches}
+        default_server = broker.servers.filter(
+            is_active=True,
+            is_default=True,
+            name__in=candidates,
+        ).first()
+        if default_server is None:
+            raise BrokerResolutionError(
+                "У брокера несколько MT5-серверов. Сначала задайте сервер по умолчанию в настройках брокера."
+            )
+        selected = next(
+            server for _, server in matches
+            if server["name"] == default_server.name
+        )
+    else:
+        selected = matches[0][1]
+
+    with transaction.atomic():
+        capabilities = {
+            "account_info": True,
+            "instruments": True,
+            "quotes": True,
+            "historical_data": True,
+            "synthetic_data": False,
+            "positions": True,
+            "orders": True,
+            "deal_history": True,
+            "trading": True,
+        }
+        if broker is None:
+            broker = Broker.objects.create(
+                slug=slug,
+                name=company_name[:120],
+                web_terminal_url=normalized_url,
+                description="MT5 broker discovered from the MetaTrader directory.",
+                adapter_key="mt5",
+                capabilities=capabilities,
+                is_active=True,
+            )
+        else:
+            if broker.web_terminal_url:
+                existing_host = _host(broker.web_terminal_url)
+                if existing_host and existing_host != host and not (
+                    existing_host.endswith(f".{host}")
+                    or host.endswith(f".{existing_host}")
+                ):
+                    raise BrokerResolutionError(
+                        "Домен уже связан с другим профилем брокера."
+                    )
+            broker.web_terminal_url = normalized_url
+            broker.capabilities = capabilities
+            broker.is_active = True
+            broker.save(
+                update_fields=(
+                    "web_terminal_url", "capabilities", "is_active", "updated_at"
+                )
+            )
+
+        server, created = BrokerServer.objects.get_or_create(
+            broker=broker,
+            name=selected["name"],
+            defaults={
+                "tls_server_name": _host(selected.get("site") or "") or host,
+                "is_demo": bool(selected.get("is_demo")),
+                "is_default": len(matches) == 1,
+                "is_active": True,
+            },
+        )
+        if not created:
+            server.is_demo = bool(selected.get("is_demo"))
+            if not server.tls_server_name:
+                server.tls_server_name = (
+                    _host(selected.get("site") or "") or host
+                )
+            if not broker.servers.filter(is_default=True).exists():
+                server.is_default = True
+            server.is_active = True
+            server.save(
+                update_fields=(
+                    "is_demo", "tls_server_name", "is_default", "is_active",
+                    "updated_at",
+                )
+            )
+        elif not server.is_default and not broker.servers.filter(
+            is_default=True
+        ).exists():
+            server.is_default = True
+            server.save(update_fields=("is_default", "updated_at"))
+
+    return broker, server
