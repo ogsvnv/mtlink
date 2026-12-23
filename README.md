@@ -29,7 +29,7 @@ MT Link не требует установленного терминала Meta
 
 ## Локальный запуск
 
-Скопируйте `.env.example` в `.env`. Задайте пароль PostgreSQL, секрет Django, Bearer token адаптера и Fernet key для шифрования брокерских паролей. Сгенерировать ключ можно командой:
+Скопируйте `.env.example` в `.env`. Задайте пароль PostgreSQL, секрет Django, Bearer token адаптера и Fernet key для шифрования брокерских паролей. `CSRF_TRUSTED_ORIGINS` должен содержать точный origin браузерного frontend; для локального Vite в шаблоне указаны `http://localhost:5173` и `http://127.0.0.1:5173`. При развёртывании замените их на фактический HTTPS-origin. Сгенерировать ключ можно командой:
 
 ~~~bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
