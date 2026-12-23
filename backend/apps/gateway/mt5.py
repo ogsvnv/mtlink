@@ -130,7 +130,10 @@ class MT5Gateway:
 
         if session is None or session.get("state") == "auth_failed":
             if session is not None:
-                self.client.delete(f"/v1/sessions/{login}", params=params)
+                try:
+                    self.client.delete(f"/v1/sessions/{login}", params=params)
+                except AdapterRequestError:
+                    raise GatewayUnavailable("MT5 session could not be restarted.") from None
             try:
                 session = self.client.post(
                     "/v1/sessions",
@@ -140,32 +143,33 @@ class MT5Gateway:
                         "server": account.server,
                     },
                 )
-            except AdapterRequestError:
-                raise GatewayUnavailable("MT5 broker connection failed.") from None
+            except AdapterRequestError as error:
+                if error.status_code != 409:
+                    raise GatewayUnavailable("MT5 broker connection failed.") from None
+                try:
+                    session = self.client.get(path, params=params)
+                except AdapterRequestError:
+                    raise GatewayUnavailable("MT5 broker connection failed.") from None
 
         if session.get("state") != "connected":
             raise GatewayUnavailable("MT5 account is not connected.")
         return login, params
 
+    def _fetch(self, path, params):
+        try:
+            return self.client.get(path, params=params)
+        except AdapterRequestError:
+            raise GatewayUnavailable("MT5 adapter request failed.") from None
+
     def _account_data(self, account):
         login, params = self._ensure_session(account)
-        return self.client.get(
-            f"/v1/sessions/{login}/account",
-            params=params,
-        )
+        return self._fetch(f"/v1/sessions/{login}/account", params)
 
     def test_connection(self, account):
         try:
-            self._account_data(account)
-        except GatewayUnavailable:
-            return GatewayHealth(
-                available=False,
-                status="error",
-                checked_at=timezone.now(),
-                source=self.source,
-                error_code="connection_failed",
-            )
-        except AdapterRequestError:
+            data = self._account_data(account)
+            self._save_snapshot(account, data)
+        except (GatewayUnavailable, AdapterRequestError):
             return GatewayHealth(
                 available=False,
                 status="error",
@@ -181,7 +185,9 @@ class MT5Gateway:
         )
 
     def get_account_snapshot(self, account):
-        data = self._account_data(account)
+        return self._save_snapshot(account, self._account_data(account))
+
+    def _save_snapshot(self, account, data):
         now = timezone.now()
         snapshot = AccountSnapshot.objects.create(
             account=account,
@@ -211,9 +217,9 @@ class MT5Gateway:
 
     def list_instruments(self, account):
         login, params = self._ensure_session(account)
-        data = self.client.get(
+        data = self._fetch(
             f"/v1/sessions/{login}/symbols",
-            params=params,
+            params,
         )
         results = data.get("results", [])
         for item in results:
@@ -251,9 +257,9 @@ class MT5Gateway:
             batch = instruments[offset : offset + 100]
             if not batch:
                 continue
-            data = self.client.get(
+            data = self._fetch(
                 f"/v1/sessions/{login}/quotes",
-                params={
+                {
                     **params,
                     "symbols": ",".join(item.symbol for item in batch),
                 },
@@ -298,9 +304,9 @@ class MT5Gateway:
             raise GatewayUnavailable("Requested MT5 candle range exceeds 1000 bars.")
 
         login, params = self._ensure_session(account)
-        data = self.client.get(
+        data = self._fetch(
             f"/v1/sessions/{login}/candles/{instrument.symbol}",
-            params={
+            {
                 **params,
                 "timeframe": timeframe,
                 "count": count,
@@ -324,9 +330,9 @@ class MT5Gateway:
 
     def list_positions(self, account):
         login, params = self._ensure_session(account)
-        data = self.client.get(
+        data = self._fetch(
             f"/v1/sessions/{login}/positions",
-            params=params,
+            params,
         )
         instruments = {
             item.symbol: item
@@ -360,9 +366,9 @@ class MT5Gateway:
 
     def list_orders(self, account):
         login, params = self._ensure_session(account)
-        data = self.client.get(
+        data = self._fetch(
             f"/v1/sessions/{login}/orders",
-            params=params,
+            params,
         )
         instruments = {
             item.symbol: item
@@ -403,9 +409,9 @@ class MT5Gateway:
 
     def list_deals(self, account):
         login, params = self._ensure_session(account)
-        data = self.client.get(
+        data = self._fetch(
             f"/v1/sessions/{login}/deals",
-            params=params,
+            params,
         )
         instruments = {
             item.symbol: item
