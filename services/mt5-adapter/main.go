@@ -373,8 +373,8 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		wsHost = strings.TrimSpace(*input.WSHost)
 	}
 	workerServer := input.Server
-	if wsHost != "" && strings.TrimSpace(input.ProfileKey) != "" {
-		workerServer = strings.TrimSpace(input.ProfileKey) + "::" + input.Server
+	if profileKey := strings.TrimSpace(input.ProfileKey); profileKey != "" {
+		workerServer = profileKey + "::" + input.Server
 	}
 	key := workers.Key{Login: input.Login, Server: workerServer}
 	tlsServerName := s.tlsServerName
@@ -417,7 +417,7 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 	cfg := mtapi.Config{
 		Login:         input.Login,
 		Password:      input.Password,
-		Server:        key.Server,
+		Server:        input.Server,
 		Host:          wsHost,
 		Timeout:       10 * time.Second,
 		AutoReconnect: true,

@@ -182,7 +182,7 @@ class MT5GatewayTests(TestCase):
         self.gateway.client.post.assert_called_once_with(
             "/v1/sessions/2000095616/trade",
             payload,
-            params={"server": "AlfaForex-Demo", "profile_key": ""},
+            params={"server": "AlfaForex-Demo", "profile_key": "alfa-forex"},
         )
         self.assertEqual(result["status"], "filled")
 

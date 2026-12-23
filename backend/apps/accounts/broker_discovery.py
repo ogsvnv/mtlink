@@ -138,10 +138,38 @@ def resolve_web_terminal(web_terminal_url):
     broker = Broker.objects.filter(slug=slug).first()
 
     if len(matches) > 1:
-        if broker is None:
-            raise BrokerResolutionError(
-                "У брокера несколько MT5-серверов. Сначала задайте сервер по умолчанию в настройках брокера."
-            )
+        with transaction.atomic():
+            if broker is None:
+                broker = Broker.objects.create(
+                    slug=slug,
+                    name=company_name[:120],
+                    web_terminal_url=normalized_url,
+                    description="MT5 broker discovered from the MetaTrader directory.",
+                    adapter_key="mt5",
+                    capabilities={
+                        "account_info": True,
+                        "instruments": True,
+                        "quotes": True,
+                        "historical_data": True,
+                        "synthetic_data": False,
+                        "positions": True,
+                        "orders": True,
+                        "deal_history": True,
+                        "trading": True,
+                        "pending_order_modification": False,
+                    },
+                    is_active=True,
+                )
+            for _, candidate in matches:
+                BrokerServer.objects.get_or_create(
+                    broker=broker,
+                    name=candidate["name"],
+                    defaults={
+                        "tls_server_name": _host(candidate.get("site") or "") or host,
+                        "is_demo": bool(candidate.get("is_demo")),
+                        "is_active": True,
+                    },
+                )
         candidates = {server["name"] for _, server in matches}
         default_server = broker.servers.filter(
             is_active=True,
@@ -150,7 +178,7 @@ def resolve_web_terminal(web_terminal_url):
         ).first()
         if default_server is None:
             raise BrokerResolutionError(
-                "У брокера несколько MT5-серверов. Сначала задайте сервер по умолчанию в настройках брокера."
+                "Для брокера обнаружено несколько MT5-серверов. Администратору нужно выбрать сервер по умолчанию в Django Admin → Brokers → Servers."
             )
         selected = next(
             server for _, server in matches

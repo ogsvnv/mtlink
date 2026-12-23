@@ -163,10 +163,9 @@ class MT5Gateway:
             pass
 
         login = int(account.external_id)
-        namespace_sessions = bool(server_profile and server_profile.ws_host)
         params = {
             "server": account.server,
-            "profile_key": account.broker.slug if namespace_sessions else "",
+            "profile_key": account.broker.slug,
         }
         path = f"/v1/sessions/{login}/status"
 
@@ -196,9 +195,7 @@ class MT5Gateway:
                         "login": login,
                         "password": password,
                         "server": account.server,
-                        "profile_key": (
-                            account.broker.slug if namespace_sessions else ""
-                        ),
+                        "profile_key": account.broker.slug,
                         "ws_host": server_profile.ws_host if server_profile else "",
                         "tls_server_name": (
                             server_profile.tls_server_name if server_profile else ""
