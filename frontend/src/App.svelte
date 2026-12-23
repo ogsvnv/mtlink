@@ -755,10 +755,15 @@
 
   function apiErrorMessage(payload: Record<string, unknown>, fallback: string): string {
     if (typeof payload.detail === "string") return payload.detail;
-    const messages = Object.values(payload).flatMap((value) =>
-      Array.isArray(value) ? value : [value],
-    );
-    return messages.filter((value): value is string => typeof value === "string").join(" ") || fallback;
+    const collect = (value: unknown): string[] => {
+      if (typeof value === "string") return [value];
+      if (Array.isArray(value)) return value.flatMap(collect);
+      if (value && typeof value === "object") {
+        return Object.values(value as Record<string, unknown>).flatMap(collect);
+      }
+      return [];
+    };
+    return collect(payload).join(" ") || fallback;
   }
 
   async function testMT5Connection(accountId: string): Promise<void> {
@@ -788,13 +793,15 @@
         throw new Error(apiErrorMessage(payload, "Не удалось проверить соединение."));
       }
 
-      if (payload.status === "connected") {
-        accountMessage = "MT5 подключён. Снимок счёта обновлён.";
-      } else {
-        accountError = `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}). Проверьте логин, пароль и точное имя сервера MT5.`;
-      }
+      const isConnected = payload.status === "connected";
+      const connectionError = `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}). Проверьте логин, пароль и точное имя сервера MT5.`;
       selectedAccountId = accountId;
       await loadAccounts();
+      if (isConnected) {
+        accountMessage = "MT5 подключён. Снимок счёта обновлён.";
+      } else {
+        accountError = connectionError;
+      }
     } catch (error) {
       accountError = error instanceof Error
         ? error.message
@@ -1092,7 +1099,7 @@
             </div>
             <p class="form-note">Пароль передаётся по текущей сессии, шифруется сервером и не отображается повторно. Укажите точное имя сервера, как в MetaTrader 5. Торговые операции отключены.</p>
             <div class="button-row mt5-actions">
-              <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password.trim() || !mt5Login.trim() || !mt5Server.trim()}>
+              <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5Server.trim()}>
                 {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
               </button>
               <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
