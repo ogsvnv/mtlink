@@ -178,6 +178,7 @@ def resolve_web_terminal(web_terminal_url):
             "orders": True,
             "deal_history": True,
             "trading": True,
+            "pending_order_modification": False,
         }
         if broker is None:
             broker = Broker.objects.create(

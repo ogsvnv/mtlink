@@ -693,6 +693,48 @@
     });
   }
 
+  async function toggleAccountTrading(): Promise<void> {
+    if (!riskProfile) return;
+    const enabled = !riskProfile.trading_enabled;
+    if (enabled && !window.confirm(
+      "Вы разрешаете MT Link отправлять торговые команды на этот счёт с использованием основного пароля MT5. Продолжить?"
+    )) return;
+
+    tradeError = "";
+    tradeMessage = "";
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch(
+        `/api/v1/accounts/${selectedAccountId}/risk/trading/`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({ enabled, ...(enabled ? { confirm: true } : {}) }),
+        },
+      );
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.detail ?? "Не удалось изменить доступ к торговле.");
+      }
+      riskProfile = payload as RiskProfile;
+      tradeMessage = enabled
+        ? "Торговля разрешена для этого счёта."
+        : "Отправка новых торговых команд отключена.";
+      await loadAccountData(selectedAccountId);
+    } catch (error) {
+      tradeError = error instanceof Error
+        ? error.message
+        : "Не удалось изменить доступ к торговле.";
+    }
+  }
+
   async function toggleTradingHalt(): Promise<void> {
     if (!riskProfile) return;
     tradeError = "";
@@ -1223,13 +1265,22 @@
                   TP: {riskProfile.require_take_profit ? "обязателен" : "не требуется"}
                 </span>
               </div>
-              <button
-                class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
-                onclick={toggleTradingHalt}
-                disabled={tradeSubmitting}
-              >
-                {riskProfile.is_halted ? "Возобновить входы" : "Аварийная остановка"}
-              </button>
+              <div class="button-row">
+                <button
+                  class={riskProfile.trading_enabled ? "secondary-button" : "primary-button"}
+                  onclick={toggleAccountTrading}
+                  disabled={tradeSubmitting}
+                >
+                  {riskProfile.trading_enabled ? "Отключить торговлю" : "Разрешить торговлю"}
+                </button>
+                <button
+                  class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
+                  onclick={toggleTradingHalt}
+                  disabled={tradeSubmitting}
+                >
+                  {riskProfile.is_halted ? "Возобновить входы" : "Аварийная остановка"}
+                </button>
+              </div>
             </div>
             <div class="trade-controls">
               <label class="filter-field">
@@ -1594,11 +1645,13 @@
                   <td>{formatDateTime(order.created_at_broker)}</td>
                   <td class="order-actions">
                     {#if order.status === "pending"}
-                      <button
-                        class="secondary-button"
-                        onclick={() => beginOrderEdit(order)}
-                        disabled={tradeSubmitting || riskProfile?.is_halted}
-                      >Изменить</button>
+                      {#if accounts.find((item) => item.id === selectedAccountId)?.broker.adapter_key !== "mt5"}
+                        <button
+                          class="secondary-button"
+                          onclick={() => beginOrderEdit(order)}
+                          disabled={tradeSubmitting || riskProfile?.is_halted}
+                        >Изменить</button>
+                      {/if}
                       <button
                         class="danger-button"
                         onclick={() => cancelPendingOrder(order)}

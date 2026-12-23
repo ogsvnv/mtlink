@@ -10,6 +10,7 @@ def set_alfa_default_server(apps, schema_editor):
         broker.capabilities = {
             **(broker.capabilities or {}),
             "trading": True,
+            "pending_order_modification": False,
         }
         broker.save(update_fields=("capabilities",))
         BrokerServer.objects.filter(
