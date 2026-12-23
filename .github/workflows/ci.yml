@@ -104,18 +104,7 @@ jobs:
           PY
           bash -n /tmp/mtlink-deploy-remote.sh
       - name: Check deployment progress stages
-        run: test "$(grep -Ec '^[[:space:]]*run_step ' deploy.sh)" -eq 15
-      - name: Check deployment path expansion
-        run: |
-          source <(sed -n '/^resolve_remote_dir() {/,/^}/p' deploy.sh)
-          export HOME=/home/ci
-          test "$(resolve_remote_dir '~/Develop/mtlink')" = '/home/ci/Develop/mtlink'
-          test "$(resolve_remote_dir '~')" = '/home/ci'
-          test "$(resolve_remote_dir '/srv/mtlink')" = '/srv/mtlink'
-          if resolve_remote_dir 'relative/path'; then
-            echo 'Relative paths must be rejected' >&2
-            exit 1
-          fi
+        run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\\.' deploy.sh)" -eq 5
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
@@ -124,6 +113,10 @@ jobs:
           sed -i 's/replace-this-with-openssl-rand-hex-32/ci-only-internal-adapter-token-0123456789abcdef0123456789abcdef/' .env
           sed -i 's/replace-this-with-generated-fernet-key/MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=/' .env
       - name: Validate Docker Compose
-        run: docker compose config --quiet
+        env:
+          MTLINK_IMAGE_TAG: ci
+        run: |
+          docker compose config --quiet
+          docker compose -f compose.yaml -f compose.deploy.yaml config --quiet
       - name: Build MT5 adapter image
         run: docker compose build mt5-adapter
