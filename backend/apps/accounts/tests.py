@@ -205,20 +205,21 @@ class AccountApiTests(TestCase):
 
     def test_mt5_account_creation_requires_encryption_key(self):
         self.client.force_authenticate(self.user)
-        response = self.client.post(
-            "/api/v1/accounts/",
-            {
-                "broker_id": str(Broker.objects.get(slug="alfa-forex").pk),
-                "name": "Alfa demo",
-                "environment": "demo",
-                "server": "AlfaForex-Demo",
-                "credentials": {
-                    "login": "2000095616",
-                    "password": "broker-secret",
+        with override_settings(MT5_CREDENTIAL_ENCRYPTION_KEY=""):
+            response = self.client.post(
+                "/api/v1/accounts/",
+                {
+                    "broker_id": str(Broker.objects.get(slug="alfa-forex").pk),
+                    "name": "Alfa demo",
+                    "environment": "demo",
+                    "server": "AlfaForex-Demo",
+                    "credentials": {
+                        "login": "2000095616",
+                        "password": "broker-secret",
+                    },
                 },
-            },
-            format="json",
-        )
+                format="json",
+            )
 
         self.assertEqual(response.status_code, 503)
         self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
