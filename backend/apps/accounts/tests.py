@@ -1,10 +1,11 @@
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from cryptography.fernet import Fernet
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from apps.accounts.models import Broker, TradingAccount
+from apps.accounts.models import AccountCredential, Broker, TradingAccount
 from apps.accounts.services import create_demo_account
 
 
@@ -168,3 +169,79 @@ class AccountApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         demo_broker = next(item for item in response.data if item["slug"] == "demo")
         self.assertTrue(demo_broker["capabilities"]["trading"])
+
+    def test_create_mt5_account_encrypts_password_and_never_returns_it(self):
+        from apps.accounts.credentials import decrypt_password
+
+        encryption_key = Fernet.generate_key().decode("ascii")
+        self.client.force_authenticate(self.user)
+        with override_settings(MT5_CREDENTIAL_ENCRYPTION_KEY=encryption_key):
+            response = self.client.post(
+                "/api/v1/accounts/",
+                {
+                    "broker_id": str(Broker.objects.get(slug="alfa-forex").pk),
+                    "name": "Alfa demo",
+                    "environment": "demo",
+                    "server": "AlfaForex-Demo",
+                    "credentials": {
+                        "login": "2000095616",
+                        "password": "broker-secret",
+                    },
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(response.data["credentials_configured"])
+        self.assertNotIn("password", response.data)
+        account = TradingAccount.objects.get(pk=response.data["id"])
+        credential = AccountCredential.objects.get(account=account)
+        self.assertNotEqual(credential.password_encrypted, "broker-secret")
+        with override_settings(MT5_CREDENTIAL_ENCRYPTION_KEY=encryption_key):
+            self.assertEqual(
+                decrypt_password(credential.password_encrypted),
+                "broker-secret",
+            )
+
+    def test_mt5_account_creation_requires_encryption_key(self):
+        self.client.force_authenticate(self.user)
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "broker_id": str(Broker.objects.get(slug="alfa-forex").pk),
+                "name": "Alfa demo",
+                "environment": "demo",
+                "server": "AlfaForex-Demo",
+                "credentials": {
+                    "login": "2000095616",
+                    "password": "broker-secret",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
+
+    def test_mt5_account_creation_rejects_real_environment(self):
+        self.client.force_authenticate(self.user)
+        with override_settings(
+            MT5_CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii")
+        ):
+            response = self.client.post(
+                "/api/v1/accounts/",
+                {
+                    "broker_id": str(Broker.objects.get(slug="alfa-forex").pk),
+                    "name": "Alfa real",
+                    "environment": "real",
+                    "server": "AlfaForex-Real",
+                    "credentials": {
+                        "login": "2000095616",
+                        "password": "broker-secret",
+                    },
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
