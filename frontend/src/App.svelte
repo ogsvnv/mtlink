@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
 
   const MARKET_BARS_LIMIT = 500;
+  const DEFAULT_MARKET_SYMBOLS = ["EURUSD", "GBPUSD", "XAUUSD"];
   const TIMEFRAME_SECONDS: Record<string, number> = {
     M1: 60,
     M5: 300,
@@ -58,6 +59,15 @@
     observed_at: string;
     daily_change?: string | null;
     daily_change_percent?: string | null;
+  };
+
+  type Instrument = {
+    id: string;
+    symbol: string;
+    canonical_symbol: string;
+    display_name: string;
+    group_path: string;
+    digits: number;
   };
 
   type Position = {
@@ -181,6 +191,11 @@
   let accountStatus = $state<AccountStatus>("loading");
   let accounts = $state<Account[]>([]);
   let quotes = $state<Quote[]>([]);
+  let instruments = $state<Instrument[]>([]);
+  let activeSymbolsByAccount = $state<Record<string, string[]>>({});
+  let symbolSearch = $state("");
+  let symbolSearchOpen = $state(false);
+  let collapsedSymbolGroups = $state<Record<string, boolean>>({});
   let positions = $state<Position[]>([]);
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
@@ -248,6 +263,32 @@
     [...new Map(accounts.map((account) => [account.broker.slug, account.broker] as const)).values()],
   );
   const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
+  const activeSymbols = $derived(activeSymbolsByAccount[selectedAccountId] ?? []);
+  const activeWatchRows = $derived(activeSymbols.map((symbol) => ({
+    symbol,
+    quote: quotes.find((item) => item.symbol === symbol),
+  })));
+  const groupedInstruments = $derived.by(() => {
+    const groups = new Map<string, Instrument[]>();
+    const query = symbolSearch.trim().toLocaleLowerCase();
+    for (const instrument of instruments) {
+      const searchable = [instrument.symbol, instrument.canonical_symbol, instrument.display_name, instrument.group_path]
+        .join(" ").toLocaleLowerCase();
+      if (query && !searchable.includes(query)) continue;
+      const segments = instrument.group_path.split(/[\\/]+/).filter(Boolean);
+      if (segments.length && segments[segments.length - 1].toUpperCase() === instrument.symbol.toUpperCase()) segments.pop();
+      const group = segments.join(" / ") || "Other";
+      const items = groups.get(group) ?? [];
+      items.push(instrument);
+      groups.set(group, items);
+    }
+    return [...groups.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([groupPath, items]) => ({
+        path: groupPath,
+        instruments: items.sort((left, right) => left.symbol.localeCompare(right.symbol)),
+      }));
+  });
   const brokerAccounts = $derived(
     activeAccount
       ? accounts.filter((account) => account.broker.slug === activeAccount.broker.slug)
@@ -525,44 +566,24 @@
     ].slice(-500);
   }
 
-  function startMarketStream(accountId: string, symbol: string, adapterKey: string): void {
+  function startMarketStream(accountId: string, symbols: string[], adapterKey: string): void {
     stopMarketStream();
     const generation = marketStreamGeneration;
-
-    if (!accountId || !symbol) return;
-    if (adapterKey !== "mt5") {
-      marketStreamState = "unavailable";
-      return;
-    }
-
+    if (!accountId || symbols.length === 0) return;
+    if (adapterKey !== "mt5") { marketStreamState = "unavailable"; return; }
     marketStreamRetryAttempt = 0;
     marketStreamState = "connecting";
-
     const connect = (): void => {
       if (generation !== marketStreamGeneration) return;
       const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const url = new URL(
-        `/ws/v1/accounts/${accountId}/market/`,
-        `${scheme}//${window.location.host}`,
-      );
-      url.searchParams.set("symbol", symbol);
-
+      const url = new URL("/ws/v1/accounts/" + accountId + "/market/", scheme + "//" + window.location.host);
+      url.searchParams.set("symbols", symbols.join(","));
       const socket = new WebSocket(url);
       marketStreamSocket = socket;
-
       socket.onmessage = (event: MessageEvent<string>) => {
         if (generation !== marketStreamGeneration) return;
-        let message: {
-          type?: string;
-          status?: string;
-          data?: LiveQuote;
-        };
-        try {
-          message = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-
+        let message: { type?: string; status?: string; data?: LiveQuote };
+        try { message = JSON.parse(event.data); } catch { return; }
         if (message.type === "market.status") {
           if (message.status === "connected") {
             const recovering = marketStreamRetryAttempt > 0 || marketStreamNeedsSnapshot;
@@ -573,56 +594,90 @@
           } else if (message.status === "reconnecting") {
             marketStreamNeedsSnapshot = true;
             marketStreamState = "reconnecting";
-          } else if (message.status === "unavailable") {
-            marketStreamState = "unavailable";
-          } else if (message.status === "error") {
-            marketStreamState = "error";
-          }
+          } else if (message.status === "unavailable") marketStreamState = "unavailable";
+          else if (message.status === "error") marketStreamState = "error";
           return;
         }
-
         if (message.type !== "market.quote" || !message.data) return;
         const quote = message.data;
-        if (quote.symbol !== symbol || !Number.isFinite(Number(quote.bid)) || !Number.isFinite(Number(quote.ask))) {
-          return;
-        }
-
-        latestLiveQuote = quote;
-        quotes = quotes.map((item) => item.symbol === symbol
-          ? {
-              ...item,
-              bid: String(quote.bid),
-              ask: String(quote.ask),
-              observed_at: quote.time,
-            }
-          : item);
+        const bid = Number(quote.bid);
+        const ask = Number(quote.ask);
+        if (!symbols.includes(quote.symbol) || !Number.isFinite(bid) || !Number.isFinite(ask)
+          || bid <= 0 || ask <= 0 || ask < bid) return;
+        if (quote.symbol === selectedSymbol) latestLiveQuote = quote;
+        const exists = quotes.some((item) => item.symbol === quote.symbol);
+        const updated: Quote = {
+          id: quote.symbol, symbol: quote.symbol, source: "mt5",
+          bid: String(bid), ask: String(ask), observed_at: quote.time,
+        };
+        quotes = exists
+          ? quotes.map((item) => item.symbol === quote.symbol ? { ...item, ...updated } : item)
+          : [...quotes, updated];
         quoteUpdatedAt = quote.time;
-        barsUpdatedAt = quote.time;
         marketStreamState = "live";
-        applyLiveQuoteToBars(quote);
+        if (quote.symbol === selectedSymbol) {
+          barsUpdatedAt = quote.time;
+          applyLiveQuoteToBars(quote);
+        }
       };
-
       socket.onclose = (event: CloseEvent) => {
         if (generation !== marketStreamGeneration) return;
         marketStreamSocket = null;
-        if ([4401, 4404, 4406].includes(event.code)) {
-          marketStreamState = "unavailable";
-          return;
-        }
-
+        if ([4401, 4404, 4406].includes(event.code)) { marketStreamState = "unavailable"; return; }
         marketStreamNeedsSnapshot = true;
         marketStreamState = "reconnecting";
         const delay = Math.min(1000 * (2 ** marketStreamRetryAttempt), 15000);
         marketStreamRetryAttempt += 1;
         marketStreamRetryTimer = window.setTimeout(connect, delay);
       };
-
       socket.onerror = () => socket.close();
     };
-
     connect();
   }
 
+  function resolveActiveSymbols(accountId: string, available: Instrument[]): string[] {
+    const availableSymbols = new Set(available.map((instrument) => instrument.symbol));
+    const saved = activeSymbolsByAccount[accountId];
+    if (Array.isArray(saved)) return saved.filter((symbol) => availableSymbols.has(symbol)).slice(0, 100);
+    return DEFAULT_MARKET_SYMBOLS.flatMap((canonical) => {
+      const matches = available.filter((instrument) => instrument.canonical_symbol.toUpperCase() === canonical);
+      const selected = matches.find((instrument) => instrument.symbol.toUpperCase() === canonical) ?? matches[0];
+      return selected ? [selected.symbol] : [];
+    });
+  }
+
+  async function loadActiveQuotes(accountId: string, symbols: string[]): Promise<void> {
+    if (symbols.length === 0) { quotes = []; return; }
+    const query = new URLSearchParams({ symbols: symbols.join(",") });
+    const response = await fetch("/api/v1/accounts/" + accountId + "/quotes/?" + query, { credentials: "same-origin" });
+    if (!response.ok) throw new Error(await describeFailedResponse(response, "котировки активных инструментов"));
+    const payload = await response.json() as ListPayload<Quote>;
+    quotes = payload.results;
+    quoteSource = payload.source;
+    quoteUpdatedAt = payload.updated_at;
+  }
+
+  async function toggleActiveSymbol(symbol: string): Promise<void> {
+    if (!selectedAccountId) return;
+    const current = activeSymbolsByAccount[selectedAccountId] ?? [];
+    const next = current.includes(symbol) ? current.filter((item) => item !== symbol) : [...current, symbol];
+    if (next.length > 100) return;
+    activeSymbolsByAccount = { ...activeSymbolsByAccount, [selectedAccountId]: next };
+    persistTerminalPreferences();
+    try { await loadActiveQuotes(selectedAccountId, next); }
+    catch (error) { marketError = error instanceof Error ? error.message : "Не удалось обновить котировки."; }
+  }
+
+  function toggleSymbolGroup(path: string): void {
+    collapsedSymbolGroups = { ...collapsedSymbolGroups, [path]: !collapsedSymbolGroups[path] };
+  }
+
+  async function selectSearchInstrument(symbol: string): Promise<void> {
+    if (!activeSymbols.includes(symbol)) await toggleActiveSymbol(symbol);
+    openChartForSymbol(symbol);
+    symbolSearchOpen = false;
+    symbolSearch = "";
+  }
   async function loadAccountData(accountId: string): Promise<void> {
     if (!accountId) return;
     selectedAccountId = accountId;
@@ -632,7 +687,7 @@
 
     try {
       const endpoints = [
-        { path: "quotes", label: "котировки" },
+        { path: "instruments", label: "инструменты" },
         { path: "positions", label: "позиции" },
         { path: "orders", label: "ордера" },
         { path: "deals", label: "история сделок" },
@@ -671,10 +726,10 @@
         throw new Error(`Не удалось загрузить данные счёта: ${failures.join("; ")}.`);
       }
 
-      const [quotePayload, positionPayload, orderPayload, dealPayload] = await Promise.all(
+      const [instrumentPayload, positionPayload, orderPayload, dealPayload] = await Promise.all(
         responses.map((response) => response.json()),
       ) as [
-        ListPayload<Quote>,
+        ListPayload<Instrument>,
         ListPayload<Position>,
         ListPayload<Order>,
         ListPayload<Deal>,
@@ -682,14 +737,16 @@
       const riskPayload = await riskResponse.json() as RiskProfile;
       const tradePayload = await tradeResponse.json() as TradeRequestView[];
 
-      quotes = quotePayload.results;
+      instruments = instrumentPayload.results;
       positions = positionPayload.results;
       orders = orderPayload.results;
       deals = dealPayload.results;
       riskProfile = riskPayload;
       tradeRequests = tradePayload.slice(0, 10);
-      quoteSource = quotePayload.source;
-      quoteUpdatedAt = quotePayload.updated_at;
+      const nextActiveSymbols = resolveActiveSymbols(accountId, instruments);
+      await loadActiveQuotes(accountId, nextActiveSymbols);
+      activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: nextActiveSymbols };
+      persistTerminalPreferences();
 
       if (!quotes.some((quote) => quote.symbol === selectedSymbol)) {
         selectedSymbol = quotes[0]?.symbol ?? "";
@@ -699,6 +756,7 @@
       await loadMarketBars(accountId);
     } catch (error) {
       quotes = [];
+      instruments = [];
       positions = [];
       orders = [];
       deals = [];
@@ -775,7 +833,7 @@
   function persistTerminalPreferences(): void {
     try {
       window.localStorage.setItem("mtlink.terminal.preferences.v1", JSON.stringify({
-        selectedAccountId, chartTabs, activeChartId, activePanel, showMarketWatch,
+        selectedAccountId, chartTabs, activeChartId, activePanel, showMarketWatch, activeSymbolsByAccount,
       }));
     } catch {
       // Preferences are optional; terminal functionality must remain available.
@@ -795,6 +853,12 @@
         activePanel = "trade";
       }
       if (typeof saved.showMarketWatch === "boolean") showMarketWatch = saved.showMarketWatch;
+      if (saved.activeSymbolsByAccount && typeof saved.activeSymbolsByAccount === "object") {
+        activeSymbolsByAccount = Object.fromEntries(
+          Object.entries(saved.activeSymbolsByAccount as Record<string, unknown>)
+            .filter((entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every((item) => typeof item === "string")),
+        );
+      }
       if (Array.isArray(saved.chartTabs)) {
         chartTabs = saved.chartTabs.flatMap((item): TerminalChartTab[] => {
           if (!item || typeof item !== "object") return [];
@@ -1364,15 +1428,13 @@
 
   $effect(() => {
     const accountId = selectedAccountId;
-    const symbol = selectedSymbol;
+    const symbols = activeSymbols;
     const adapterKey = activeAccount?.broker.adapter_key ?? "";
-
-    if (!accountId || !symbol) {
+    if (!accountId || symbols.length === 0) {
       stopMarketStream();
       return;
     }
-
-    startMarketStream(accountId, symbol, adapterKey);
+    startMarketStream(accountId, symbols, adapterKey);
     return stopMarketStream;
   });
 </script>
