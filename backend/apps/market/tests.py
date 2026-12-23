@@ -273,8 +273,8 @@ class BrokerInstrumentResolutionTests(TestCase):
         )
 
     def test_ambiguous_canonical_symbol_requires_exact_broker_symbol(self):
+        self.create_instrument("EURUSD", "EURUSD")
         self.create_instrument("EURUSD.a", "EURUSD")
-        self.create_instrument("EURUSDm", "EURUSD")
 
         with self.assertRaises(AmbiguousBrokerSymbolError):
             resolve_broker_instrument(self.broker, "EURUSD")
