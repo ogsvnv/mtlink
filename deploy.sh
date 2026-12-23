@@ -13,6 +13,11 @@ stage_number=0
 stage_total=5
 current_stage="Подготовка"
 last_completed_stage="—"
+commit_sha="—"
+image_tag="—"
+deploy_branch="—"
+deploy_server="—"
+registry="${MTLINK_REGISTRY:-ghcr.io/ogsvnv}"
 cancelled=0
 adapter_test_container=""
 
@@ -49,7 +54,6 @@ finish_deploy() {
     echo "============================================================"
     exit "$exit_code"
 }
-trap cleanup EXIT
 trap finish_deploy EXIT
 
 run_stage() {
@@ -222,7 +226,7 @@ build_containers() {
 }
 
 test_backend_container() {
-    docker compose -f "$repo_dir/compose.yaml" run --rm --no-deps \
+    docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" run --rm --no-deps \
         -e DB_ENGINE=django.db.backends.sqlite3 \
         -e SQLITE_NAME=:memory: \
         backend sh -c \
@@ -230,7 +234,7 @@ test_backend_container() {
 }
 
 test_frontend_container() {
-    docker compose -f "$repo_dir/compose.yaml" run --rm --no-deps \
+    docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" run --rm --no-deps \
         frontend sh -c "npm run check && npm run build"
 }
 
