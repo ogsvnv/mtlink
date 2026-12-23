@@ -664,6 +664,21 @@
     if (next.length > 100) return;
     activeSymbolsByAccount = { ...activeSymbolsByAccount, [selectedAccountId]: next };
     persistTerminalPreferences();
+    if (!next.includes(selectedSymbol)) {
+      const remainingTab = chartTabs.find((tab) => next.includes(tab.symbol));
+      if (remainingTab) {
+        selectChartTab(remainingTab.id);
+      } else if (next.length > 0) {
+        openChartForSymbol(next[0]);
+      } else {
+        chartTabs = [];
+        activeChartId = "";
+        selectedSymbol = "";
+        bars = [];
+        barsSource = "";
+        latestLiveQuote = null;
+      }
+    }
     try { await loadActiveQuotes(selectedAccountId, next); }
     catch (error) { marketError = error instanceof Error ? error.message : "Не удалось обновить котировки."; }
   }
@@ -748,8 +763,8 @@
       activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: nextActiveSymbols };
       persistTerminalPreferences();
 
-      if (!quotes.some((quote) => quote.symbol === selectedSymbol)) {
-        selectedSymbol = quotes[0]?.symbol ?? "";
+      if (!activeSymbols.includes(selectedSymbol)) {
+        selectedSymbol = activeSymbols[0] ?? "";
       }
       ensureChartTabs();
       gatewayStatus = "online";
@@ -885,8 +900,9 @@
   }
 
   function ensureChartTabs(): void {
-    const symbols = new Set(quotes.map((quote) => quote.symbol));
+    const symbols = new Set(activeSymbols);
     chartTabs = chartTabs.filter((tab) => symbols.has(tab.symbol));
+    if (!symbols.has(selectedSymbol)) selectedSymbol = activeSymbols[0] ?? "";
     if (chartTabs.length === 0 && selectedSymbol) {
       const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol: selectedSymbol, timeframe, chartType, scale: chartScale };
       chartTabs = [tab];
@@ -933,8 +949,9 @@
   }
 
   function addChartTab(): void {
-    const quote = quotes.find((item) => !chartTabs.some((tab) => tab.symbol === item.symbol)) ?? quotes[0];
-    if (quote) openChartForSymbol(quote.symbol);
+    const symbol = activeSymbols.find((item) => !chartTabs.some((tab) => tab.symbol === item))
+      ?? activeSymbols[0];
+    if (symbol) openChartForSymbol(symbol);
   }
 
   function closeChartTab(tabId: string): void {
@@ -1731,7 +1748,7 @@
           <aside class="market-watch-panel">
             <div class="market-watch-heading">
               <div><span class="eyebrow">MARKET WATCH</span><h2>Обзор рынка</h2></div>
-              <span class="count-badge">{quotes.length}</span>
+              <span class="count-badge">{activeSymbols.length}</span>
             </div>
             <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
             <div class="market-watch-symbol-search">
