@@ -54,6 +54,7 @@ class MT5GatewayTests(TestCase):
         )
         self.gateway = MT5Gateway()
         self.gateway.client = Mock()
+        self.symbol_requests = 0
         self.gateway.client.get.side_effect = self.adapter_response
 
     def adapter_response(self, path, params=None):
@@ -71,14 +72,19 @@ class MT5GatewayTests(TestCase):
                 "free_margin_available": False,
             }
         if path.endswith("/symbols"):
+            self.symbol_requests += 1
+            specification_available = self.symbol_requests > 1
             return {
                 "results": [
                     {
                         "name": "EURUSD",
                         "digits": 5,
-                        "point": 0,
-                        "contract_size": 0,
-                        "specification_available": False,
+                        "point": 0.00001 if specification_available else 0,
+                        "contract_size": 100000 if specification_available else 0,
+                        "specification_available": specification_available,
+                        "min_volume_raw": 10000000 if specification_available else 0,
+                        "max_volume_raw": 10000000000 if specification_available else 0,
+                        "volume_step_raw": 10000000 if specification_available else 0,
                     }
                 ]
             }
@@ -178,6 +184,19 @@ class MT5GatewayTests(TestCase):
         self.assertIsNone(instruments[0].min_volume)
         self.assertIsNone(instruments[0].max_volume)
         self.assertIsNone(instruments[0].volume_step)
+
+    def test_quote_subscription_refreshes_symbol_specification(self):
+        self.gateway.list_quotes(self.account)
+
+        instrument = TradingInstrument.objects.get(
+            broker=self.broker,
+            symbol="EURUSD",
+        )
+        self.assertEqual(instrument.point, Decimal("0.00001"))
+        self.assertEqual(instrument.contract_size, Decimal("100000"))
+        self.assertEqual(instrument.min_volume, Decimal("0.1"))
+        self.assertEqual(instrument.max_volume, Decimal("100"))
+        self.assertEqual(instrument.volume_step, Decimal("0.1"))
 
     def test_quote_sync_updates_existing_quote(self):
         self.gateway.list_quotes(self.account)
