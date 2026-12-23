@@ -263,7 +263,6 @@
   let showMarketWatch = $state(true);
   let startDate = $state(new Date().toISOString().slice(0, 10));
   let endDate = $state(new Date().toISOString().slice(0, 10));
-  let quoteSource = $state("");
   let quoteUpdatedAt = $state("");
   let barsSource = $state("");
   let barsSynthetic = $state(false);
@@ -776,7 +775,6 @@
     const payload = await response.json() as ListPayload<Quote>;
     quotes = payload.results;
     quoteDirectionsBySymbol = {};
-    quoteSource = payload.source;
     quoteUpdatedAt = payload.updated_at;
   }
 
@@ -964,7 +962,6 @@
       bars = [];
       riskProfile = null;
       tradeRequests = [];
-      quoteSource = "";
       quoteUpdatedAt = "";
       barsSource = "";
       barsUpdatedAt = "";
@@ -1867,7 +1864,7 @@
             {:else}
               <div class="chart-layout">
                 <div class="chart-scroll">
-                  <svg class="candlestick-chart" style="width: 100%" viewBox="0 0 1000 300" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
+                  <svg class="candlestick-chart" style="width: 100%" viewBox="0 0 1000 300" preserveAspectRatio="none" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
                     {#each chartPriceTicks as tick}
                       <line x1="12" x2="988" y1={tick.y} y2={tick.y} class="chart-grid" />
                     {/each}
@@ -1900,7 +1897,7 @@
                     {/each}
                   </svg>
                 </div>
-                <svg class="chart-price-scale" viewBox="0 0 86 300" role="img" aria-label="Ценовая шкала">
+                <svg class="chart-price-scale" viewBox="0 0 86 300" preserveAspectRatio="none" role="img" aria-label="Ценовая шкала">
                   <line x1="0" x2="0" y1={CHART_PLOT_TOP} y2={CHART_PLOT_BOTTOM} class="chart-axis-line" />
                   {#each chartPriceTicks as tick}
                     <line x1="0" x2="6" y1={tick.y} y2={tick.y} class="chart-axis-tick" />
@@ -1914,10 +1911,6 @@
 
         {#if showMarketWatch}
           <aside class="market-watch-panel">
-            <div class="market-watch-heading">
-              <div><span class="eyebrow">MARKET WATCH</span><h2>Обзор рынка</h2></div>
-            </div>
-            <div class="market-watch-meta">{quoteSource || "Gateway"} · {formatDateTime(quoteUpdatedAt)}</div>
             <div class="market-watch-symbol-search">
               <div class="market-watch-search-field">
                 <input
@@ -2015,7 +2008,6 @@
                 </tbody>
               </table>
             </div>
-            <p class="market-watch-note">Активные символы обновляются потоком MT5. Дневное изменение доступно только при поддержке источника.</p>
           </aside>
         {/if}
       </div>
