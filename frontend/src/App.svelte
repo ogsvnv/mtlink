@@ -699,6 +699,13 @@
       return false;
     }
 
+    try {
+      await loadActiveQuotes(accountId, next);
+    } catch (error) {
+      marketError = error instanceof Error
+        ? error.message
+        : "Не удалось обновить котировки активных инструментов.";
+    }
     activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: next };
     persistTerminalPreferences();
     if (current.includes(symbol)) {
@@ -719,13 +726,6 @@
         latestLiveQuote = null;
       }
       persistTerminalPreferences();
-    }
-    try {
-      await loadActiveQuotes(accountId, next);
-    } catch (error) {
-      marketError = error instanceof Error
-        ? error.message
-        : "Не удалось обновить котировки активных инструментов.";
     }
     return true;
   }
