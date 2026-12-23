@@ -435,6 +435,7 @@ class MT5GatewayTests(TestCase):
                 "login": 2000095617,
                 "password": "new-secret",
                 "server": "AlfaForex-Demo-2",
+                "profile_key": "",
                 "ws_host": "",
                 "tls_server_name": "",
                 "server_time_offset_seconds": 0,
@@ -469,6 +470,7 @@ class MT5GatewayTests(TestCase):
         self.gateway._ensure_session(account)
 
         payload = self.gateway.client.post.call_args.args[1]
+        self.assertEqual(payload["profile_key"], "alfa-forex")
         self.assertEqual(payload["ws_host"], "trade.alfaforex.ru")
         self.assertEqual(payload["tls_server_name"], "trade.alfaforex.ru")
         self.assertEqual(payload["server_time_offset_seconds"], 10800)
