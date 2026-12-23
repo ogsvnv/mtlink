@@ -75,17 +75,21 @@ def record_journal_event(
     correlation_id="",
     metadata=None,
 ):
+    safe_metadata = sanitize_metadata(metadata or {})
+    if metadata_size(safe_metadata) > 8192:
+        safe_metadata = {"truncated": True}
     defaults = {
         "account_id": account_id,
         "occurred_at": occurred_at or timezone.now(),
         "level": level,
         "subsystem": subsystem,
-        "source_ref": source_ref,
+        "source_ref": sanitize_text(source_ref)[:128],
         "code": code,
         "message": sanitize_text(message),
-        "correlation_id": correlation_id,
-        "metadata": sanitize_metadata(metadata or {}),
+        "correlation_id": sanitize_text(correlation_id)[:128],
+        "metadata": safe_metadata,
     }
+    source_event_id = sanitize_text(source_event_id).strip()[:128]
     if source_event_id:
         event, _ = JournalEvent.objects.get_or_create(
             user_id=user_id,
@@ -109,6 +113,10 @@ def ingest_journal_events(*, account, events):
     for item in events:
         safe_message = sanitize_text(item["message"])
         safe_metadata = sanitize_metadata(item.get("metadata") or {})
+        if metadata_size(safe_metadata) > 8192:
+            safe_metadata = {"truncated": True}
+        safe_source_ref = sanitize_text(item.get("source_ref", ""))[:128]
+        safe_correlation_id = sanitize_text(item.get("correlation_id", ""))[:128]
         occurred_at = item.get("occurred_at") or timezone.now()
         fingerprint_payload = {
             "occurred_at": occurred_at.isoformat(),
@@ -116,8 +124,8 @@ def ingest_journal_events(*, account, events):
             "subsystem": item["subsystem"],
             "code": item["code"],
             "message": safe_message,
-            "correlation_id": item.get("correlation_id", ""),
-            "source_ref": item.get("source_ref", ""),
+            "correlation_id": safe_correlation_id,
+            "source_ref": safe_source_ref,
             "metadata": safe_metadata,
         }
         fingerprint = hashlib.sha256(
@@ -140,10 +148,10 @@ def ingest_journal_events(*, account, events):
                 "level": item["level"],
                 "subsystem": item["subsystem"],
                 "source_payload_hash": fingerprint,
-                "source_ref": item.get("source_ref", ""),
+                "source_ref": safe_source_ref,
                 "code": item["code"],
                 "message": safe_message,
-                "correlation_id": item.get("correlation_id", ""),
+                "correlation_id": safe_correlation_id,
                 "metadata": safe_metadata,
             },
         )

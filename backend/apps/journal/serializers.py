@@ -1,3 +1,5 @@
+import re
+
 from rest_framework import serializers
 
 from apps.journal.models import JournalEvent
@@ -55,18 +57,24 @@ class JournalEventInputSerializer(serializers.Serializer):
     metadata = serializers.JSONField(required=False, default=dict)
 
     def validate_source_event_id(self, value):
-        value = value.strip()
+        value = sanitize_text(value).strip()
         if not value:
             raise serializers.ValidationError("This field must not be blank.")
         return value
 
     def validate_code(self, value):
         value = value.strip()
-        if not value or any(char.isspace() for char in value):
+        if re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,99}", value) is None:
             raise serializers.ValidationError(
-                "Code must be a non-empty identifier without whitespace."
+                "Code must be a lowercase identifier using letters, digits, dot, dash or underscore."
             )
         return value
+
+    def validate_source_ref(self, value):
+        return sanitize_text(value).strip()[:128]
+
+    def validate_correlation_id(self, value):
+        return sanitize_text(value).strip()[:128]
 
     def validate_message(self, value):
         value = sanitize_text(value).strip()

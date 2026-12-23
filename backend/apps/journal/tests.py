@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
@@ -90,7 +90,7 @@ class AccountJournalApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data["results"]), 1)
         self.assertEqual(
-            timezone.datetime.fromisoformat(
+            datetime.fromisoformat(
                 response.data["results"][0]["occurred_at"].replace("Z", "+00:00")
             ),
             start,
