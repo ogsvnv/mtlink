@@ -117,7 +117,7 @@ class Order(UUIDTimeStampedModel):
         null=True,
         blank=True,
     )
-    created_at_broker = models.DateTimeField()
+    created_at_broker = models.DateTimeField(null=True, blank=True)
     rejection_reason = models.CharField(max_length=255, blank=True, default="")
 
     class Meta:
