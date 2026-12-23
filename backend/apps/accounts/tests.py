@@ -177,11 +177,13 @@ class AccountApiTests(TestCase):
 
     def test_broker_list_exposes_active_server_names_only(self):
         broker = Broker.objects.get(slug="alfa-forex")
-        BrokerServer.objects.create(
+        BrokerServer.objects.update_or_create(
             broker=broker,
             name="AlfaForexRU-Real",
-            ws_host="trade.alfaforex.ru",
-            tls_server_name="trade.alfaforex.ru",
+            defaults={
+                "ws_host": "trade.alfaforex.ru",
+                "tls_server_name": "trade.alfaforex.ru",
+            },
         )
         BrokerServer.objects.create(
             broker=broker,
