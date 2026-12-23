@@ -112,7 +112,7 @@ Idempotency-Key: <unique-operation-key>
 | POST | /accounts/demo/ | Создать или повторно получить персональный Demo-счёт (реализовано) |
 | GET | /accounts/{account_id}/ | Получить сведения о счёте |
 | PATCH | /accounts/{account_id}/ | Изменить настройки |
-| DELETE | /accounts/{account_id}/ | Отключить счёт |
+| DELETE | /accounts/{account_id}/ | Удалить счёт и его локальные данные MT Link |
 | POST | /accounts/{account_id}/test-connection/ | Проверить подключение |
 | POST | /accounts/{account_id}/sync/ | Запустить синхронизацию |
 | GET | /accounts/{account_id}/capabilities/ | Получить возможности адаптера |
@@ -147,7 +147,7 @@ Idempotency-Key: <unique-operation-key>
 }
 ~~~
 
-Пароль не возвращается в ответах и логах.
+Пароль не возвращается в ответах и логах. DELETE /accounts/{account_id}/ удаляет запись счёта и связанные с ней локальные данные MT Link. Эта операция не закрывает позиции и не отменяет заявки у брокера.
 
 ### 3.2. Брокеры и инструменты
 
