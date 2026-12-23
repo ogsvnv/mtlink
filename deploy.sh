@@ -269,9 +269,9 @@ test_adapter_container() {
 }
 
 test_containers() {
-    test_backend_container
-    test_frontend_container
-    test_adapter_container
+    test_backend_container || return $?
+    test_frontend_container || return $?
+    test_adapter_container || return $?
 }
 
 push_containers() {
