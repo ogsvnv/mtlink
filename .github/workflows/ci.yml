@@ -92,7 +92,7 @@ jobs:
       - name: Check deployment script syntax
         run: bash -n deploy.sh
       - name: Check deployment progress stages
-        run: test "$(grep -c \"^[[:space:]]*run_step \\\"\" deploy.sh)" -eq 15
+        run: test "$(grep -Ec '^[[:space:]]*run_step ' deploy.sh)" -eq 15
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
