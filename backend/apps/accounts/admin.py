@@ -4,12 +4,19 @@ from apps.accounts.models import (
     AccountConnection,
     AccountSnapshot,
     Broker,
+    BrokerServer,
     TradingAccount,
 )
 
 
+class BrokerServerInline(admin.TabularInline):
+    model = BrokerServer
+    extra = 0
+
+
 @admin.register(Broker)
 class BrokerAdmin(admin.ModelAdmin):
+    inlines = (BrokerServerInline,)
     list_display = ("name", "slug", "adapter_key", "is_active")
     list_filter = ("is_active",)
     search_fields = ("name", "slug")
