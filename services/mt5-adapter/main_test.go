@@ -408,6 +408,7 @@ func TestConnectRequestSupportsPerServerSettings(t *testing.T) {
 		"login": 123456,
 		"password": "secret",
 		"server": "Broker-Demo",
+		"profile_key": "broker-a",
 		"ws_host": "trade.example.com",
 		"tls_server_name": "trade.example.com",
 		"server_time_offset_seconds": 10800
@@ -423,6 +424,33 @@ func TestConnectRequestSupportsPerServerSettings(t *testing.T) {
 	}
 	if request.ServerTimeOffsetSeconds == nil || *request.ServerTimeOffsetSeconds != 10800 {
 		t.Fatalf("server_time_offset_seconds = %v", request.ServerTimeOffsetSeconds)
+	}
+}
+
+func TestSessionKeyNamespacesSameServerAcrossBrokers(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/status?server=Demo&profile_key=broker-a",
+		nil,
+	)
+	response := httptest.NewRecorder()
+
+	key, ok := sessionKey(response, request)
+	if !ok {
+		t.Fatal("sessionKey() returned false")
+	}
+	if key.Server != "broker-a::Demo" {
+		t.Fatalf("server key = %q, want broker-a::Demo", key.Server)
+	}
+
+	plainRequest := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/status?server=Demo",
+		nil,
+	)
+	plainKey, ok := sessionKey(httptest.NewRecorder(), plainRequest)
+	if !ok || plainKey.Server != "Demo" {
+		t.Fatalf("legacy server key = %+v, ok = %v", plainKey, ok)
 	}
 }
 
