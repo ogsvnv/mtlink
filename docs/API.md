@@ -221,7 +221,7 @@ Demo Gateway генерирует воспроизводимые синтети�
 
 ### 3.5. Торговые команды и Risk Manager
 
-Реализованный DEMO-поднабор:
+Поддерживаемый поднабор торговых команд:
 
 | Метод | Endpoint | Назначение |
 |---|---|---|
@@ -258,7 +258,8 @@ Content-Type: application/json
   "symbol": "EURUSD",
   "volume": "0.10",
   "stop_loss": "1.08000",
-  "take_profit": "1.09000"
+  "take_profit": "1.09000",
+  "comment": "manual entry"
 }
 ~~~
 
