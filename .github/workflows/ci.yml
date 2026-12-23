@@ -133,7 +133,7 @@ jobs:
       - name: Test MT5 adapter container health
         run: |
           set -euo pipefail
-          container_name="mtlink-adapter-ci-$"
+          container_name="mtlink-adapter-ci-$RANDOM"
           container_id="$(docker run --env-file .env -e MT5_ADAPTER_ADDR=:8081 \
             --name "$container_name" --publish 127.0.0.1::8081 --detach \
             "ghcr.io/ogsvnv/mtlink-mt5-adapter:$MTLINK_IMAGE_TAG")"
