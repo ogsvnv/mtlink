@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ func testHandler() http.Handler {
 		workers.NewPool(),
 		mtapi.NewDirectoryCache(time.Hour),
 		"",
+		false,
 	)
 }
 
@@ -298,5 +300,39 @@ func TestConnectionDiagnosticClassifiesFailures(t *testing.T) {
 				t.Fatalf("unsafe diagnostic message: %q", message)
 			}
 		})
+	}
+}
+
+func TestTLSConfigVerifiesCertificatesByDefault(t *testing.T) {
+	config := newTLSConfig("", false)
+	if config.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify = true, want false by default")
+	}
+	if config.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %d, want TLS 1.2", config.MinVersion)
+	}
+}
+
+func TestTLSConfigAllowsExplicitInsecureOptIn(t *testing.T) {
+	config := newTLSConfig("broker.example", true)
+	if !config.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify = false, want true after explicit opt-in")
+	}
+	if config.ServerName != "broker.example" {
+		t.Fatalf("ServerName = %q, want broker.example", config.ServerName)
+	}
+}
+
+func TestConfiguredMT5HostTrimsWhitespace(t *testing.T) {
+	t.Setenv("MT5_WS_HOST", " trade.alfaforex.ru:443 ")
+	if got := configuredMT5Host(); got != "trade.alfaforex.ru:443" {
+		t.Fatalf("configuredMT5Host() = %q", got)
+	}
+}
+
+func TestConfiguredMT5HostDefaultsToDirectoryResolution(t *testing.T) {
+	t.Setenv("MT5_WS_HOST", "")
+	if got := configuredMT5Host(); got != "" {
+		t.Fatalf("configuredMT5Host() = %q, want empty", got)
 	}
 }

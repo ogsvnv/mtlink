@@ -34,13 +34,14 @@ const (
 )
 
 type apiServer struct {
-	pool          *workers.Pool
-	directory     *mtapi.DirectoryCache
-	tlsServerName string
-	mu            sync.Mutex
-	connecting    map[workers.Key]struct{}
-	symbolCacheMu sync.Mutex
-	symbolCaches  map[workers.Key]*symbolCache
+	pool                  *workers.Pool
+	directory             *mtapi.DirectoryCache
+	tlsServerName         string
+	tlsInsecureSkipVerify bool
+	mu                    sync.Mutex
+	connecting            map[workers.Key]struct{}
+	symbolCacheMu         sync.Mutex
+	symbolCaches          map[workers.Key]*symbolCache
 }
 
 type symbolSource interface {
@@ -184,11 +185,16 @@ func main() {
 	pool := workers.NewPool()
 	defer pool.StopAll()
 
+	tlsInsecureSkipVerify, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("MT5_TLS_INSECURE_SKIP_VERIFY")))
+	if err != nil && strings.TrimSpace(os.Getenv("MT5_TLS_INSECURE_SKIP_VERIFY")) != "" {
+		log.Fatalf("MT5_TLS_INSECURE_SKIP_VERIFY must be a boolean: %v", err)
+	}
 	handler := newHandler(
 		token,
 		pool,
 		mtapi.NewDirectoryCache(24*time.Hour),
 		strings.TrimSpace(os.Getenv("MT5_TLS_SERVER_NAME")),
+		tlsInsecureSkipVerify,
 	)
 	server := &http.Server{
 		Addr:              addr,
@@ -220,13 +226,15 @@ func newHandler(
 	pool *workers.Pool,
 	directory *mtapi.DirectoryCache,
 	tlsServerName string,
+	tlsInsecureSkipVerify bool,
 ) http.Handler {
 	api := &apiServer{
-		pool:          pool,
-		directory:     directory,
-		tlsServerName: tlsServerName,
-		connecting:    make(map[workers.Key]struct{}),
-		symbolCaches:  make(map[workers.Key]*symbolCache),
+		pool:                  pool,
+		directory:             directory,
+		tlsServerName:         tlsServerName,
+		tlsInsecureSkipVerify: tlsInsecureSkipVerify,
+		connecting:            make(map[workers.Key]struct{}),
+		symbolCaches:          make(map[workers.Key]*symbolCache),
 	}
 
 	protected := http.NewServeMux()
@@ -322,19 +330,15 @@ func (s *apiServer) connect(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 
-	// Go's TLS defaults keep certificate and hostname verification enabled.
-	// ServerName only changes the hostname checked against the certificate.
 	cfg := mtapi.Config{
 		Login:         input.Login,
 		Password:      input.Password,
 		Server:        input.Server,
+		Host:          configuredMT5Host(),
 		Timeout:       10 * time.Second,
 		AutoReconnect: true,
 		Directory:     s.directory,
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: s.tlsServerName,
-		},
+		TLSConfig:     newTLSConfig(s.tlsServerName, s.tlsInsecureSkipVerify),
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), connectTimeout)
@@ -952,4 +956,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func configuredMT5Host() string {
+	return strings.TrimSpace(os.Getenv("MT5_WS_HOST"))
+}
+
+func newTLSConfig(serverName string, insecureSkipVerify bool) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		ServerName:         serverName,
+		InsecureSkipVerify: insecureSkipVerify,
+	}
 }

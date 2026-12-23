@@ -43,6 +43,10 @@ class MT5ConnectionError(GatewayUnavailable):
         super().__init__(message)
 
 
+class MT5AccountDataUnavailable(GatewayUnavailable):
+    pass
+
+
 class MT5AdapterClient:
     max_response_bytes = 16 * 1024 * 1024
 
@@ -223,6 +227,12 @@ class MT5Gateway:
                 available=False, status="error", checked_at=timezone.now(),
                 source=self.source, error_code=error.code, error_message=str(error),
             )
+        except MT5AccountDataUnavailable as error:
+            return GatewayHealth(
+                available=False, status="error", checked_at=timezone.now(),
+                source=self.source, error_code="broker_data_unavailable",
+                error_message=str(error),
+            )
         except (GatewayUnavailable, AdapterRequestError):
             return GatewayHealth(
                 available=False, status="error", checked_at=timezone.now(),
@@ -240,6 +250,15 @@ class MT5Gateway:
         return self._save_snapshot(account, self._account_data(account))
 
     def _save_snapshot(self, account, data):
+        if (
+            not isinstance(data, dict)
+            or str(data.get("login") or "") != account.external_id
+            or not str(data.get("currency") or "").strip()
+        ):
+            raise MT5AccountDataUnavailable(
+                "MT5 авторизовал сессию, но не вернул корректные данные счёта."
+            )
+
         now = timezone.now()
         snapshot = AccountSnapshot.objects.create(
             account=account,
@@ -254,7 +273,7 @@ class MT5Gateway:
                 else None
             ),
             credit=_decimal(data.get("credit")),
-            currency=(data.get("currency") or account.currency or "USD")[:8],
+            currency=data["currency"][:8],
         )
         update_fields = []
         if data.get("currency"):

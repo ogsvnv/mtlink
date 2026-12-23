@@ -18,11 +18,13 @@
 | --- | --- | --- | --- |
 | `MT5_ADAPTER_API_TOKEN` | yes | — | Bearer token for all private API routes |
 | `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
+| `MT5_WS_HOST` | no | empty | Optional fixed WebSocket host/access point; when empty, the broker directory resolves the server |
 | `MT5_TLS_SERVER_NAME` | no | empty | Expected DNS name checked against the broker TLS certificate |
+| `MT5_TLS_INSECURE_SKIP_VERIFY` | no | `false` | Explicitly disables TLS certificate and hostname verification; use only for isolated demo testing |
 
 The service refuses to start when `MT5_ADAPTER_API_TOKEN` is shorter than 32 bytes. Generate a random secret (for example, `openssl rand -hex 32`) and keep it outside Git.
 
-TLS certificate chain and hostname verification remain enabled. The optional `MT5_TLS_SERVER_NAME` only supplies the expected certificate name; it does not bypass certificate validation. Set it only after verifying the broker endpoint certificate. Never use `InsecureSkipVerify`.
+TLS certificate chain and hostname verification are enabled by default. `MT5_TLS_SERVER_NAME` supplies the expected certificate name. Use `MT5_WS_HOST` together with a verified DNS name when a broker publishes a canonical WebSocket endpoint; otherwise the adapter resolves access points through the MT5 server directory. For isolated demo testing only, `MT5_TLS_INSECURE_SKIP_VERIFY=true` explicitly disables certificate-chain and hostname verification while retaining TLS encryption. This permits man-in-the-middle attacks; do not enable it for real accounts or untrusted networks. Prefer a verified broker certificate name and normal verification whenever possible.
 
 ## Run locally
 
@@ -130,7 +132,7 @@ The upstream pending-order parser currently exposes ticket, symbol, type, volume
 - Error responses do not include stack traces or raw broker errors. Session status exposes a classified diagnostic code and a safe message (DNS, TCP, TLS, authentication, timeout or generic transport failure). Connection failures are logged with login, server and diagnostic code only; credentials and raw transport errors are never logged.
 - Maximum 32 in-memory sessions.
 - No host port is published by Compose. Treat the Docker network as trusted; use a protected network if the service is moved outside the host.
-- Broker communication uses normal TLS verification. A broker TLS name mismatch remains a connection error until the correct certificate name/trust configuration is established.
+- Broker communication uses normal TLS verification by default. `MT5_TLS_INSECURE_SKIP_VERIFY=true` is an explicit opt-in that disables certificate verification and carries MITM risk; reserve it for isolated demo testing.
 - The service never sends, modifies or cancels trades or orders.
 
 ## Tests
