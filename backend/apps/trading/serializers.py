@@ -19,6 +19,7 @@ class PositionSerializer(serializers.ModelSerializer):
             "external_id",
             "symbol",
             "side",
+            "status",
             "volume",
             "open_price",
             "stop_loss",

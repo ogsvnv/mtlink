@@ -15,6 +15,7 @@ class Position(UUIDTimeStampedModel):
     class Status(models.TextChoices):
         OPEN = "open", "Open"
         CLOSED = "closed", "Closed"
+        UNKNOWN = "unknown", "Unconfirmed"
 
     account = models.ForeignKey(
         TradingAccount,

@@ -848,3 +848,31 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .account-modal { padding: 14px; max-height: calc(100vh - 18px); }
   .account-settings-grid { grid-template-columns: 1fr 1fr; gap: 7px; }
 }
+
+
+.trade-feedback {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid rgba(84,212,178,.2);
+  border-radius: 7px;
+  background: rgba(84,212,178,.06);
+}
+.trade-feedback .trade-message,
+.trade-feedback .inline-error { margin: 0; line-height: 1.6; }
+.trade-feedback .trade-message + .inline-error { margin-top: 5px; }
+.trade-feedback-error {
+  border-color: rgba(229,141,146,.3);
+  background: rgba(229,141,146,.07);
+}
+.position-unconfirmed { background: rgba(224,180,92,.035); }
+.position-unconfirmed-badge {
+  display: inline-block;
+  max-width: 120px;
+  padding: 5px 7px;
+  border: 1px solid rgba(224,180,92,.28);
+  border-radius: 5px;
+  background: rgba(224,180,92,.08);
+  color: #d9b970;
+  font-size: 9px;
+  line-height: 1.4;
+}
