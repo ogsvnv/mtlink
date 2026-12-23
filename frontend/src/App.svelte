@@ -4,6 +4,13 @@
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
 
+  type Broker = {
+    id: string;
+    slug: string;
+    name: string;
+    capabilities: Record<string, boolean>;
+  };
+
   type Account = {
     id: string;
     name: string;
@@ -11,12 +18,13 @@
     external_id: string;
     currency: string;
     connection_status: string;
+    credentials_configured: boolean;
     broker: { name: string; slug: string };
     snapshot: {
       balance: string;
       equity: string;
       margin: string;
-      free_margin: string;
+      free_margin: string | null;
       currency: string;
       observed_at: string;
       source: string;
@@ -58,7 +66,7 @@
     price: string;
     stop_loss: string | null;
     take_profit: string | null;
-    created_at_broker: string;
+    created_at_broker: string | null;
     rejection_reason: string;
   };
 
@@ -172,6 +180,17 @@
   let barsSynthetic = $state(false);
   let barsUpdatedAt = $state("");
   let creatingDemo = $state(false);
+  let brokers = $state<Broker[]>([]);
+  let mt5BrokerId = $state("");
+  let brokersLoading = $state(false);
+  let showMT5Form = $state(false);
+  let creatingMT5 = $state(false);
+  let connectingAccountId = $state("");
+  let mt5AccountName = $state("Alfa Forex demo");
+  let mt5Login = $state("");
+  let mt5Password = $state("");
+  let mt5Server = $state("");
+  let accountMessage = $state("");
   let monitorLoading = $state(false);
   let accountError = $state("");
   let marketError = $state("");
@@ -705,6 +724,140 @@
     }
   }
 
+  async function loadBrokers(): Promise<void> {
+    brokersLoading = true;
+    try {
+      const response = await fetch("/api/v1/brokers/", {
+        credentials: "same-origin",
+      });
+      if (!response.ok) throw new Error("Не удалось загрузить список брокеров.");
+      brokers = await response.json() as Broker[];
+      mt5BrokerId = brokers.find((broker) => broker.slug === "alfa-forex")?.id ?? "";
+    } finally {
+      brokersLoading = false;
+    }
+  }
+
+  async function openMT5Form(): Promise<void> {
+    showMT5Form = !showMT5Form;
+    accountError = "";
+    accountMessage = "";
+    if (showMT5Form && !mt5BrokerId && !brokersLoading) {
+      try {
+        await loadBrokers();
+      } catch (error) {
+        accountError = error instanceof Error
+          ? error.message
+          : "Не удалось загрузить список брокеров.";
+      }
+    }
+  }
+
+  function apiErrorMessage(payload: Record<string, unknown>, fallback: string): string {
+    if (typeof payload.detail === "string") return payload.detail;
+    const messages = Object.values(payload).flatMap((value) =>
+      Array.isArray(value) ? value : [value],
+    );
+    return messages.filter((value): value is string => typeof value === "string").join(" ") || fallback;
+  }
+
+  async function testMT5Connection(accountId: string): Promise<void> {
+    connectingAccountId = accountId;
+    accountError = "";
+    accountMessage = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch(
+        `/api/v1/accounts/${accountId}/test-connection/`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "X-CSRFToken": csrfToken },
+        },
+      );
+      const payload = await response.json() as Record<string, unknown>;
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error(apiErrorMessage(payload, "Не удалось проверить соединение."));
+      }
+
+      if (payload.status === "connected") {
+        accountMessage = "MT5 подключён. Снимок счёта обновлён.";
+      } else {
+        accountError = `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}). Проверьте логин, пароль и точное имя сервера MT5.`;
+      }
+      selectedAccountId = accountId;
+      await loadAccounts();
+    } catch (error) {
+      accountError = error instanceof Error
+        ? error.message
+        : "Ошибка проверки соединения MT5.";
+    } finally {
+      connectingAccountId = "";
+    }
+  }
+
+  async function createMT5Account(): Promise<void> {
+    creatingMT5 = true;
+    accountError = "";
+    accountMessage = "";
+
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch("/api/v1/accounts/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({
+          broker_id: mt5BrokerId,
+          name: mt5AccountName.trim(),
+          environment: "demo",
+          server: mt5Server.trim(),
+          credentials: {
+            login: mt5Login.trim(),
+            password: mt5Password,
+          },
+        }),
+      });
+      const payload = await response.json() as Record<string, unknown>;
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error(apiErrorMessage(payload, "Не удалось добавить MT5-счёт."));
+      }
+
+      const accountId = String(payload.id ?? "");
+      if (!accountId) throw new Error("API не вернул идентификатор счёта.");
+      showMT5Form = false;
+      selectedAccountId = accountId;
+      mt5Password = "";
+      accountMessage = "Счёт сохранён. Проверяю подключение к брокеру…";
+      await testMT5Connection(accountId);
+    } catch (error) {
+      accountError = error instanceof Error
+        ? error.message
+        : "Ошибка добавления MT5-счёта.";
+    } finally {
+      mt5Password = "";
+      creatingMT5 = false;
+    }
+  }
+
   async function createDemoAccount(): Promise<void> {
     creatingDemo = true;
     accountError = "";
@@ -881,6 +1034,9 @@
           <p>Баланс и данные загружаются через Gateway API</p>
         </div>
         <div class="button-row">
+          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5 || brokersLoading}>
+            {showMT5Form ? "Закрыть форму" : "Подключить MT5"}
+          </button>
           {#if accounts.length > 0}
             <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>
               {creatingDemo ? "Обновление…" : "Обновить демо-данные"}
@@ -891,6 +1047,68 @@
           </button>
         </div>
       </div>
+
+      {#if showMT5Form}
+        <form
+          class="mt5-form"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void createMT5Account();
+          }}
+        >
+          <div class="mt5-form-heading">
+            <div>
+              <strong>Подключение MT5</strong>
+              <p>Пока поддерживаются только демо-счета Alfa Forex.</p>
+            </div>
+            <span class="readonly-badge">READ ONLY</span>
+          </div>
+          {#if brokersLoading}
+            <p class="form-note">Загрузка списка брокеров…</p>
+          {:else if !mt5BrokerId}
+            <p class="inline-error">Брокер Alfa Forex не найден в API. Проверьте миграции Django.</p>
+          {:else}
+            <div class="mt5-form-grid">
+              <label class="filter-field">
+                <span>Брокер</span>
+                <input value={brokers.find((broker) => broker.id === mt5BrokerId)?.name ?? "Alfa Forex"} readonly />
+              </label>
+              <label class="filter-field">
+                <span>Название счёта</span>
+                <input bind:value={mt5AccountName} maxlength="120" required />
+              </label>
+              <label class="filter-field">
+                <span>Логин MT5</span>
+                <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="off" required />
+              </label>
+              <label class="filter-field">
+                <span>Пароль MT5</span>
+                <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
+              </label>
+              <label class="filter-field mt5-server-field">
+                <span>Имя торгового сервера MT5</span>
+                <input bind:value={mt5Server} maxlength="128" autocomplete="off" placeholder="Точное имя сервера из MT5" required />
+              </label>
+            </div>
+            <p class="form-note">Пароль передаётся по текущей сессии, шифруется сервером и не отображается повторно. Укажите точное имя сервера, как в MetaTrader 5. Торговые операции отключены.</p>
+            <div class="button-row mt5-actions">
+              <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password.trim() || !mt5Login.trim() || !mt5Server.trim()}>
+                {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
+              </button>
+              <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
+                Отмена
+              </button>
+            </div>
+          {/if}
+        </form>
+      {/if}
+
+      {#if accountMessage}
+        <p class="inline-success">{accountMessage}</p>
+      {/if}
+      {#if accountError}
+        <p class="inline-error">{accountError}</p>
+      {/if}
 
       {#if accountStatus === "loading"}
         <div class="empty-state">Загрузка счетов…</div>
@@ -927,9 +1145,20 @@
                 <h3>{account.name}</h3>
                 <span class="account-id">{account.external_id}</span>
               </div>
-              <span class={account.connection_status === "connected" ? "connection-badge connected" : "connection-badge"}>
-                {account.connection_status === "connected" ? "Подключён" : account.connection_status}
-              </span>
+              <div class="account-actions">
+                <span class={account.connection_status === "connected" ? "connection-badge connected" : "connection-badge"}>
+                  {account.connection_status === "connected" ? "Подключён" : account.connection_status}
+                </span>
+                {#if account.broker.slug === "alfa-forex" && account.credentials_configured && account.connection_status !== "connected"}
+                  <button
+                    class="secondary-button"
+                    onclick={() => testMT5Connection(account.id)}
+                    disabled={connectingAccountId === account.id}
+                  >
+                    {connectingAccountId === account.id ? "Проверка…" : "Проверить соединение"}
+                  </button>
+                {/if}
+              </div>
             </div>
             <div class="account-metrics">
               <div><span>Баланс</span><strong>{formatMoney(account.snapshot?.balance, account.currency || "USD")}</strong></div>
