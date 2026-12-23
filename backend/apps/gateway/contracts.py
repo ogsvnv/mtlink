@@ -90,6 +90,7 @@ class BrokerGateway(Protocol):
         stop_loss: Decimal | None,
         take_profit: Decimal | None,
         request_id: str,
+        comment: str = "",
     ) -> GatewayExecutionResult: ...
 
     def place_pending_order(
@@ -103,6 +104,7 @@ class BrokerGateway(Protocol):
         stop_loss: Decimal | None,
         take_profit: Decimal | None,
         request_id: str,
+        comment: str = "",
     ) -> GatewayExecutionResult: ...
 
     def modify_pending_order(
