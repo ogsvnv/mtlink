@@ -341,7 +341,8 @@
     !selectedAccountId
     || !selectedSymbol
     || !selectedQuote
-    || !riskProfile?.trading_enabled
+    || riskProfile === null
+    || !riskProfile.trading_enabled
     || riskProfile.is_halted
     || tradeSubmitting,
   );
@@ -1434,19 +1435,45 @@
     newOrderOpen = true;
   }
 
+  function handleNewOrderTypeChange(event: Event): void {
+    newOrderType = (event.currentTarget as HTMLSelectElement).value;
+    if (newOrderType === "market") return;
+
+    const tickSize = Number(
+      selectedInstrument?.tick_size
+      || selectedInstrument?.point
+      || 10 ** -(selectedInstrument?.digits ?? 5),
+    );
+    const digits = selectedInstrument?.digits ?? 5;
+    const isBuy = newOrderType.startsWith("buy");
+    const isLimit = newOrderType.endsWith("limit");
+    const basePrice = Number(isBuy ? selectedQuote?.ask : selectedQuote?.bid);
+    if (!Number.isFinite(tickSize) || tickSize <= 0 || !Number.isFinite(basePrice)) return;
+
+    const direction = isBuy === isLimit ? -1 : 1;
+    newOrderPrice = (basePrice + direction * tickSize).toFixed(digits);
+  }
+
   function adjustNewOrderPrice(field: "sl" | "tp", direction: -1 | 1): void {
     const tickSize = Number(
       selectedInstrument?.tick_size
       || selectedInstrument?.point
       || 10 ** -(selectedInstrument?.digits ?? 5),
     );
-    const quotePrice = Number(field === "sl" ? selectedQuote?.bid : selectedQuote?.ask);
-    if (!Number.isFinite(tickSize) || tickSize <= 0 || !Number.isFinite(quotePrice)) return;
+    const isBuy = newOrderType === "market" || newOrderType.startsWith("buy");
+    const entryPrice = newOrderType === "market"
+      ? Number(isBuy ? selectedQuote?.ask : selectedQuote?.bid)
+      : Number(newOrderPrice);
+    if (!Number.isFinite(tickSize) || tickSize <= 0 || !Number.isFinite(entryPrice)) return;
 
+    const protectiveOffset = field === "sl"
+      ? (isBuy ? -tickSize : tickSize)
+      : (isBuy ? tickSize : -tickSize);
+    const nearestValidPrice = entryPrice + protectiveOffset;
     const currentValue = Number(field === "sl" ? tradeStopLoss : tradeTakeProfit);
     const basePrice = Number.isFinite(currentValue) && currentValue > 0
       ? currentValue
-      : quotePrice;
+      : nearestValidPrice - direction * tickSize;
     const digits = selectedInstrument?.digits ?? 5;
     const nextPrice = (basePrice + direction * tickSize).toFixed(digits);
     if (field === "sl") tradeStopLoss = nextPrice;
@@ -2115,7 +2142,7 @@
             </div>
             <label class="filter-field new-order-field">
               <span>Тип исполнения</span>
-              <select bind:value={newOrderType}>
+              <select bind:value={newOrderType} onchange={handleNewOrderTypeChange}>
                 <option value="market">Market Execution</option>
                 <option value="buy_limit">Buy Limit</option>
                 <option value="sell_limit">Sell Limit</option>
