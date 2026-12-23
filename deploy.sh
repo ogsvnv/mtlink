@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Run a snapshot: updating the checkout must not replace the script being read.
+if [[ "${MTLINK_DEPLOY_SNAPSHOT:-}" != 1 ]]; then
+    exec env MTLINK_DEPLOY_SNAPSHOT=1 bash -c "$(cat -- "${BASH_SOURCE[0]}")" "${BASH_SOURCE[0]}" "$@"
+fi
+
 start_time=$SECONDS
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 log_dir="$repo_dir/logs"
