@@ -207,6 +207,28 @@ class AccountApiTests(TestCase):
         self.assertEqual(response.status_code, 404)
 
 
+    def test_owner_can_delete_account_and_local_data(self):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.delete(f"/api/v1/accounts/{account.pk}/")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(TradingAccount.objects.filter(pk=account.pk).exists())
+        self.assertEqual(
+            self.client.get(f"/api/v1/accounts/{account.pk}/").status_code,
+            404,
+        )
+
+    def test_user_cannot_delete_another_users_account(self):
+        account, _ = create_demo_account(self.other_user)
+        self.client.force_authenticate(self.user)
+
+        response = self.client.delete(f"/api/v1/accounts/{account.pk}/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(TradingAccount.objects.filter(pk=account.pk).exists())
+
     def test_connection_check_updates_account_state(self):
         self.client.force_authenticate(self.user)
         created = self.client.post("/api/v1/accounts/demo/", {}, format="json")

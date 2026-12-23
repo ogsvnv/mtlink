@@ -35,7 +35,9 @@
     name: string;
     environment: string;
     external_id: string;
+    server: string;
     currency: string;
+    leverage: number | null;
     connection_status: string;
     credentials_configured: boolean;
     broker: {
@@ -166,17 +168,6 @@
     require_take_profit: boolean;
   };
 
-  type TradeRequestView = {
-    id: string;
-    operation: string;
-    symbol: string | null;
-    volume: string;
-    status: string;
-    risk_code: string;
-    risk_message: string;
-    created_at: string;
-  };
-
   type JournalEvent = {
     id: string;
     occurred_at: string;
@@ -257,7 +248,6 @@
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
   let riskProfile = $state<RiskProfile | null>(null);
-  let tradeRequests = $state<TradeRequestView[]>([]);
   let tradeVolume = $state("0.10");
   let tradeStopLoss = $state("");
   let tradeTakeProfit = $state("");
@@ -310,6 +300,10 @@
   let barsUpdatedAt = $state("");
   let creatingDemo = $state(false);
   let showMT5Form = $state(false);
+  let showAccountSettings = $state(false);
+  let showDeleteAccountConfirm = $state(false);
+  let deletingAccount = $state(false);
+  let deleteAccountError = $state("");
   let creatingMT5 = $state(false);
   let connectingAccountId = $state("");
   let mt5WebTerminalUrl = $state("");
@@ -935,7 +929,7 @@
         { path: "orders", label: "ордера" },
         { path: "deals", label: "история сделок" },
       ] as const;
-      const [responses, riskResponse, tradeResponse] = await Promise.all([
+      const [responses, riskResponse] = await Promise.all([
         Promise.all(
           endpoints.map(({ path }) =>
             fetch(`/api/v1/accounts/${accountId}/${path}/`, {
@@ -946,9 +940,6 @@
         fetch(`/api/v1/accounts/${accountId}/risk/`, {
           credentials: "same-origin",
         }),
-        fetch(`/api/v1/accounts/${accountId}/trade-requests/`, {
-          credentials: "same-origin",
-        }),
       ]);
 
       const failedResponses = [
@@ -957,7 +948,6 @@
           label: endpoints[index].label,
         })),
         { response: riskResponse, label: "профиль риска" },
-        { response: tradeResponse, label: "история торговых команд" },
       ].filter(({ response }) => !response.ok);
 
       if (failedResponses.length > 0) {
@@ -978,14 +968,12 @@
         ListPayload<Deal>,
       ];
       const riskPayload = await riskResponse.json() as RiskProfile;
-      const tradePayload = await tradeResponse.json() as TradeRequestView[];
 
       instruments = instrumentPayload.results;
       positions = positionPayload.results;
       orders = orderPayload.results;
       deals = dealPayload.results;
       riskProfile = riskPayload;
-      tradeRequests = tradePayload.slice(0, 10);
       const preferencesResponse = await fetch(
         `/api/v1/accounts/${accountId}/preferences/`,
         { credentials: "same-origin" },
@@ -1026,7 +1014,6 @@
       deals = [];
       bars = [];
       riskProfile = null;
-      tradeRequests = [];
       quoteUpdatedAt = "";
       barsSource = "";
       barsUpdatedAt = "";
@@ -1059,7 +1046,6 @@
         deals = [];
         bars = [];
         riskProfile = null;
-        tradeRequests = [];
         journalRequestVersion += 1;
         journalEvents = [];
         journalNext = null;
@@ -1085,7 +1071,6 @@
         deals = [];
         bars = [];
         riskProfile = null;
-        tradeRequests = [];
         selectedAccountId = "";
       }
     } catch (error) {
@@ -1623,8 +1608,8 @@
       "Вы разрешаете MT Link отправлять торговые команды на этот счёт с использованием основного пароля MT5. Продолжить?"
     )) return;
 
-    tradeError = "";
-    tradeMessage = "";
+    accountError = "";
+    accountMessage = "";
     try {
       await fetch("/api/v1/csrf/", { credentials: "same-origin" });
       const csrfToken = readCookie("csrftoken");
@@ -1647,12 +1632,12 @@
         throw new Error(payload.detail ?? "Не удалось изменить доступ к торговле.");
       }
       riskProfile = payload as RiskProfile;
-      tradeMessage = enabled
+      accountMessage = enabled
         ? "Торговля разрешена для этого счёта."
         : "Отправка новых торговых команд отключена.";
       await loadAccountData(selectedAccountId);
     } catch (error) {
-      tradeError = error instanceof Error
+      accountError = error instanceof Error
         ? error.message
         : "Не удалось изменить доступ к торговле.";
     }
@@ -1660,7 +1645,8 @@
 
   async function toggleTradingHalt(): Promise<void> {
     if (!riskProfile) return;
-    tradeError = "";
+    accountError = "";
+    accountMessage = "";
 
     try {
       await fetch("/api/v1/csrf/", { credentials: "same-origin" });
@@ -1695,12 +1681,12 @@
         throw new Error(payload.detail ?? "Не удалось изменить состояние Risk Manager.");
       }
       riskProfile = payload as RiskProfile;
-      tradeMessage = riskProfile.is_halted
+      accountMessage = riskProfile.is_halted
         ? "Новые входы заблокированы. Закрытие позиций остаётся доступным."
         : "Аварийная блокировка снята.";
       await loadAccountData(selectedAccountId);
     } catch (error) {
-      tradeError = error instanceof Error
+      accountError = error instanceof Error
         ? error.message
         : "Не удалось изменить состояние Risk Manager.";
     }
@@ -1819,6 +1805,39 @@
     } finally {
       mt5Password = "";
       creatingMT5 = false;
+    }
+  }
+
+  async function deleteSelectedAccount(): Promise<void> {
+    if (!selectedAccountId || deletingAccount) return;
+
+    deletingAccount = true;
+    deleteAccountError = "";
+    try {
+      await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+      const csrfToken = readCookie("csrftoken");
+      if (!csrfToken) throw new Error("Не удалось получить CSRF-токен.");
+
+      const response = await fetch(`/api/v1/accounts/${selectedAccountId}/`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "X-CSRFToken": csrfToken },
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
+        throw new Error(apiErrorMessage(payload, "Не удалось удалить счёт."));
+      }
+
+      showDeleteAccountConfirm = false;
+      showAccountSettings = false;
+      showMT5Form = false;
+      await loadAccounts();
+    } catch (error) {
+      deleteAccountError = error instanceof Error
+        ? error.message
+        : "Не удалось удалить счёт.";
+    } finally {
+      deletingAccount = false;
     }
   }
 
@@ -2022,9 +2041,49 @@
           <strong>{activeAccount?.name}</strong>
           <span>Баланс {formatMoney(activeAccount?.snapshot?.balance, activeAccount?.currency || "USD")} · Equity {formatMoney(activeAccount?.snapshot?.equity, activeAccount?.currency || "USD")} · Свободная маржа {formatMoney(activeAccount?.snapshot?.free_margin, activeAccount?.currency || "USD")}</span>
         </div>
-        <div class="button-row">
-          <button class="secondary-button" onclick={openMT5Form} disabled={creatingMT5}>{showMT5Form ? "Скрыть подключение" : "Подключить счёт"}</button>
-          <button class="secondary-button" onclick={createDemoAccount} disabled={creatingDemo}>{creatingDemo ? "Создание…" : "Добавить Demo"}</button>
+        <div class="terminal-account-controls">
+          <button
+            class:active={showMT5Form}
+            class="terminal-icon-button account-add-button"
+            type="button"
+            aria-label="Подключить счёт"
+            title="Подключить счёт"
+            onclick={openMT5Form}
+            disabled={creatingMT5}
+          >+</button>
+          <button class="secondary-button" type="button" onclick={() => (showAccountSettings = true)} disabled={!riskProfile}>⚙ Настройки</button>
+          {#if riskProfile}
+            <button
+              class={riskProfile.trading_enabled ? "secondary-button" : "primary-button"}
+              type="button"
+              onclick={toggleAccountTrading}
+              disabled={tradeSubmitting}
+            >{riskProfile.trading_enabled ? "Отключить торговлю" : "Разрешить торговлю"}</button>
+            <button
+              class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
+              type="button"
+              onclick={toggleTradingHalt}
+              disabled={tradeSubmitting}
+            >{riskProfile.is_halted ? "Возобновить входы" : "Аварийная остановка"}</button>
+          {/if}
+          <button
+            class="account-delete-button"
+            type="button"
+            aria-label="Удалить счёт"
+            title="Удалить счёт"
+            onclick={() => {
+              deleteAccountError = "";
+              showDeleteAccountConfirm = true;
+            }}
+            disabled={deletingAccount}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5" />
+            </svg>
+          </button>
+          <button class="secondary-button" type="button" onclick={createDemoAccount} disabled={creatingDemo}>
+            {creatingDemo ? "Создание…" : "Добавить Demo"}
+          </button>
         </div>
       </div>
       {#if accountMessage}<p class="inline-success terminal-message">{accountMessage}</p>{/if}
@@ -2416,183 +2475,7 @@
         </nav>
         <div class="terminal-dock-content">
           {#if activePanel === "trade"}
-            <div class="section-heading monitor-heading">
-          <div>
-            <h2>Торговля</h2>
-            <p>Торговые команды проходят серверный Risk Manager перед отправкой в подключённый шлюз</p>
-          </div>
-          {#if riskProfile}
-            <span class={riskProfile.is_halted ? "halt-badge halted" : "halt-badge"}>
-              {riskProfile.is_halted
-                ? "ВХОДЫ ОСТАНОВЛЕНЫ"
-                : riskProfile.trading_enabled
-                  ? "РИСК-КОНТРОЛЬ АКТИВЕН"
-                  : "ТОРГОВЛЯ ОТКЛЮЧЕНА"}
-            </span>
-          {/if}
-        </div>
-
-        {#if riskProfile}
-          <section class="trade-panel">
-            <div class="trade-panel-header">
-              <div>
-                <strong>Параметры риска</strong>
-                <span>
-                  Максимальный объём {riskProfile.max_order_volume} ·
-                  До {riskProfile.max_open_positions} позиций ·
-                  Спред до {riskProfile.max_spread_points} пунктов
-                </span>
-                <span>
-                  Дневной убыток: {Number(riskProfile.max_daily_loss) > 0
-                    ? riskProfile.max_daily_loss
-                    : "выкл."} ·
-                  Просадка: {Number(riskProfile.max_drawdown_percent) > 0
-                    ? `${riskProfile.max_drawdown_percent}%`
-                    : "выкл."} ·
-                  SL: {riskProfile.require_stop_loss ? "обязателен" : "не требуется"} ·
-                  TP: {riskProfile.require_take_profit ? "обязателен" : "не требуется"}
-                </span>
-              </div>
-              <div class="button-row">
-                <button
-                  class={riskProfile.trading_enabled ? "secondary-button" : "primary-button"}
-                  onclick={toggleAccountTrading}
-                  disabled={tradeSubmitting}
-                >
-                  {riskProfile.trading_enabled ? "Отключить торговлю" : "Разрешить торговлю"}
-                </button>
-                <button
-                  class={riskProfile.is_halted ? "secondary-button" : "danger-button"}
-                  onclick={toggleTradingHalt}
-                  disabled={tradeSubmitting}
-                >
-                  {riskProfile.is_halted ? "Возобновить входы" : "Аварийная остановка"}
-                </button>
-              </div>
-            </div>
-            <div class="trade-controls">
-              <label class="filter-field">
-                <span>Инструмент</span>
-                <select bind:value={selectedSymbol}>
-                  {#each quotes as quote (quote.id)}
-                    <option value={quote.symbol}>{quote.symbol}</option>
-                  {/each}
-                </select>
-              </label>
-              <label class="filter-field">
-                <span>Объём</span>
-                <input type="number" min="0.01" step="0.01" bind:value={tradeVolume} />
-              </label>
-              <label class="filter-field">
-                <span>
-                  {riskProfile.require_stop_loss
-                    ? "Stop Loss · обязательно"
-                    : "Stop Loss · опционально"}
-                </span>
-                <input
-                  type="text"
-                  inputmode="decimal"
-                  placeholder="Не задан"
-                  bind:value={tradeStopLoss}
-                />
-              </label>
-              <label class="filter-field">
-                <span>
-                  {riskProfile.require_take_profit
-                    ? "Take Profit · обязательно"
-                    : "Take Profit · опционально"}
-                </span>
-                <input
-                  type="text"
-                  inputmode="decimal"
-                  placeholder="Не задан"
-                  bind:value={tradeTakeProfit}
-                />
-              </label>
-              <button
-                class="trade-buy-button"
-                onclick={() => submitMarketTrade("market_buy")}
-                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
-              >
-                BUY · Купить
-              </button>
-              <button
-                class="trade-sell-button"
-                onclick={() => submitMarketTrade("market_sell")}
-                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
-              >
-                SELL · Продать
-              </button>
-            </div>
-            <div class="trade-controls pending-order-controls">
-              <label class="filter-field">
-                <span>Отложенная заявка</span>
-                <select bind:value={pendingSide}>
-                  <option value="buy">BUY</option>
-                  <option value="sell">SELL</option>
-                </select>
-              </label>
-              <label class="filter-field">
-                <span>Тип</span>
-                <select bind:value={pendingOrderType}>
-                  <option value="limit">LIMIT</option>
-                  <option value="stop">STOP</option>
-                </select>
-              </label>
-              <label class="filter-field">
-                <span>Цена заявки</span>
-                <input type="text" inputmode="decimal" placeholder="1.08000" bind:value={pendingOrderPrice} />
-              </label>
-              <button
-                class="secondary-button"
-                onclick={submitPendingOrder}
-                disabled={tradeSubmitting || riskProfile.is_halted || !riskProfile.trading_enabled || !selectedSymbol}
-              >
-                Разместить ордер
-              </button>
-            </div>
-            {#if tradeMessage}
-              <p class="trade-message">{tradeMessage}</p>
-            {/if}
-            {#if tradeError}
-              <p class="inline-error">{tradeError}</p>
-            {/if}
-            {#if riskProfile.is_halted}
-              <p class="halt-note">Аварийная остановка запрещает новые позиции, но не мешает закрывать открытые.</p>
-            {/if}
-          </section>
-
-          {#if tradeRequests.length > 0}
-            <div class="section-heading compact-heading">
-              <div>
-                <h2>Последние команды</h2>
-                <p>Результаты Risk Manager и Demo Gateway</p>
-              </div>
-            </div>
-            <div class="quote-table-wrap">
-              <table class="quote-table data-table">
-                <thead>
-                  <tr><th>Операция</th><th>Инструмент</th><th>Объём</th><th>Статус</th><th>Результат проверки</th><th>Время</th></tr>
-                </thead>
-                <tbody>
-                  {#each tradeRequests as tradeRequest (tradeRequest.id)}
-                    <tr>
-                      <td>{tradeRequest.operation}</td>
-                      <td>{tradeRequest.symbol ?? "—"}</td>
-                      <td>{tradeRequest.volume}</td>
-                      <td>{tradeRequest.status}</td>
-                      <td>{tradeRequest.risk_message || tradeRequest.risk_code}</td>
-                      <td>{formatDateTime(tradeRequest.created_at)}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-        {/if}
-
-        
-            <div class="section-heading monitor-heading">
+        <div class="section-heading monitor-heading">
           <div>
             <h2>Открытые позиции <span class="count-badge">{filteredPositions.length}</span></h2>
             <p>Позиции, открытые на выбранном счёте</p>
@@ -2897,6 +2780,75 @@
       </section>
     {/if}
   </main>
+
+  {#if showAccountSettings && activeAccount}
+    <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+      if (event.target === event.currentTarget) showAccountSettings = false;
+    }}>
+      <section class="account-modal" role="dialog" aria-modal="true" aria-labelledby="account-settings-title">
+        <header class="account-modal-header">
+          <div><strong id="account-settings-title">Настройки счёта</strong><span>{activeAccount.name}</span></div>
+          <button type="button" aria-label="Закрыть настройки" onclick={() => (showAccountSettings = false)}>×</button>
+        </header>
+        <section class="account-modal-section">
+          <h3>Торговый счёт</h3>
+          <div class="account-settings-grid">
+            <div><span>Брокер</span><strong>{activeAccount.broker.name}</strong></div>
+            <div><span>Среда</span><strong>{activeAccount.environment.toUpperCase()}</strong></div>
+            <div><span>Номер счёта</span><strong>{activeAccount.external_id || "—"}</strong></div>
+            <div><span>Сервер</span><strong>{activeAccount.server || "—"}</strong></div>
+            <div><span>Валюта</span><strong>{activeAccount.currency || "—"}</strong></div>
+            <div><span>Плечо</span><strong>{activeAccount.leverage ? `1:${activeAccount.leverage}` : "—"}</strong></div>
+            <div><span>Соединение</span><strong>{activeAccount.connection_status}</strong></div>
+            <div><span>Пароль сохранён</span><strong>{activeAccount.credentials_configured ? "Да" : "Нет"}</strong></div>
+          </div>
+        </section>
+        {#if riskProfile}
+          <section class="account-modal-section">
+            <h3>Параметры Risk Manager</h3>
+            <div class="account-settings-grid">
+              <div><span>Максимальный объём заявки</span><strong>{riskProfile.max_order_volume}</strong></div>
+              <div><span>Максимум открытых позиций</span><strong>{riskProfile.max_open_positions}</strong></div>
+              <div><span>Максимальный спред</span><strong>{riskProfile.max_spread_points} пунктов</strong></div>
+              <div><span>Возраст котировки</span><strong>{riskProfile.max_quote_age_seconds} сек.</strong></div>
+              <div><span>Разрешённые инструменты</span><strong>{riskProfile.allowed_symbols.length ? riskProfile.allowed_symbols.join(", ") : "Все активные инструменты"}</strong></div>
+              <div><span>Дневной лимит убытка</span><strong>{Number(riskProfile.max_daily_loss) > 0 ? `${riskProfile.max_daily_loss} ${activeAccount.currency}` : "Отключён"}</strong></div>
+              <div><span>Максимальная просадка</span><strong>{Number(riskProfile.max_drawdown_percent) > 0 ? `${riskProfile.max_drawdown_percent}%` : "Отключена"}</strong></div>
+              <div><span>Обязательный Stop Loss</span><strong>{riskProfile.require_stop_loss ? "Да" : "Нет"}</strong></div>
+              <div><span>Обязательный Take Profit</span><strong>{riskProfile.require_take_profit ? "Да" : "Нет"}</strong></div>
+              <div><span>Разрешение на торговлю</span><strong>{riskProfile.trading_enabled ? "Включено" : "Отключено"}</strong></div>
+              <div><span>Аварийная блокировка</span><strong>{riskProfile.is_halted ? "Включена" : "Нет"}</strong></div>
+            </div>
+          </section>
+        {/if}
+        <p class="account-modal-note">Параметры профиля риска доступны для просмотра. Изменение ограничений выполняется через администрирование платформы.</p>
+        <div class="account-modal-actions"><button class="secondary-button" type="button" onclick={() => (showAccountSettings = false)}>Закрыть</button></div>
+      </section>
+    </div>
+  {/if}
+
+  {#if showDeleteAccountConfirm && activeAccount}
+    <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+      if (event.target === event.currentTarget && !deletingAccount) showDeleteAccountConfirm = false;
+    }}>
+      <section class="account-modal account-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-account-title">
+        <header class="account-modal-header">
+          <div>
+            <strong id="delete-account-title">Удалить торговый счёт?</strong>
+            <span>{activeAccount.name} · {activeAccount.external_id || activeAccount.environment.toUpperCase()}</span>
+          </div>
+          <button type="button" aria-label="Закрыть предупреждение" onclick={() => (showDeleteAccountConfirm = false)} disabled={deletingAccount}>×</button>
+        </header>
+        <p>Счёт и связанные с ним данные будут удалены из MT Link. Восстановить их из интерфейса будет нельзя.</p>
+        <p class="account-delete-warning">Важно: удаление не закрывает открытые позиции и не отменяет отложенные заявки у брокера. Проверьте состояние счёта непосредственно у брокера перед удалением.</p>
+        {#if deleteAccountError}<p class="inline-error">{deleteAccountError}</p>{/if}
+        <div class="account-modal-actions">
+          <button class="secondary-button" type="button" onclick={() => (showDeleteAccountConfirm = false)} disabled={deletingAccount}>Отмена</button>
+          <button class="danger-button" type="button" onclick={deleteSelectedAccount} disabled={deletingAccount}>{deletingAccount ? "Удаление…" : "Удалить счёт"}</button>
+        </div>
+      </section>
+    </div>
+  {/if}
 
   <footer class="terminal-footer">
     <span>MT Link · broker-neutral trading workspace</span>

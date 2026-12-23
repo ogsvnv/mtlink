@@ -101,7 +101,7 @@ class DemoAccountCreateView(APIView):
         )
 
 
-class AccountDetailView(generics.RetrieveAPIView):
+class AccountDetailView(generics.RetrieveDestroyAPIView):
     serializer_class = TradingAccountSerializer
     lookup_url_kwarg = "account_id"
 
