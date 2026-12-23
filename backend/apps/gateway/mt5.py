@@ -153,6 +153,12 @@ class MT5Gateway:
         ).first()
         if server_profile is not None and not server_profile.is_active:
             raise GatewayUnavailable("MT5 server configuration is disabled.")
+        if server_profile is None or not server_profile.tls_server_name:
+            raise MT5ConnectionError(
+                "mt5_tls_profile_required",
+                "Администратор должен указать точное TLS Server Name (SNI) "
+                "для этого MT5-сервера в Django Admin → Brokers → Servers.",
+            )
 
         connection_verified = False
         try:

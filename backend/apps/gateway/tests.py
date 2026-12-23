@@ -49,6 +49,11 @@ class MT5GatewayTests(TestCase):
             account=self.account,
             password_encrypted=encrypt_password("broker-secret"),
         )
+        BrokerServer.objects.update_or_create(
+            broker=self.broker,
+            name=self.account.server,
+            defaults={"tls_server_name": "trade.alfaforex.ru"},
+        )
         AccountConnection.objects.create(
             account=self.account,
             status=AccountConnection.Status.CONNECTED,
@@ -469,6 +474,11 @@ class MT5GatewayTests(TestCase):
             account=account,
             password_encrypted=encrypt_password("new-secret"),
         )
+        BrokerServer.objects.create(
+            broker=self.broker,
+            name=account.server,
+            tls_server_name="trade.alfaforex.ru",
+        )
         self.gateway.client.get.side_effect = AdapterRequestError(
             404,
             "session_not_found",
@@ -530,15 +540,26 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(payload["server_time_offset_seconds"], 10800)
 
     def test_disabled_server_profile_prevents_session_reuse(self):
-        BrokerServer.objects.create(
+        BrokerServer.objects.filter(
             broker=self.broker,
             name=self.account.server,
-            is_active=False,
-        )
+        ).update(is_active=False)
 
         with self.assertRaises(GatewayUnavailable):
             self.gateway._ensure_session(self.account)
 
+        self.gateway.client.get.assert_not_called()
+
+    def test_session_requires_explicit_tls_server_name(self):
+        BrokerServer.objects.filter(
+            broker=self.broker,
+            name=self.account.server,
+        ).update(tls_server_name="")
+
+        with self.assertRaises(MT5ConnectionError) as context:
+            self.gateway._ensure_session(self.account)
+
+        self.assertEqual(context.exception.code, "mt5_tls_profile_required")
         self.gateway.client.get.assert_not_called()
 
     def test_unverified_account_cannot_reuse_an_existing_session(self):
@@ -577,6 +598,11 @@ class MT5GatewayTests(TestCase):
         AccountCredential.objects.create(
             account=account,
             password_encrypted=encrypt_password("another-secret"),
+        )
+        BrokerServer.objects.create(
+            broker=self.broker,
+            name=account.server,
+            tls_server_name="trade.alfaforex.ru",
         )
         self.gateway.client.get.side_effect = AdapterRequestError(
             404,
