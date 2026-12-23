@@ -15,6 +15,7 @@ from apps.accounts.models import (
 )
 from apps.accounts.serializers import (
     BrokerSerializer,
+    TradingAccountCreateSerializer,
     TradingAccountSerializer,
 )
 from apps.accounts.services import create_demo_account
@@ -50,8 +51,6 @@ class BrokerListView(generics.ListAPIView):
 class AccountListView(generics.ListCreateAPIView):
     def get_serializer_class(self):
         if self.request.method == "POST":
-            from apps.accounts.serializers import TradingAccountCreateSerializer
-
             return TradingAccountCreateSerializer
         return TradingAccountSerializer
 
