@@ -150,7 +150,8 @@ class MT5Gateway:
                 "An existing MT5 session is not linked to this account record."
             )
 
-        if session is None or session.get("state") == "auth_failed":
+        session_created = session is None or session.get("state") == "auth_failed"
+        if session_created:
             if session is not None:
                 try:
                     self.client.delete(f"/v1/sessions/{login}", params=params)
@@ -170,6 +171,16 @@ class MT5Gateway:
 
         if session.get("state") != "connected":
             raise GatewayUnavailable("MT5 account is not connected.")
+        if session_created:
+            now = timezone.now()
+            connection, _ = AccountConnection.objects.get_or_create(
+                account=account,
+            )
+            connection.status = AccountConnection.Status.CONNECTED
+            connection.last_checked_at = now
+            connection.last_connected_at = now
+            connection.last_error_code = ""
+            connection.save()
         return login, params
 
     def _fetch(self, path, params):
