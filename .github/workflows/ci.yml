@@ -89,6 +89,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check deployment script syntax
+        run: bash -n deploy.sh
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
