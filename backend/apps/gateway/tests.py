@@ -162,6 +162,24 @@ class MT5GatewayTests(TestCase):
         self.account.save(update_fields=("environment",))
         self.gateway._validate_account(self.account)
 
+    def test_trade_submission_treats_adapter_transport_failure_as_unknown(self):
+        from apps.gateway.exceptions import GatewayExecutionUnknown
+
+        self.gateway.client.post.side_effect = GatewayUnavailable(
+            "MT5 adapter request failed."
+        )
+
+        with self.assertRaises(GatewayExecutionUnknown):
+            self.gateway._submit_trade(
+                self.account,
+                {
+                    "operation": "market_buy",
+                    "symbol": "EURUSD",
+                    "volume": 0.1,
+                    "request_id": "ambiguous-request",
+                },
+            )
+
     def test_trade_submission_keeps_session_parameters_in_query(self):
         payload = {
             "operation": "market_buy",

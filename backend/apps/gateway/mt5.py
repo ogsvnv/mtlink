@@ -588,6 +588,13 @@ class MT5Gateway:
                 payload,
                 params=params,
             )
+        except GatewayExecutionUnknown:
+            raise
+        except GatewayUnavailable as error:
+            raise GatewayExecutionUnknown(
+                "The MT5 adapter did not confirm the trade result. "
+                "Refresh positions and deal history before retrying."
+            ) from error
         except AdapterRequestError as error:
             if error.code == "trade_outcome_unknown":
                 raise GatewayExecutionUnknown(

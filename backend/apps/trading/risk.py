@@ -1,3 +1,4 @@
+from apps.accounts.models import TradingAccount
 from dataclasses import dataclass
 from datetime import timedelta, timezone as dt_timezone
 from decimal import Decimal

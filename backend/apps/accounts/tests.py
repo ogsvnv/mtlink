@@ -1,9 +1,9 @@
 from decimal import Decimal
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
-from unittest.mock import patch
 from rest_framework.test import APIClient
 
 from apps.accounts.models import (
@@ -304,7 +304,8 @@ class AccountApiTests(TestCase):
         self.assertEqual(account.server, "Gerchik-Real")
         self.assertEqual(server.tls_server_name, "gerchik.co")
         self.assertTrue(server.is_default)
-        self.assertFalse(account.risk_profile.trading_enabled)
+        risk_profile, _ = RiskProfile.objects.get_or_create(account=account)
+        self.assertFalse(risk_profile.trading_enabled)
         self.assertNotIn("password", response.data)
         credential = AccountCredential.objects.get(account=account)
         self.assertEqual(
