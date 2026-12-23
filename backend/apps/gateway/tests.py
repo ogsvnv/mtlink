@@ -232,6 +232,34 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(health.error_code, "tls_error")
         self.assertIn("TLS", health.error_message)
 
+    def test_adapter_http_error_preserves_safe_status_and_code(self):
+        self.gateway.client.get.side_effect = AdapterRequestError(
+            401,
+            "unauthorized",
+            "sensitive adapter response must not be forwarded",
+        )
+
+        with self.assertRaises(MT5ConnectionError) as context:
+            self.gateway._fetch("/v1/sessions/2000095616/positions", {})
+
+        self.assertEqual(context.exception.code, "unauthorized")
+        self.assertIn("HTTP 401, unauthorized", str(context.exception))
+        self.assertNotIn("sensitive adapter response", str(context.exception))
+
+    def test_connection_check_returns_adapter_http_error_code(self):
+        self.gateway.client.get.side_effect = AdapterRequestError(
+            401,
+            "unauthorized",
+            "sensitive adapter response must not be forwarded",
+        )
+
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertEqual(health.error_code, "unauthorized")
+        self.assertIn("HTTP 401, unauthorized", health.error_message)
+        self.assertNotIn("sensitive adapter response", health.error_message)
+
     def test_connection_check_persists_account_snapshot(self):
         health = self.gateway.test_connection(self.account)
 

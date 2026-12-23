@@ -127,9 +127,9 @@ class AccountGatewayListView(APIView):
         try:
             gateway = get_gateway(account)
             items = self.get_items(gateway, account)
-        except GatewayUnavailable:
+        except GatewayUnavailable as error:
             return Response(
-                {"detail": "Gateway is not available for this account."},
+                {"detail": str(error) or "Gateway is not available for this account."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 

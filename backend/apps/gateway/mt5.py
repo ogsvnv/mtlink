@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
@@ -34,17 +35,31 @@ from apps.market.symbols import BrokerSymbolNormalizer
 from apps.trading.models import Deal, Order, Position
 
 
+def _safe_adapter_error_code(code):
+    value = str(code or "")
+    if not re.fullmatch(r"[a-z0-9_]{1,64}", value):
+        return "adapter_error"
+    return value
+
+
+def _adapter_error_message(action, error):
+    return (
+        f"MT5 adapter {action} failed "
+        f"(HTTP {error.status_code}, {_safe_adapter_error_code(error.code)})."
+    )
+
+
 class AdapterRequestError(Exception):
     def __init__(self, status_code, code, message=""):
         self.status_code = status_code
-        self.code = code
+        self.code = _safe_adapter_error_code(code)
         self.message = message
-        super().__init__(code)
+        super().__init__(self.code)
 
 
 class MT5ConnectionError(GatewayUnavailable):
     def __init__(self, code, message):
-        self.code = code
+        self.code = _safe_adapter_error_code(code)
         super().__init__(message)
 
 
@@ -179,7 +194,10 @@ class MT5Gateway:
             session = self.client.get(path, params=params)
         except AdapterRequestError as error:
             if error.status_code != 404:
-                raise GatewayUnavailable("MT5 session status is unavailable.") from None
+                raise MT5ConnectionError(
+                    error.code,
+                    _adapter_error_message("session status request", error),
+                ) from None
             session = None
 
         if session is not None and not connection_verified:
@@ -192,8 +210,11 @@ class MT5Gateway:
             if session is not None:
                 try:
                     self.client.delete(f"/v1/sessions/{login}", params=params)
-                except AdapterRequestError:
-                    raise GatewayUnavailable("MT5 session could not be restarted.") from None
+                except AdapterRequestError as error:
+                    raise MT5ConnectionError(
+                        error.code,
+                        _adapter_error_message("session restart", error),
+                    ) from None
             try:
                 session = self.client.post(
                     "/v1/sessions",
@@ -239,8 +260,11 @@ class MT5Gateway:
     def _fetch(self, path, params):
         try:
             return self.client.get(path, params=params)
-        except AdapterRequestError:
-            raise GatewayUnavailable("MT5 adapter request failed.") from None
+        except AdapterRequestError as error:
+            raise MT5ConnectionError(
+                error.code,
+                _adapter_error_message("data request", error),
+            ) from None
 
     def _account_data(self, account):
         login, params = self._ensure_session(account)
@@ -261,11 +285,15 @@ class MT5Gateway:
                 source=self.source, error_code="broker_data_unavailable",
                 error_message=str(error),
             )
-        except (GatewayUnavailable, AdapterRequestError):
+        except (GatewayUnavailable, AdapterRequestError) as error:
             return GatewayHealth(
-                available=False, status="error", checked_at=timezone.now(),
-                source=self.source, error_code="connection_failed",
-                error_message="Не удалось проверить соединение с MT5. Проверьте настройки адаптера.",
+                available=False,
+                status="error",
+                checked_at=timezone.now(),
+                source=self.source,
+                error_code=getattr(error, "code", "connection_failed"),
+                error_message=str(error)
+                or "Не удалось проверить соединение с MT5. Проверьте настройки адаптера.",
             )
         return GatewayHealth(
             available=True,
