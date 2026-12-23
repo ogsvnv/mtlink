@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 def seed_alfa_forex_broker(apps, schema_editor):
     Broker = apps.get_model("accounts", "Broker")
-    Broker.objects.update_or_create(
+    Broker.objects.get_or_create(
         slug="alfa-forex",
         defaults={
             "name": "Alfa Forex",
@@ -26,11 +26,6 @@ def seed_alfa_forex_broker(apps, schema_editor):
             "is_active": True,
         },
     )
-
-
-def remove_alfa_forex_broker(apps, schema_editor):
-    Broker = apps.get_model("accounts", "Broker")
-    Broker.objects.filter(slug="alfa-forex", adapter_key="mt5").delete()
 
 
 class Migration(migrations.Migration):
@@ -76,6 +71,6 @@ class Migration(migrations.Migration):
         ),
         migrations.RunPython(
             seed_alfa_forex_broker,
-            remove_alfa_forex_broker,
+            migrations.RunPython.noop,
         ),
     ]
