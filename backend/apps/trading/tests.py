@@ -52,6 +52,54 @@ class TradeRequestApiTests(TestCase):
             HTTP_IDEMPOTENCY_KEY=key,
         )
 
+    def test_pending_order_can_return_placed_without_being_filled(self):
+        from apps.gateway.contracts import GatewayExecutionResult
+
+        instrument = TradingInstrument.objects.get(
+            broker=self.account.broker,
+            symbol="EURUSD",
+        )
+        gateway = get_gateway(self.account)
+
+        def place_pending_order(**kwargs):
+            order = Order.objects.create(
+                account=self.account,
+                instrument=kwargs["instrument"],
+                external_id="mt5-ticket-90001",
+                side=kwargs["side"],
+                order_type=kwargs["order_type"],
+                status=Order.Status.PENDING,
+                volume=kwargs["volume"],
+                price=kwargs["price"],
+                stop_loss=kwargs["stop_loss"],
+                take_profit=kwargs["take_profit"],
+            )
+            return GatewayExecutionResult(
+                status="placed",
+                external_id=order.external_id,
+                details={"order_id": str(order.pk)},
+            )
+
+        gateway.place_pending_order = place_pending_order
+        with patch("apps.trading.services.get_gateway", return_value=gateway):
+            response = self.submit(
+                {
+                    "operation": "place_pending_order",
+                    "symbol": "EURUSD",
+                    "side": "buy",
+                    "order_type": "limit",
+                    "volume": "0.10",
+                    "price": "1.08000",
+                },
+                key="pending-order-placed",
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["status"], TradeRequest.Status.PLACED)
+        request = TradeRequest.objects.get(pk=response.data["id"])
+        self.assertEqual(request.order.external_id, "mt5-ticket-90001")
+        self.assertEqual(request.order.status, Order.Status.PENDING)
+
     def test_market_buy_creates_position_deal_and_audit_events(self):
         response = self.submit()
 
