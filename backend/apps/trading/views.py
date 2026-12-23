@@ -4,6 +4,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.models import TradingAccount
+from apps.gateway.exceptions import GatewayUnavailable
 from apps.trading.models import RiskProfile, TradeRequest
 from apps.trading.serializers import (
     RiskProfileSerializer,
@@ -12,6 +13,7 @@ from apps.trading.serializers import (
 )
 from apps.trading.services import (
     IdempotencyConflict,
+    set_account_trading_enabled,
     set_trading_halt,
     submit_trade_request,
 )
@@ -89,6 +91,38 @@ class AccountRiskProfileView(APIView):
             user=request.user,
         )
         profile, _ = RiskProfile.objects.get_or_create(account=account)
+        return Response(RiskProfileSerializer(profile).data)
+
+
+class AccountTradingEnabledView(APIView):
+    def post(self, request, account_id):
+        enabled = request.data.get("enabled")
+        if not isinstance(enabled, bool):
+            return Response(
+                {"enabled": "A boolean value is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if enabled and request.data.get("confirm") is not True:
+            return Response(
+                {"detail": "Explicit confirmation is required to enable trading."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            profile = set_account_trading_enabled(
+                user=request.user,
+                account_id=account_id,
+                enabled=enabled,
+            )
+        except ValueError as error:
+            return Response(
+                {"detail": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except GatewayUnavailable as error:
+            return Response(
+                {"detail": str(error)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return Response(RiskProfileSerializer(profile).data)
 
 

@@ -3,6 +3,7 @@ from django.urls import path
 from apps.trading.views import (
     AccountRiskProfileView,
     AccountTradeRequestListCreateView,
+    AccountTradingEnabledView,
     AccountTradingHaltView,
     TradeRequestDetailView,
 )
@@ -17,6 +18,11 @@ urlpatterns = [
         "accounts/<uuid:account_id>/risk/",
         AccountRiskProfileView.as_view(),
         name="account-risk-profile",
+    ),
+    path(
+        "accounts/<uuid:account_id>/risk/trading/",
+        AccountTradingEnabledView.as_view(),
+        name="account-trading-enabled",
     ),
     path(
         "accounts/<uuid:account_id>/risk/halt/",

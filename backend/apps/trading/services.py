@@ -421,6 +421,37 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
 
 
 @transaction.atomic
+def set_account_trading_enabled(user, account_id, enabled):
+    account = TradingAccount.objects.select_for_update().select_related(
+        "broker"
+    ).filter(pk=account_id, user=user).first()
+    if account is None:
+        raise ValueError("Account not found.")
+
+    profile, _ = RiskProfile.objects.get_or_create(account=account)
+    if enabled:
+        gateway = get_gateway(account)
+        if not gateway.capabilities.trading:
+            raise ValueError("The configured broker gateway does not support trading.")
+        health = gateway.test_connection(account)
+        if not health.available:
+            raise ValueError(
+                health.error_message
+                or "Verify the broker connection before enabling trading."
+            )
+
+    profile.trading_enabled = enabled
+    profile.save(update_fields=("trading_enabled", "updated_at"))
+    AuditEvent.objects.create(
+        account=account,
+        actor=user,
+        event_type="trading_enabled" if enabled else "trading_disabled",
+        details={"enabled": enabled},
+    )
+    return profile
+
+
+@transaction.atomic
 def set_trading_halt(user, account_id, halted, reason=""):
     account = TradingAccount.objects.select_for_update().filter(
         pk=account_id,
