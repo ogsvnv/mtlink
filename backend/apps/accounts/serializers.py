@@ -1,8 +1,13 @@
+from django.db import transaction
 from rest_framework import serializers
 
-from apps.accounts.models import AccountSnapshot, Broker, TradingAccount
-from apps.gateway.exceptions import GatewayUnavailable
-from apps.gateway.registry import get_gateway
+from apps.accounts.credentials import encrypt_password
+from apps.accounts.models import (
+    AccountCredential,
+    AccountSnapshot,
+    Broker,
+    TradingAccount,
+)
 
 
 class BrokerSerializer(serializers.ModelSerializer):
@@ -28,10 +33,76 @@ class AccountSnapshotSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class MT5CredentialsSerializer(serializers.Serializer):
+    login = serializers.CharField(max_length=20, trim_whitespace=True)
+    password = serializers.CharField(
+        max_length=256,
+        trim_whitespace=False,
+        write_only=True,
+    )
+
+    def validate_login(self, value):
+        if not value.isdecimal() or int(value) <= 0 or int(value) >= 2**64:
+            raise serializers.ValidationError(
+                "Login must be a positive MT5 account number."
+            )
+        return str(int(value))
+
+
+class TradingAccountCreateSerializer(serializers.Serializer):
+    broker_id = serializers.PrimaryKeyRelatedField(
+        source="broker",
+        queryset=Broker.objects.filter(is_active=True),
+    )
+    name = serializers.CharField(max_length=120)
+    environment = serializers.ChoiceField(
+        choices=TradingAccount.Environment.choices,
+        default=TradingAccount.Environment.DEMO,
+    )
+    server = serializers.CharField(max_length=128)
+    credentials = MT5CredentialsSerializer()
+
+    def validate(self, attrs):
+        if attrs["broker"].adapter_key != "mt5":
+            raise serializers.ValidationError(
+                {"broker_id": "This endpoint currently supports MT5 brokers only."}
+            )
+        if attrs["environment"] != TradingAccount.Environment.DEMO:
+            raise serializers.ValidationError(
+                {"environment": "Only demo MT5 accounts are enabled at this stage."}
+            )
+        user = self.context["request"].user
+        if TradingAccount.objects.filter(
+            user=user,
+            broker=attrs["broker"],
+            environment=attrs["environment"],
+            name=attrs["name"],
+        ).exists():
+            raise serializers.ValidationError(
+                {"name": "An account with this name already exists for this broker."}
+            )
+        return attrs
+
+    @transaction.atomic
+    def create(self, validated_data):
+        credentials = validated_data.pop("credentials")
+        account = TradingAccount.objects.create(
+            user=self.context["request"].user,
+            external_id=credentials["login"],
+            **validated_data,
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted=encrypt_password(credentials["password"]),
+        )
+        return account
+
+
 class TradingAccountSerializer(serializers.ModelSerializer):
     broker = BrokerSerializer(read_only=True)
     connection_status = serializers.SerializerMethodField()
     last_checked_at = serializers.SerializerMethodField()
+    credentials_configured = serializers.SerializerMethodField()
     snapshot = serializers.SerializerMethodField()
 
     class Meta:
@@ -47,6 +118,7 @@ class TradingAccountSerializer(serializers.ModelSerializer):
             "leverage",
             "connection_status",
             "last_checked_at",
+            "credentials_configured",
             "snapshot",
             "created_at",
         )
@@ -62,11 +134,15 @@ class TradingAccountSerializer(serializers.ModelSerializer):
             return None
         return obj.connection.last_checked_at
 
-    def get_snapshot(self, obj):
+    def get_credentials_configured(self, obj):
         try:
-            snapshot = get_gateway(obj).get_account_snapshot(obj)
-        except GatewayUnavailable:
-            return None
+            obj.credentials
+        except AccountCredential.DoesNotExist:
+            return False
+        return True
+
+    def get_snapshot(self, obj):
+        snapshot = obj.snapshots.order_by("-observed_at").first()
         if snapshot is None:
             return None
         return AccountSnapshotSerializer(snapshot).data

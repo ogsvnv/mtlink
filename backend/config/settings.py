@@ -108,6 +108,11 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+MT5_ADAPTER_URL = os.getenv("MT5_ADAPTER_URL", "").rstrip("/")
+MT5_ADAPTER_API_TOKEN = os.getenv("MT5_ADAPTER_API_TOKEN", "")
+MT5_ADAPTER_TIMEOUT = float(os.getenv("MT5_ADAPTER_TIMEOUT", "20"))
+MT5_CREDENTIAL_ENCRYPTION_KEY = os.getenv("MT5_CREDENTIAL_ENCRYPTION_KEY", "")
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {

@@ -1,9 +1,11 @@
 from apps.gateway.demo import DemoGateway
 from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.mt5 import MT5Gateway
 
 
 _GATEWAYS = {
     "demo-gateway": DemoGateway,
+    "mt5": MT5Gateway,
 }
 
 

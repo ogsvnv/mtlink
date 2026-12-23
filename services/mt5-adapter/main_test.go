@@ -139,3 +139,52 @@ func TestTradingMethodIsNotExposed(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusMethodNotAllowed, response.Body.String())
 	}
 }
+
+func TestBulkQuotesRequiresSymbols(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/quotes?server=test-server",
+		nil,
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
+func TestBulkQuotesRejectsDuplicateSymbols(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/quotes?server=test-server&symbols=EURUSD,EURUSD",
+		nil,
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}
+
+func TestBulkQuotesRejectsTooManySymbols(t *testing.T) {
+	symbols := strings.TrimSuffix(strings.Repeat("EURUSD,", 101), ",")
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/quotes?server=test-server&symbols="+symbols,
+		nil,
+	)
+	request.Header.Set("Authorization", "Bearer test-internal-token")
+	response := httptest.NewRecorder()
+
+	testHandler().ServeHTTP(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", response.Code, http.StatusBadRequest, response.Body.String())
+	}
+}

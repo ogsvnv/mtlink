@@ -20,6 +20,9 @@ jobs:
       DJANGO_DEBUG: "0"
       DB_ENGINE: django.db.backends.sqlite3
       SQLITE_NAME: ":memory:"
+      MT5_ADAPTER_URL: http://127.0.0.1:8081
+      MT5_ADAPTER_API_TOKEN: ci-only-internal-adapter-token-0123456789abcdef
+      MT5_CREDENTIAL_ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -90,6 +93,7 @@ jobs:
         run: |
           cp .env.example .env
           sed -i 's/replace-this-with-openssl-rand-hex-32/ci-only-internal-adapter-token-0123456789abcdef0123456789abcdef/' .env
+          sed -i 's/replace-this-with-generated-fernet-key/MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=/' .env
       - name: Validate Docker Compose
         run: docker compose config --quiet
       - name: Build MT5 adapter image

@@ -29,22 +29,38 @@ class TradingInstrument(UUIDTimeStampedModel):
     base_currency = models.CharField(max_length=8, blank=True)
     quote_currency = models.CharField(max_length=8, blank=True)
     digits = models.PositiveSmallIntegerField(default=5)
-    point = models.DecimalField(max_digits=20, decimal_places=10)
-    contract_size = models.DecimalField(max_digits=20, decimal_places=8)
+    point = models.DecimalField(
+        max_digits=20,
+        decimal_places=10,
+        null=True,
+        blank=True,
+    )
+    contract_size = models.DecimalField(
+        max_digits=20,
+        decimal_places=8,
+        null=True,
+        blank=True,
+    )
     min_volume = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="0.01",
+        null=True,
+        blank=True,
+        default=None,
     )
     max_volume = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="100",
+        null=True,
+        blank=True,
+        default=None,
     )
     volume_step = models.DecimalField(
         max_digits=20,
         decimal_places=8,
-        default="0.01",
+        null=True,
+        blank=True,
+        default=None,
     )
     is_active = models.BooleanField(default=True)
 

@@ -644,7 +644,7 @@ class TradeRequestApiTests(TestCase):
         self.assertEqual(third.data["status"], TradeRequest.Status.FILLED)
 
         state = AccountRiskState.objects.get(account=self.account)
-        self.assertEqual(state.trading_date.isoformat(), "2026-12-23")
+        self.assertEqual(state.trading_date, day_two.date())
         self.assertEqual(state.day_start_equity, snapshot.equity)
         self.assertEqual(state.equity_peak, snapshot.equity + Decimal("500"))
 
