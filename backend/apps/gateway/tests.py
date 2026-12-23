@@ -258,6 +258,54 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(quote.bid, Decimal("1.08"))
         self.assertEqual(quote.ask, Decimal("1.0802"))
 
+    def test_quote_sync_keeps_available_quotes_when_some_symbols_have_no_tick(self):
+        symbol = {
+            "name": "EURUSDrfd",
+            "digits": 5,
+            "specification_available": False,
+        }
+        second_symbol = {
+            "name": "AAPL",
+            "digits": 2,
+            "specification_available": False,
+        }
+        third_symbol = {
+            "name": "GBPUSDrfd",
+            "digits": 5,
+            "specification_available": False,
+        }
+        self.gateway.client.get.side_effect = [
+            {"state": "connected"},
+            {"results": [symbol, second_symbol, third_symbol]},
+            {"state": "connected"},
+            {
+                "results": [
+                    {
+                        "symbol": "EURUSDrfd",
+                        "bid": 1.08,
+                        "ask": 1.0802,
+                        "time": "2026-12-23T00:00:00Z",
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "bid": 0,
+                        "ask": 0,
+                        "time": "2026-12-23T00:00:00Z",
+                    },
+                ]
+            },
+            {"state": "connected"},
+            {"results": [symbol, second_symbol, third_symbol]},
+        ]
+
+        quotes = self.gateway.list_quotes(self.account)
+
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0].instrument.symbol, "EURUSDrfd")
+        self.assertFalse(Quote.objects.filter(
+            account=self.account, instrument__symbol__in=("AAPL", "GBPUSDrfd")
+        ).exists())
+
     def test_order_sync_is_idempotent_and_keeps_unknown_timestamp_null(self):
         first = self.gateway.list_orders(self.account)
         second = self.gateway.list_orders(self.account)
@@ -277,6 +325,48 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(first[0].external_id, "3001")
         self.assertEqual(first[0].entry_type, "in")
         self.assertEqual(first[0].commission, Decimal("-0.1"))
+
+    def test_deal_sync_skips_balance_operations_and_maps_partial_close_entries(self):
+        self.gateway.client.get.side_effect = [
+            {"state": "connected"},
+            {
+                "results": [
+                    {
+                        "ticket": 3000,
+                        "symbol": "",
+                        "side": "buy",
+                        "entry": "entry_2",
+                        "volume": 0,
+                        "profit": 100000,
+                    },
+                    {
+                        "ticket": 3001,
+                        "order": 2001,
+                        "position": 1001,
+                        "symbol": "EURUSD",
+                        "side": "buy",
+                        "entry": "entry_2",
+                        "volume": 0.1,
+                        "price": 1.07,
+                        "profit": 0,
+                        "commission": -0.1,
+                        "swap": 0,
+                        "executed_at": "2026-12-22T10:01:00Z",
+                    },
+                ]
+            },
+            {"state": "connected"},
+            {"results": [{"name": "EURUSD", "digits": 5}]},
+        ]
+
+        deals = self.gateway.list_deals(self.account)
+
+        self.assertEqual(len(deals), 1)
+        self.assertEqual(deals[0].external_id, "3001")
+        self.assertEqual(deals[0].entry_type, "inout")
+        self.assertFalse(
+            self.account.deals.filter(external_id="3000").exists()
+        )
 
     def test_position_sync_is_idempotent_and_closes_missing_positions(self):
         instrument = TradingInstrument.objects.create(

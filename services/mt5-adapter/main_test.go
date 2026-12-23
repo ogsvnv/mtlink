@@ -22,6 +22,7 @@ func testHandler() http.Handler {
 		mtapi.NewDirectoryCache(time.Hour),
 		"",
 		false,
+		0,
 	)
 }
 
@@ -193,6 +194,28 @@ func TestBulkQuotesRejectsTooManySymbols(t *testing.T) {
 	}
 }
 
+func TestQuoteResponsesIncludeOnlyAvailableSymbols(t *testing.T) {
+	now := time.Now().UTC()
+	quotes := map[string]mtapi.Quote{
+		"EURUSDrfd": {Symbol: "EURUSDrfd", Bid: 1.08, Ask: 1.0802, Time: now},
+	}
+
+	result := quoteResponses([]string{"EURUSDrfd", "AAPL"}, quotes)
+	if len(result) != 1 {
+		t.Fatalf("quote result count = %d, want 1", len(result))
+	}
+	if result[0].Symbol != "EURUSDrfd" || result[0].Bid != 1.08 {
+		t.Fatalf("quote result = %+v", result[0])
+	}
+}
+
+func TestQuoteResponsesReturnEmptyListWhenNoMarketIsOpen(t *testing.T) {
+	result := quoteResponses([]string{"AAPL"}, nil)
+	if len(result) != 0 {
+		t.Fatalf("quote result count = %d, want 0", len(result))
+	}
+}
+
 type fakeSymbolSource struct {
 	directory map[string]mtapi.Symbol
 	live      map[string]mtapi.Symbol
@@ -334,5 +357,45 @@ func TestConfiguredMT5HostDefaultsToDirectoryResolution(t *testing.T) {
 	t.Setenv("MT5_WS_HOST", "")
 	if got := configuredMT5Host(); got != "" {
 		t.Fatalf("configuredMT5Host() = %q, want empty", got)
+	}
+}
+
+func TestBrokerServerTimeOffsetRoundTrips(t *testing.T) {
+	utc := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	serverTime := utcToBrokerServerTime(utc, 3*time.Hour)
+	if got := serverTime.Format(time.RFC3339); got != "2026-12-23T12:00:00Z" {
+		t.Fatalf("server time = %s, want 2026-12-23T12:00:00Z", got)
+	}
+	if got := brokerServerTimeToUTC(serverTime, 3*time.Hour); !got.Equal(utc) {
+		t.Fatalf("UTC time = %s, want %s", got, utc)
+	}
+}
+
+func TestBrokerServerTimeConversionKeepsZeroTime(t *testing.T) {
+	if !brokerServerTimeToUTC(time.Time{}, 3*time.Hour).IsZero() {
+		t.Fatal("zero server time should remain zero")
+	}
+	if !utcToBrokerServerTime(time.Time{}, 3*time.Hour).IsZero() {
+		t.Fatal("zero UTC time should remain zero")
+	}
+}
+
+func TestConfiguredMT5ServerTimeOffsetDefaultsToUTC(t *testing.T) {
+	t.Setenv("MT5_SERVER_TIME_OFFSET", "")
+	offset, err := configuredMT5ServerTimeOffset()
+	if err != nil || offset != 0 {
+		t.Fatalf("offset = %s, error = %v; want 0", offset, err)
+	}
+}
+
+func TestConfiguredMT5ServerTimeOffsetParsesAndBoundsValue(t *testing.T) {
+	t.Setenv("MT5_SERVER_TIME_OFFSET", "3h")
+	offset, err := configuredMT5ServerTimeOffset()
+	if err != nil || offset != 3*time.Hour {
+		t.Fatalf("offset = %s, error = %v; want 3h", offset, err)
+	}
+	t.Setenv("MT5_SERVER_TIME_OFFSET", "15h")
+	if _, err := configuredMT5ServerTimeOffset(); err == nil {
+		t.Fatal("expected out-of-range offset to fail")
 	}
 }

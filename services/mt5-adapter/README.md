@@ -19,6 +19,7 @@
 | `MT5_ADAPTER_API_TOKEN` | yes | — | Bearer token for all private API routes |
 | `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
 | `MT5_WS_HOST` | no | empty | Optional fixed WebSocket host/access point; when empty, the broker directory resolves the server |
+| `MT5_SERVER_TIME_OFFSET` | no | `0s` | Broker server-time offset from UTC, used for history ranges and returned timestamps (Alfa Forex: `3h`) |
 | `MT5_TLS_SERVER_NAME` | no | empty | Expected DNS name checked against the broker TLS certificate |
 | `MT5_TLS_INSECURE_SKIP_VERIFY` | no | `false` | Explicitly disables TLS certificate and hostname verification; use only for isolated demo testing |
 
@@ -123,6 +124,8 @@ Supported candle timeframes: `M1`, `M5`, `M15`, `M30`, `H1`, `H4`, `D1`, `W1`, `
 The upstream MT5 account response does not provide a reliable free-margin field; the API explicitly returns `free_margin_available: false` rather than presenting a synthetic zero as a measured value. The upstream symbol list initially provides name, ID, digits and calculation mode only. The adapter loads that directory once per session and then reads the live symbol cache, so subsequent requests do not overwrite specifications pushed after quote subscriptions. Extended symbol specification values (point, contract size and tick values) may remain zero until a quote subscription causes the server to push that symbol's specification. The directory cache is cleared when the session is explicitly disconnected. The response includes `specification_available` to make this explicit; the adapter does not infer that zero is a valid trading constraint. Symbol volume limits that are present are returned in raw protocol units with the `_raw` suffix.
 
 The upstream pending-order parser currently exposes ticket, symbol, type, volume and price reliably; fields not decoded by the library are not included in the adapter response.
+Quote subscriptions are asynchronous: a response includes only symbols for which the broker has published a quote. Instruments without a current tick (for example, outside their trading session) are omitted rather than failing the entire batch. The Django trading-deal synchronizer stores instrument trades; balance operations such as deposits, which have no symbol or trade volume, are not represented by the current `Deal` model.
+Set `MT5_SERVER_TIME_OFFSET` to the broker server offset from UTC. The adapter applies this offset to deal-history request bounds and converts deal, position and candle timestamps back to UTC. Alfa Forex server time is Moscow time (`3h` offset).
 
 ## Security and limits
 
