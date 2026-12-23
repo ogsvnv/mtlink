@@ -433,6 +433,7 @@ func TestSessionKeyNamespacesSameServerAcrossBrokers(t *testing.T) {
 		"/v1/sessions/123456/status?server=Demo&profile_key=broker-a",
 		nil,
 	)
+	request.SetPathValue("login", "123456")
 	response := httptest.NewRecorder()
 
 	key, ok := sessionKey(response, request)
@@ -448,6 +449,7 @@ func TestSessionKeyNamespacesSameServerAcrossBrokers(t *testing.T) {
 		"/v1/sessions/123456/status?server=Demo",
 		nil,
 	)
+	plainRequest.SetPathValue("login", "123456")
 	plainKey, ok := sessionKey(httptest.NewRecorder(), plainRequest)
 	if !ok || plainKey.Server != "Demo" {
 		t.Fatalf("legacy server key = %+v, ok = %v", plainKey, ok)
