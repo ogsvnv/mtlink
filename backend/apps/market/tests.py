@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import Broker
 from apps.accounts.services import create_demo_account
 from apps.gateway.contracts import GatewayCapabilities
+from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.models import (
     BrokerSymbolMapping,
     BrokerSymbolRule,
@@ -134,6 +135,18 @@ class MarketBarsApiTests(TestCase):
         response = self.get_bars()
 
         self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.data["detail"],
+            "No gateway is registered for adapter 'missing-adapter'.",
+        )
+
+    @patch("apps.market.views.get_gateway", side_effect=GatewayUnavailable("MT5 adapter is not configured."))
+    def test_market_api_returns_underlying_safe_gateway_diagnostic(self, get_gateway):
+        response = self.get_bars()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["detail"], "MT5 adapter is not configured.")
+        get_gateway.assert_called_once()
 
     @patch("apps.market.views.get_gateway")
     def test_gateway_without_historical_data_returns_service_unavailable(
