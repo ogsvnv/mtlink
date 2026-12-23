@@ -117,6 +117,7 @@ repo_root="$(git -C "$repo_dir" rev-parse --show-toplevel 2>/dev/null)" || {
     echo "Запустите deploy.sh из корня репозитория MT Link." >&2
     exit 1
 }
+cd -- "$repo_dir"
 current_branch="$(git -C "$repo_dir" branch --show-current)"
 [[ "$current_branch" == "$deploy_branch" ]] || {
     echo "Текущая ветка — $current_branch, выбрана — $deploy_branch. Переключитесь вручную." >&2
