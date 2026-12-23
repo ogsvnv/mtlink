@@ -198,6 +198,7 @@
   let quotes = $state<Quote[]>([]);
   let instruments = $state<Instrument[]>([]);
   let activeSymbolsByAccount = $state<Record<string, string[]>>({});
+  let marketPreferencesSaving = $state(false);
   let symbolSearch = $state("");
   let symbolSearchOpen = $state(false);
   let collapsedSymbolGroups = $state<Record<string, boolean>>({});
@@ -682,7 +683,7 @@
   }
 
   async function toggleActiveSymbol(symbol: string): Promise<boolean> {
-    if (!selectedAccountId) return false;
+    if (!selectedAccountId || marketPreferencesSaving) return false;
     const accountId = selectedAccountId;
     const current = activeSymbolsByAccount[accountId] ?? [];
     const next = current.includes(symbol)
@@ -690,44 +691,49 @@
       : [...current, symbol];
     if (next.length > 100) return false;
 
+    marketPreferencesSaving = true;
     try {
-      await saveActiveSymbols(accountId, next);
-    } catch (error) {
-      marketError = error instanceof Error
-        ? error.message
-        : "Не удалось сохранить список активных символов на сервере.";
-      return false;
-    }
-
-    try {
-      await loadActiveQuotes(accountId, next);
-    } catch (error) {
-      marketError = error instanceof Error
-        ? error.message
-        : "Не удалось обновить котировки активных инструментов.";
-    }
-    activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: next };
-    persistTerminalPreferences();
-    if (current.includes(symbol)) {
-      chartTabs = chartTabs.filter((tab) => next.includes(tab.symbol));
-    }
-    if (!next.includes(selectedSymbol)) {
-      const remainingTab = chartTabs.find((tab) => next.includes(tab.symbol));
-      if (remainingTab) {
-        selectChartTab(remainingTab.id);
-      } else if (next.length > 0) {
-        openChartForSymbol(next[0]);
-      } else {
-        chartTabs = [];
-        activeChartId = "";
-        selectedSymbol = "";
-        bars = [];
-        barsSource = "";
-        latestLiveQuote = null;
+      try {
+        await saveActiveSymbols(accountId, next);
+      } catch (error) {
+        marketError = error instanceof Error
+          ? error.message
+          : "Не удалось сохранить список активных символов на сервере.";
+        return false;
       }
+
+      try {
+        await loadActiveQuotes(accountId, next);
+      } catch (error) {
+        marketError = error instanceof Error
+          ? error.message
+          : "Не удалось обновить котировки активных инструментов.";
+      }
+      activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: next };
       persistTerminalPreferences();
+      if (current.includes(symbol)) {
+        chartTabs = chartTabs.filter((tab) => next.includes(tab.symbol));
+      }
+      if (!next.includes(selectedSymbol)) {
+        const remainingTab = chartTabs.find((tab) => next.includes(tab.symbol));
+        if (remainingTab) {
+          selectChartTab(remainingTab.id);
+        } else if (next.length > 0) {
+          openChartForSymbol(next[0]);
+        } else {
+          chartTabs = [];
+          activeChartId = "";
+          selectedSymbol = "";
+          bars = [];
+          barsSource = "";
+          latestLiveQuote = null;
+        }
+        persistTerminalPreferences();
+      }
+      return true;
+    } finally {
+      marketPreferencesSaving = false;
     }
-    return true;
   }
   function toggleSymbolGroup(path: string): void {
     collapsedSymbolGroups = { ...collapsedSymbolGroups, [path]: !collapsedSymbolGroups[path] };
@@ -1854,8 +1860,10 @@
                               {/if}
                             </button>
                             <button
-                              class:active={activeSymbols.includes(instrument.symbol)}
-                              class="market-watch-toggle"
+                              class={activeSymbols.includes(instrument.symbol)
+                                ? "market-watch-toggle active"
+                                : "market-watch-toggle"}
+                              disabled={marketPreferencesSaving}
                               aria-label={activeSymbols.includes(instrument.symbol) ? "Remove " + instrument.symbol : "Add " + instrument.symbol}
                               title={activeSymbols.includes(instrument.symbol) ? "Активный символ" : "Добавить в Market Watch"}
                               onclick={() => toggleActiveSymbol(instrument.symbol)}
@@ -1875,12 +1883,12 @@
                 <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Daily</th><th></th></tr></thead>
                 <tbody>
                   {#each activeWatchRows as row (row.symbol)}
-                    <tr class:active={row.symbol === selectedSymbol}>
+                    <tr class={row.symbol === selectedSymbol ? "active" : ""}>
                       <td><button class="market-symbol-button" onclick={() => selectSearchInstrument(row.symbol)}>{row.symbol}</button></td>
                       <td>{row.quote?.bid ?? "—"}</td>
                       <td>{row.quote?.ask ?? "—"}</td>
                       <td class="daily-change" title="Дневное изменение не предоставляется текущим API">{row.quote?.daily_change ?? row.quote?.daily_change_percent ?? "—"}</td>
-                      <td><button class="market-watch-toggle active" aria-label={"Remove " + row.symbol} title="Убрать из активных символов" onclick={() => toggleActiveSymbol(row.symbol)}>✓</button></td>
+                      <td><button class="market-watch-toggle active" disabled={marketPreferencesSaving} aria-label={"Remove " + row.symbol} title="Убрать из активных символов" onclick={() => toggleActiveSymbol(row.symbol)}>✓</button></td>
                     </tr>
                   {:else}
                     <tr><td colspan="5" class="table-empty">Нет активных символов</td></tr>
