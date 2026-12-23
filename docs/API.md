@@ -408,6 +408,8 @@ Live-торговля требует отдельного разрешения, 
 | GET | /audit-events/ | Доступные записи аудита |
 | GET | /system/status/ | Публично отображаемое состояние компонентов |
 
+Для терминального журнала используется отдельный ресурс `GET /accounts/{account_id}/journal/`; он не заменяет AuditEvent и не раскрывает внутренние записи аудита. Приём событий от MT5 Adapter выполняется только внутренним endpoint `POST /internal/accounts/{account_id}/journal-events/` с Bearer-токеном `MT5_ADAPTER_API_TOKEN`.
+
 Пользователь не должен получать stack trace, секреты или внутреннюю конфигурацию.
 
 
@@ -424,13 +426,17 @@ Market stream WebSocket принимает `symbols` — список через
 | Метод | Endpoint / изменение | Назначение | Статус |
 |---|---|---|---|
 | GET | /accounts/{account_id}/history/ | Объединённая история с временами открытия/закрытия, ценами, SL/TP, Commission, Fee, Swap, Profit и итогами периода | Планируется |
-| GET | /accounts/{account_id}/journal/ | Постраничный журнал System/Network/Trade/Gateway для выбранного счёта | Планируется |
+| GET | /accounts/{account_id}/journal/ | Cursor-пагинация журнала System/Network/Trade/Gateway с фильтрами по времени, уровню, подсистеме и источнику | Реализовано |
 | GET | /accounts/{account_id}/quotes/ | Дополнить ответ полями daily_change и daily_change_percent, если источник предоставляет данные | Планируется |
 | GET/PATCH | /accounts/{account_id}/preferences/ | Получить и сохранить активные символы Market Watch на сервере для выбранного счёта | Реализовано |
 
 История должна отдельно показывать время/цену открытия и закрытия, а не трактовать каждую Deal как полную закрытую позицию. Credit, Deposit, Withdrawal, Commission и Fee доступны только при наличии соответствующих данных у источника. Отсутствующие значения не подменяются нулями.
 
-JournalEvent хранит время в UTC, уровень, подсистему, код, безопасное сообщение, account_id, correlation_id и безопасные metadata. Пароли, токены и иные секреты запрещены в сообщениях и metadata.
+JournalEvent хранит время события `occurred_at` в UTC и время приёма `received_at`, уровень, подсистему, источник, машинный код, безопасное сообщение, account_id, correlation_id, source_event_id, source_ref и metadata. События сортируются от новых к старым; cursor pagination по умолчанию возвращает 50 записей, page_size ограничен 100. Фильтры: level, subsystem, source, code, correlation_id, from (включительно) и to (исключительно).
+
+Внутренний endpoint `POST /internal/accounts/{account_id}/journal-events/` принимает пакет до 100 событий MT5 Adapter. Для каждого события обязателен source_event_id; повтор с тем же идентификатором и payload считается дублем, повтор с изменённым payload возвращает HTTP 409. Тело запроса содержит массив events с occurred_at, level, subsystem, code, message, correlation_id, source_ref и metadata. Endpoint требует Bearer `MT5_ADAPTER_API_TOKEN`; браузерная сессия не допускается.
+
+AuditEvent остаётся отдельной неизменяемой записью аудита. Созданные им торговые и риск-события дополнительно отображаются в Journal через безопасную проекцию после фиксации исходной транзакции. При подключении MT5 backend создаёт события mt5.session.started и mt5.account.authorized. Пароли, токены, cookie и иные секреты удаляются или маскируются перед сохранением. Для будущих Advisor предусмотрены subsystem/source advisor и поле source_ref; логи советников будут запрашиваться отдельно от журнала выбранного счёта.
 
 Терминальный WebSocket подписывается на выбранный UI-счёт. Переключение счёта/символа заменяет только браузерную подписку и не меняет account_id или жизненный цикл AdvisorInstance. Каналы AdvisorInstance остаются привязаны к собственным экземплярам и счетам.
 
@@ -449,7 +455,7 @@ JournalEvent хранит время в UTC, уровень, подсистем�
 
 Внутренний Go endpoint `GET /v1/sessions/{login}/quotes/stream?symbols=EURUSD` защищён Bearer token и не доступен браузеру напрямую. Go adapter распределяет OnQuote события активным SSE подписчикам; медленный подписчик получает последнюю котировку, а не блокирует обработчик MT5.
 
-Клиент после разрыва переподключается с экспоненциальной задержкой и загружает актуальный REST snapshot через `GET /api/v1/market/bars/`. WebSocket не является источником исторической истины. Поток сейчас покрывает market quotes; каналы trading, Journal, AdvisorInstance и backtest остаются целевыми.
+Клиент после разрыва переподключается с экспоненциальной задержкой и загружает актуальный REST snapshot через `GET /api/v1/market/bars/`. WebSocket не является источником исторической истины. Поток сейчас покрывает market quotes; каналы trading, Journal, AdvisorInstance и backtest остаются целевыми. REST JournalEvent уже реализован; WebSocket для Journal остаётся следующим отдельным этапом.
 
 Каждый канал требует авторизации и проверки доступа к объекту. События могут приходить повторно; WebSocket не является единственным источником истины — состояние восстанавливается REST-запросом.
 
