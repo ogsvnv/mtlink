@@ -193,6 +193,13 @@ class BrokerSymbolNormalizerTests(TestCase):
             adapter_key="mt5",
         )
 
+    def test_alfa_forex_rfd_suffix_rule_is_seeded(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        normalizer = BrokerSymbolNormalizer(broker)
+
+        self.assertEqual(normalizer.normalize("EURUSDrfd"), "EURUSD")
+        self.assertEqual(normalizer.normalize("GBPUSDrfd"), "GBPUSD")
+
     def test_rules_strip_broker_prefix_and_suffix(self):
         BrokerSymbolRule.objects.create(
             broker=self.broker,
