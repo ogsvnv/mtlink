@@ -258,28 +258,35 @@ class MT5Gateway:
             symbol = item.get("name", "").strip()
             if not symbol:
                 continue
-            specification_available = bool(item.get("specification_available"))
-            point = (
-                _decimal(item.get("point"))
-                if specification_available
-                else None
+            defaults = {
+                "display_name": symbol,
+                "asset_class": TradingInstrument.AssetClass.OTHER,
+                "digits": max(0, min(int(item.get("digits") or 0), 10)),
+                "is_active": True,
+            }
+            if item.get("specification_available"):
+                defaults["point"] = _decimal(item.get("point"))
+                defaults["contract_size"] = _decimal(item.get("contract_size"))
+
+            raw_volume_limits = (
+                int(item.get("min_volume_raw") or 0),
+                int(item.get("max_volume_raw") or 0),
+                int(item.get("volume_step_raw") or 0),
             )
-            contract_size = (
-                _decimal(item.get("contract_size"))
-                if specification_available
-                else None
-            )
+            if all(value > 0 for value in raw_volume_limits):
+                volume_scale = Decimal("100000000")
+                defaults.update(
+                    {
+                        "min_volume": Decimal(raw_volume_limits[0]) / volume_scale,
+                        "max_volume": Decimal(raw_volume_limits[1]) / volume_scale,
+                        "volume_step": Decimal(raw_volume_limits[2]) / volume_scale,
+                    }
+                )
+
             TradingInstrument.objects.update_or_create(
                 broker=account.broker,
                 symbol=symbol,
-                defaults={
-                    "display_name": symbol,
-                    "asset_class": TradingInstrument.AssetClass.OTHER,
-                    "digits": max(0, min(int(item.get("digits") or 0), 10)),
-                    "point": point,
-                    "contract_size": contract_size,
-                    "is_active": True,
-                },
+                defaults=defaults,
             )
         symbols = [item.get("name") for item in results if item.get("name")]
         return list(
@@ -326,6 +333,9 @@ class MT5Gateway:
                     },
                 )
                 quotes.append(quote)
+
+        # Subscription may deliver the full symbol specification after the first directory read.
+        self.list_instruments(account)
         return quotes
 
     def list_bars(self, account, instrument, timeframe, start, end, limit):
