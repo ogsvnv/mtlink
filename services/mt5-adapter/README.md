@@ -18,9 +18,9 @@
 | --- | --- | --- | --- |
 | `MT5_ADAPTER_API_TOKEN` | yes | — | Bearer token for all private API routes |
 | `MT5_ADAPTER_ADDR` | no | `:8081` | HTTP listen address |
-| `MT5_WS_HOST` | no | empty | Optional fixed WebSocket host/access point; when empty, the broker directory resolves the server |
-| `MT5_SERVER_TIME_OFFSET` | no | `0s` | Broker server-time offset from UTC, used for history ranges and returned timestamps (Alfa Forex: `3h`) |
-| `MT5_TLS_SERVER_NAME` | no | empty | Expected DNS name checked against the broker TLS certificate |
+| `MT5_WS_HOST` | no | empty | Legacy adapter-wide fallback; configure the endpoint per broker server in Django instead |
+| `MT5_SERVER_TIME_OFFSET` | no | `0s` | Legacy adapter-wide fallback; configure server time per broker server in Django instead |
+| `MT5_TLS_SERVER_NAME` | no | empty | Legacy adapter-wide fallback; configure TLS name per broker server in Django instead |
 | `MT5_TLS_INSECURE_SKIP_VERIFY` | no | `false` | Explicitly disables TLS certificate and hostname verification; use only for isolated demo testing |
 
 The service refuses to start when `MT5_ADAPTER_API_TOKEN` is shorter than 32 bytes. Generate a random secret (for example, `openssl rand -hex 32`) and keep it outside Git.
@@ -125,7 +125,7 @@ The upstream MT5 account response does not provide a reliable free-margin field;
 
 The upstream pending-order parser currently exposes ticket, symbol, type, volume and price reliably; fields not decoded by the library are not included in the adapter response.
 Quote subscriptions are asynchronous: a response includes only symbols for which the broker has published a quote. Instruments without a current tick (for example, outside their trading session) are omitted rather than failing the entire batch. The Django trading-deal synchronizer stores instrument trades; balance operations such as deposits, which have no symbol or trade volume, are not represented by the current `Deal` model.
-Set `MT5_SERVER_TIME_OFFSET` to the broker server offset from UTC. The adapter applies this offset to deal-history request bounds and converts deal, position and candle timestamps back to UTC. Alfa Forex server time is Moscow time (`3h` offset).
+For Django-managed sessions, the adapter receives the WebSocket host, TLS server name and server-time offset with each connection. Configure them on the matching Broker -> Servers entry in Django admin. Empty WebSocket host uses MT5 directory resolution; an empty TLS name lets the TLS dial target determine the certificate hostname. Legacy environment variables remain fallback values for direct adapter clients. Offsets are applied to history request bounds and timestamps are normalized to UTC.
 
 ## Security and limits
 
