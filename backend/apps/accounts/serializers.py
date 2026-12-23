@@ -6,14 +6,30 @@ from apps.accounts.models import (
     AccountCredential,
     AccountSnapshot,
     Broker,
+    BrokerServer,
     TradingAccount,
 )
 
 
+class BrokerServerNameSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = BrokerServer
+        fields = ("name",)
+        read_only_fields = fields
+
+
 class BrokerSerializer(serializers.ModelSerializer):
+    servers = serializers.SerializerMethodField()
+
+    def get_servers(self, obj):
+        servers = obj.servers.filter(is_active=True)
+        return BrokerServerNameSerializer(servers, many=True).data
+
     class Meta:
         model = Broker
-        fields = ("id", "slug", "name", "description", "capabilities")
+        fields = (
+            "id", "slug", "name", "description", "capabilities", "servers"
+        )
         read_only_fields = fields
 
 

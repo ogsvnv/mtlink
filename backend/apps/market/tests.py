@@ -7,8 +7,19 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from apps.accounts.models import Broker
 from apps.accounts.services import create_demo_account
 from apps.gateway.contracts import GatewayCapabilities
+from apps.market.models import (
+    BrokerSymbolMapping,
+    BrokerSymbolRule,
+    TradingInstrument,
+)
+from apps.market.symbols import (
+    AmbiguousBrokerSymbolError,
+    BrokerSymbolNormalizer,
+    resolve_broker_instrument,
+)
 
 
 User = get_user_model()
@@ -173,3 +184,102 @@ class MarketBarsApiTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertLessEqual(len(response.data["results"]), 100)
+
+class BrokerSymbolNormalizerTests(TestCase):
+    def setUp(self):
+        self.broker = Broker.objects.create(
+            slug="symbol-test",
+            name="Symbol Test Broker",
+            adapter_key="mt5",
+        )
+
+    def test_alfa_forex_rfd_suffix_rule_is_seeded(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        normalizer = BrokerSymbolNormalizer(broker)
+
+        self.assertEqual(normalizer.normalize("EURUSDrfd"), "EURUSD")
+        self.assertEqual(normalizer.normalize("GBPUSDrfd"), "GBPUSD")
+
+    def test_rules_strip_broker_prefix_and_suffix(self):
+        BrokerSymbolRule.objects.create(
+            broker=self.broker,
+            suffix="rfd",
+            priority=10,
+        )
+        BrokerSymbolRule.objects.create(
+            broker=self.broker,
+            prefix="m",
+            suffix=".a",
+            priority=20,
+        )
+        normalizer = BrokerSymbolNormalizer(self.broker)
+
+        self.assertEqual(normalizer.normalize("EURUSDrfd"), "EURUSD")
+        self.assertEqual(normalizer.normalize("mGBPUSD.a"), "GBPUSD")
+        self.assertEqual(normalizer.normalize("USDJPY"), "USDJPY")
+
+    def test_exact_mapping_overrides_prefix_suffix_rules(self):
+        BrokerSymbolRule.objects.create(broker=self.broker, suffix=".a")
+        BrokerSymbolMapping.objects.create(
+            broker=self.broker,
+            broker_symbol="GOLD.a",
+            canonical_symbol="XAUUSD",
+        )
+        normalizer = BrokerSymbolNormalizer(self.broker)
+
+        self.assertEqual(normalizer.normalize("GOLD.a"), "XAUUSD")
+        self.assertEqual(normalizer.normalize("EURUSD.a"), "EURUSD")
+
+    def test_rules_are_scoped_to_the_selected_broker(self):
+        other_broker = Broker.objects.create(
+            slug="other-symbol-test",
+            name="Other Symbol Broker",
+            adapter_key="mt5",
+        )
+        BrokerSymbolRule.objects.create(
+            broker=self.broker,
+            prefix="m",
+        )
+
+        normalizer = BrokerSymbolNormalizer(other_broker)
+
+        self.assertEqual(normalizer.normalize("mEURUSD"), "mEURUSD")
+
+
+class BrokerInstrumentResolutionTests(TestCase):
+    def setUp(self):
+        self.broker = Broker.objects.create(
+            slug="resolve-test",
+            name="Resolve Test Broker",
+            adapter_key="mt5",
+        )
+
+    def create_instrument(self, symbol, canonical_symbol):
+        return TradingInstrument.objects.create(
+            broker=self.broker,
+            symbol=symbol,
+            canonical_symbol=canonical_symbol,
+            display_name=symbol,
+        )
+
+    def test_canonical_symbol_resolves_to_broker_specific_symbol(self):
+        instrument = self.create_instrument("EURUSDrfd", "EURUSD")
+
+        self.assertEqual(
+            resolve_broker_instrument(self.broker, "EURUSD"), instrument
+        )
+        self.assertEqual(
+            resolve_broker_instrument(self.broker, "EURUSDrfd"), instrument
+        )
+
+    def test_ambiguous_canonical_symbol_requires_exact_broker_symbol(self):
+        self.create_instrument("EURUSD", "EURUSD")
+        self.create_instrument("EURUSD.a", "EURUSD")
+
+        with self.assertRaises(AmbiguousBrokerSymbolError):
+            resolve_broker_instrument(self.broker, "EURUSD")
+
+        self.assertEqual(
+            resolve_broker_instrument(self.broker, "EURUSD.a").symbol,
+            "EURUSD.a",
+        )

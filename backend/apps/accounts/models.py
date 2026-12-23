@@ -20,6 +20,38 @@ class Broker(UUIDTimeStampedModel):
         return self.name
 
 
+class BrokerServer(UUIDTimeStampedModel):
+    broker = models.ForeignKey(
+        Broker,
+        on_delete=models.CASCADE,
+        related_name="servers",
+    )
+    name = models.CharField(max_length=128)
+    ws_host = models.CharField(max_length=255, blank=True)
+    tls_server_name = models.CharField(max_length=255, blank=True)
+    server_time_offset_seconds = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("name",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("broker", "name"),
+                name="unique_broker_server_name",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(server_time_offset_seconds__gte=-50400)
+                    & Q(server_time_offset_seconds__lte=50400)
+                ),
+                name="broker_server_time_offset_bounds",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.broker.slug}:{self.name}"
+
+
 class TradingAccount(UUIDTimeStampedModel):
     class Environment(models.TextChoices):
         DEMO = "demo", "Demo"

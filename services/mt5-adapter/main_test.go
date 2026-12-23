@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ func testHandler() http.Handler {
 		"test-internal-token",
 		workers.NewPool(),
 		mtapi.NewDirectoryCache(time.Hour),
+		"",
 		"",
 		false,
 		0,
@@ -397,5 +399,81 @@ func TestConfiguredMT5ServerTimeOffsetParsesAndBoundsValue(t *testing.T) {
 	t.Setenv("MT5_SERVER_TIME_OFFSET", "15h")
 	if _, err := configuredMT5ServerTimeOffset(); err == nil {
 		t.Fatal("expected out-of-range offset to fail")
+	}
+}
+
+func TestConnectRequestSupportsPerServerSettings(t *testing.T) {
+	var request connectRequest
+	err := json.Unmarshal([]byte(`{
+		"login": 123456,
+		"password": "secret",
+		"server": "Broker-Demo",
+		"profile_key": "broker-a",
+		"ws_host": "trade.example.com",
+		"tls_server_name": "trade.example.com",
+		"server_time_offset_seconds": 10800
+	}`), &request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request.WSHost == nil || *request.WSHost != "trade.example.com" {
+		t.Fatalf("ws_host = %v", request.WSHost)
+	}
+	if request.TLSServerName == nil || *request.TLSServerName != "trade.example.com" {
+		t.Fatalf("tls_server_name = %v", request.TLSServerName)
+	}
+	if request.ServerTimeOffsetSeconds == nil || *request.ServerTimeOffsetSeconds != 10800 {
+		t.Fatalf("server_time_offset_seconds = %v", request.ServerTimeOffsetSeconds)
+	}
+}
+
+func TestSessionKeyNamespacesSameServerAcrossBrokers(t *testing.T) {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/status?server=Demo&profile_key=broker-a",
+		nil,
+	)
+	request.SetPathValue("login", "123456")
+	response := httptest.NewRecorder()
+
+	key, ok := sessionKey(response, request)
+	if !ok {
+		t.Fatal("sessionKey() returned false")
+	}
+	if key.Server != "broker-a::Demo" {
+		t.Fatalf("server key = %q, want broker-a::Demo", key.Server)
+	}
+
+	plainRequest := httptest.NewRequest(
+		http.MethodGet,
+		"/v1/sessions/123456/status?server=Demo",
+		nil,
+	)
+	plainRequest.SetPathValue("login", "123456")
+	plainKey, ok := sessionKey(httptest.NewRecorder(), plainRequest)
+	if !ok || plainKey.Server != "Demo" {
+		t.Fatalf("legacy server key = %+v, ok = %v", plainKey, ok)
+	}
+}
+
+func TestSessionTimeOffsetsAreIsolatedByBrokerServer(t *testing.T) {
+	server := &apiServer{
+		serverTimeOffset: 0,
+		sessionOffsets:   make(map[workers.Key]time.Duration),
+	}
+	first := workers.Key{Login: 1001, Server: "Broker-A"}
+	second := workers.Key{Login: 1002, Server: "Broker-B"}
+	server.setSessionTimeOffset(first, 3*time.Hour)
+	server.setSessionTimeOffset(second, -5*time.Hour)
+
+	if got := server.sessionTimeOffset(first); got != 3*time.Hour {
+		t.Fatalf("first offset = %s, want 3h", got)
+	}
+	if got := server.sessionTimeOffset(second); got != -5*time.Hour {
+		t.Fatalf("second offset = %s, want -5h", got)
+	}
+	server.forgetSessionTimeOffset(first)
+	if got := server.sessionTimeOffset(first); got != 0 {
+		t.Fatalf("forgotten offset = %s, want default 0", got)
 	}
 }

@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from math import ceil
 
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import serializers, status
@@ -11,7 +12,10 @@ from apps.accounts.models import TradingAccount
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
-from apps.market.models import TradingInstrument
+from apps.market.symbols import (
+    AmbiguousBrokerSymbolError,
+    resolve_broker_instrument,
+)
 from apps.market.serializers import MarketBarSerializer
 
 
@@ -51,12 +55,14 @@ class MarketBarsView(APIView):
             pk=query["account_id"],
             user=request.user,
         )
-        instrument = get_object_or_404(
-            TradingInstrument,
-            broker=account.broker,
-            symbol=query["symbol"],
-            is_active=True,
-        )
+        try:
+            instrument = resolve_broker_instrument(
+                account.broker, query["symbol"]
+            )
+        except AmbiguousBrokerSymbolError as error:
+            raise serializers.ValidationError({"symbol": str(error)}) from None
+        if instrument is None:
+            raise Http404("Instrument not found for this account broker.")
 
         interval = timedelta(minutes=TIMEFRAME_MINUTES[query["timeframe"]])
         interval_seconds = int(interval.total_seconds())

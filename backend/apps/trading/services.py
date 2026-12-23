@@ -6,7 +6,10 @@ from django.utils import timezone
 from apps.accounts.models import TradingAccount
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
-from apps.market.models import TradingInstrument
+from apps.market.symbols import (
+    AmbiguousBrokerSymbolError,
+    resolve_broker_instrument,
+)
 from apps.trading.models import (
     AuditEvent,
     Order,
@@ -116,11 +119,12 @@ def _get_or_create_idempotent_request(
         stop_loss = payload.get("stop_loss", order.stop_loss)
         take_profit = payload.get("take_profit", order.take_profit)
     else:
-        instrument = TradingInstrument.objects.filter(
-            broker=account.broker,
-            symbol=payload["symbol"],
-            is_active=True,
-        ).first()
+        try:
+            instrument = resolve_broker_instrument(
+                account.broker, payload["symbol"]
+            )
+        except AmbiguousBrokerSymbolError as error:
+            raise ValueError(str(error)) from None
         if instrument is None:
             raise ValueError("Instrument not found for this account broker.")
 

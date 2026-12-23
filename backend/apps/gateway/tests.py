@@ -11,6 +11,7 @@ from apps.accounts.models import (
     AccountConnection,
     AccountCredential,
     Broker,
+    BrokerServer,
     TradingAccount,
 )
 from apps.gateway.exceptions import GatewayUnavailable
@@ -434,8 +435,59 @@ class MT5GatewayTests(TestCase):
                 "login": 2000095617,
                 "password": "new-secret",
                 "server": "AlfaForex-Demo-2",
+                "profile_key": "",
+                "ws_host": "",
+                "tls_server_name": "",
+                "server_time_offset_seconds": 0,
             },
         )
+
+    def test_first_access_uses_server_specific_connection_settings(self):
+        account = TradingAccount.objects.create(
+            user=self.user,
+            broker=self.broker,
+            name="Alfa profiled demo",
+            environment=TradingAccount.Environment.DEMO,
+            external_id="2000095618",
+            server="AlfaForexRU-Real",
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted=encrypt_password("profile-secret"),
+        )
+        BrokerServer.objects.update_or_create(
+            broker=self.broker,
+            name=account.server,
+            defaults={
+                "ws_host": "trade.alfaforex.ru",
+                "tls_server_name": "trade.alfaforex.ru",
+                "server_time_offset_seconds": 10800,
+            },
+        )
+        self.gateway.client.get.side_effect = AdapterRequestError(
+            404, "session_not_found"
+        )
+        self.gateway.client.post.return_value = {"state": "connected"}
+
+        self.gateway._ensure_session(account)
+
+        payload = self.gateway.client.post.call_args.args[1]
+        self.assertEqual(payload["profile_key"], "alfa-forex")
+        self.assertEqual(payload["ws_host"], "trade.alfaforex.ru")
+        self.assertEqual(payload["tls_server_name"], "trade.alfaforex.ru")
+        self.assertEqual(payload["server_time_offset_seconds"], 10800)
+
+    def test_disabled_server_profile_prevents_session_reuse(self):
+        BrokerServer.objects.create(
+            broker=self.broker,
+            name=self.account.server,
+            is_active=False,
+        )
+
+        with self.assertRaises(GatewayUnavailable):
+            self.gateway._ensure_session(self.account)
+
+        self.gateway.client.get.assert_not_called()
 
     def test_unverified_account_cannot_reuse_an_existing_session(self):
         other_user = User.objects.create_user(

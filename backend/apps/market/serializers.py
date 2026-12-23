@@ -23,6 +23,7 @@ class TradingInstrumentSerializer(serializers.ModelSerializer):
             "id",
             "broker",
             "symbol",
+            "canonical_symbol",
             "display_name",
             "asset_class",
             "base_currency",
