@@ -14,6 +14,7 @@ from apps.accounts.models import (
 )
 from apps.trading.models import RiskProfile
 from apps.accounts.services import create_demo_account
+from apps.gateway.exceptions import GatewayUnavailable
 
 
 User = get_user_model()
@@ -146,6 +147,27 @@ class AccountApiTests(TestCase):
         response = self.client.get(f"/api/v1/accounts/{account.pk}/positions/")
 
         self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.data["detail"],
+            "No gateway is registered for adapter 'missing-adapter'.",
+        )
+
+
+    @patch("apps.accounts.views.get_gateway")
+    def test_account_gateway_returns_underlying_safe_diagnostic(self, get_gateway):
+        account, _ = create_demo_account(self.user)
+        get_gateway.side_effect = GatewayUnavailable(
+            "MT5 TLS Server Name is not configured."
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.get(f"/api/v1/accounts/{account.pk}/quotes/")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.data["detail"],
+            "MT5 TLS Server Name is not configured.",
+        )
 
 
     def test_demo_gateway_rejects_real_environment_accounts(self):
