@@ -794,7 +794,7 @@
       }
 
       const isConnected = payload.status === "connected";
-      const connectionError = `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}). Проверьте логин, пароль и точное имя сервера MT5.`;
+      const connectionError = String(payload.error_message ?? `Подключение не установлено (${String(payload.error_code ?? "connection_failed")}).`);
       selectedAccountId = accountId;
       await loadAccounts();
       if (isConnected) {

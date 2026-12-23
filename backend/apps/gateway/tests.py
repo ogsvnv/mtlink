@@ -155,6 +155,29 @@ class MT5GatewayTests(TestCase):
         with self.assertRaises(GatewayUnavailable):
             self.gateway.execute_market_order()
 
+    def test_connection_check_preserves_initial_adapter_error(self):
+        self.gateway.client.get.side_effect = AdapterRequestError(404, "session_not_found")
+        self.gateway.client.post.side_effect = AdapterRequestError(
+            502, "tls_error", "Ошибка TLS: сертификат сервера не подтверждён."
+        )
+
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertEqual(health.error_code, "tls_error")
+        self.assertIn("сертификат", health.error_message)
+
+    def test_connection_check_returns_adapter_diagnostic(self):
+        self.gateway.client.get.side_effect = [{
+            "state": "reconnecting", "has_error": True,
+            "error_code": "tls_error",
+            "error_message": "Ошибка TLS: не удалось проверить защищённое соединение с сервером.",
+        }]
+        health = self.gateway.test_connection(self.account)
+        self.assertFalse(health.available)
+        self.assertEqual(health.error_code, "tls_error")
+        self.assertIn("TLS", health.error_message)
+
     def test_connection_check_persists_account_snapshot(self):
         health = self.gateway.test_connection(self.account)
 
@@ -165,6 +188,31 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(snapshot.currency, "USD")
         self.account.refresh_from_db()
         self.assertEqual(self.account.leverage, 100)
+
+    def test_connection_check_rejects_empty_account_payload(self):
+        self.gateway.client.get.side_effect = [
+            {"state": "connected"},
+            {"login": 2000095616, "balance": 0, "equity": 0, "currency": ""},
+        ]
+
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertEqual(health.error_code, "broker_data_unavailable")
+        self.assertIn("не вернул корректные данные", health.error_message)
+        self.assertEqual(self.account.snapshots.count(), 0)
+
+    def test_connection_check_rejects_account_identity_mismatch(self):
+        self.gateway.client.get.side_effect = [
+            {"state": "connected"},
+            {"login": 12345678, "balance": 1000, "equity": 1000, "currency": "USD"},
+        ]
+
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertEqual(health.error_code, "broker_data_unavailable")
+        self.assertEqual(self.account.snapshots.count(), 0)
 
     def test_missing_credentials_returns_unavailable_health(self):
         self.account.credentials.delete()

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,6 +21,7 @@ func testHandler() http.Handler {
 		workers.NewPool(),
 		mtapi.NewDirectoryCache(time.Hour),
 		"",
+		false,
 	)
 }
 
@@ -270,5 +273,66 @@ func TestForgetSymbolsReloadsDirectoryOnNextRead(t *testing.T) {
 	}
 	if source.loadCalls != 2 {
 		t.Fatalf("directory loads = %d, want 2 after invalidation", source.loadCalls)
+	}
+}
+
+func TestConnectionDiagnosticClassifiesFailures(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"server", mtapi.ErrServerNotFound, "server_not_found"},
+		{"auth", mtapi.ErrAuth, "broker_auth_failed"},
+		{"timeout", mtapi.ErrTimeout, "broker_timeout"},
+		{"tls", errors.New("mtapi: connection failed: tls: failed to verify certificate"), "tls_error"},
+		{"dns", errors.New("mtapi: connection failed: lookup broker: no such host"), "dns_error"},
+		{"tcp", errors.New("mtapi: connection failed: dial tcp 192.0.2.1:443: connection refused"), "tcp_error"},
+		{"generic", mtapi.ErrConnection, "broker_connection_failed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			code, message := connectionDiagnostic(test.err)
+			if code != test.want {
+				t.Fatalf("code = %q, want %q", code, test.want)
+			}
+			if message == "" || strings.Contains(message, test.err.Error()) {
+				t.Fatalf("unsafe diagnostic message: %q", message)
+			}
+		})
+	}
+}
+
+func TestTLSConfigVerifiesCertificatesByDefault(t *testing.T) {
+	config := newTLSConfig("", false)
+	if config.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify = true, want false by default")
+	}
+	if config.MinVersion != tls.VersionTLS12 {
+		t.Fatalf("MinVersion = %d, want TLS 1.2", config.MinVersion)
+	}
+}
+
+func TestTLSConfigAllowsExplicitInsecureOptIn(t *testing.T) {
+	config := newTLSConfig("broker.example", true)
+	if !config.InsecureSkipVerify {
+		t.Fatal("InsecureSkipVerify = false, want true after explicit opt-in")
+	}
+	if config.ServerName != "broker.example" {
+		t.Fatalf("ServerName = %q, want broker.example", config.ServerName)
+	}
+}
+
+func TestConfiguredMT5HostTrimsWhitespace(t *testing.T) {
+	t.Setenv("MT5_WS_HOST", " trade.alfaforex.ru:443 ")
+	if got := configuredMT5Host(); got != "trade.alfaforex.ru:443" {
+		t.Fatalf("configuredMT5Host() = %q", got)
+	}
+}
+
+func TestConfiguredMT5HostDefaultsToDirectoryResolution(t *testing.T) {
+	t.Setenv("MT5_WS_HOST", "")
+	if got := configuredMT5Host(); got != "" {
+		t.Fatalf("configuredMT5Host() = %q, want empty", got)
 	}
 }

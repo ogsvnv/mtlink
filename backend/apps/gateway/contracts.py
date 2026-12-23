@@ -28,6 +28,7 @@ class GatewayHealth:
     checked_at: datetime
     source: str
     error_code: str | None = None
+    error_message: str | None = None
 
 
 @dataclass(frozen=True)
