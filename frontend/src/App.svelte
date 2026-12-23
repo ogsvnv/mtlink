@@ -1,6 +1,17 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  const MARKET_BARS_LIMIT = 500;
+  const TIMEFRAME_SECONDS: Record<string, number> = {
+    M1: 60,
+    M5: 300,
+    M15: 900,
+    M30: 1800,
+    H1: 3600,
+    H4: 14400,
+    D1: 86400,
+  };
+
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
 
@@ -213,6 +224,7 @@
   let barsSource = $state("");
   let barsSynthetic = $state(false);
   let barsUpdatedAt = $state("");
+  let barsRangeLimited = $state(false);
   let creatingDemo = $state(false);
   let showMT5Form = $state(false);
   let creatingMT5 = $state(false);
@@ -388,21 +400,39 @@
     return (end > now ? now : end).toISOString();
   }
 
+  function getMarketBarsStart(end: string): { start: string; limited: boolean } {
+    const intervalMs = (TIMEFRAME_SECONDS[timeframe] ?? 60) * 1000;
+    const requestedStart = Date.parse(getRangeStart());
+    const endTimestamp = Date.parse(end);
+    const alignedEnd = Math.ceil(endTimestamp / intervalMs) * intervalMs;
+    const latestAllowedStart = alignedEnd - MARKET_BARS_LIMIT * intervalMs;
+    const startTimestamp = Math.max(requestedStart, latestAllowedStart);
+
+    return {
+      start: new Date(startTimestamp).toISOString(),
+      limited: startTimestamp > requestedStart,
+    };
+  }
+
   async function loadMarketBars(accountId: string): Promise<void> {
     marketError = "";
     if (!selectedSymbol) {
       bars = [];
       barsSource = "";
+      barsRangeLimited = false;
       return;
     }
 
+    const rangeEnd = getRangeEnd();
+    const rangeStart = getMarketBarsStart(rangeEnd);
+    barsRangeLimited = false;
     const query = new URLSearchParams({
       account_id: accountId,
       symbol: selectedSymbol,
       timeframe,
-      from: getRangeStart(),
-      to: getRangeEnd(),
-      limit: "500",
+      from: rangeStart.start,
+      to: rangeEnd,
+      limit: String(MARKET_BARS_LIMIT),
     });
 
     try {
@@ -416,12 +446,14 @@
 
       bars = payload.results as Bar[];
       barsSource = payload.source as string;
+      barsRangeLimited = rangeStart.limited;
       barsSynthetic = Boolean(payload.synthetic);
       barsUpdatedAt = payload.updated_at as string;
       if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
       bars = [];
       barsSource = "";
+      barsRangeLimited = false;
       marketError = error instanceof Error
         ? error.message
         : "Не удалось загрузить исторические свечи.";
@@ -450,16 +482,7 @@
       return;
     }
 
-    const intervalSeconds: Record<string, number> = {
-      M1: 60,
-      M5: 300,
-      M15: 900,
-      M30: 1800,
-      H1: 3600,
-      H4: 14400,
-      D1: 86400,
-    };
-    const interval = intervalSeconds[timeframe];
+    const interval = TIMEFRAME_SECONDS[timeframe];
     const timestamp = Date.parse(quote.time);
     const bid = Number(quote.bid);
     if (!interval || !Number.isFinite(timestamp) || !Number.isFinite(bid) || bid <= 0) {
@@ -1602,6 +1625,9 @@
             <label class="filter-field"><span>С</span><input type="date" bind:value={startDate} /></label>
             <label class="filter-field"><span>По</span><input type="date" bind:value={endDate} /></label>
             <button class="secondary-button" onclick={applyMarketFilters} disabled={monitorLoading || !selectedSymbol}>Обновить график</button>
+            {#if barsRangeLimited && !marketError}
+              <small class="chart-range-limit-note">Показаны последние {MARKET_BARS_LIMIT} баров выбранного периода.</small>
+            {/if}
           </div>
           <article class="chart-card terminal-chart-card">
             {#if marketError}
