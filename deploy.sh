@@ -278,9 +278,9 @@ resolve_remote_dir() {
     local path="$1"
 
     case "$path" in
-        "~") printf '%s\\n' "$HOME" ;;
+        "~") printf '%s\n' "$HOME" ;;
         "~/"*) printf '%s/%s\\n' "$HOME" "${path:2}" ;;
-        /*) printf '%s\\n' "$path" ;;
+        /*) printf '%s\n' "$path" ;;
         *)
             echo "Удалённый каталог должен быть абсолютным путём или начинаться с ~/." >&2
             return 2
