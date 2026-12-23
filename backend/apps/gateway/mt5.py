@@ -37,6 +37,8 @@ class AdapterRequestError(Exception):
 
 
 class MT5AdapterClient:
+    max_response_bytes = 16 * 1024 * 1024
+
     def __init__(self):
         self.base_url = settings.MT5_ADAPTER_URL
         self.token = settings.MT5_ADAPTER_API_TOKEN
@@ -69,7 +71,9 @@ class MT5AdapterClient:
         request = Request(url, data=data, headers=headers, method=method)
         try:
             with urlopen(request, timeout=self.timeout) as response:
-                raw = response.read()
+                raw = response.read(self.max_response_bytes + 1)
+            if len(raw) > self.max_response_bytes:
+                raise GatewayUnavailable("MT5 adapter response exceeds the allowed size.")
         except HTTPError as error:
             try:
                 body = json.loads(error.read(4096).decode("utf-8"))
@@ -83,7 +87,7 @@ class MT5AdapterClient:
         if not raw:
             return None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return json.loads(raw.decode("utf-8"), parse_float=Decimal)
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise GatewayUnavailable("MT5 adapter returned an invalid response.") from None
 
