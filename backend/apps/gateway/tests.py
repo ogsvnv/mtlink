@@ -151,10 +151,40 @@ class MT5GatewayTests(TestCase):
             }
         return {}
 
-    def test_gateway_is_read_only(self):
-        self.assertFalse(self.gateway.capabilities.trading)
-        with self.assertRaises(GatewayUnavailable):
-            self.gateway.execute_market_order()
+    def test_gateway_exposes_mt5_trading_capabilities(self):
+        self.assertTrue(self.gateway.capabilities.trading)
+        self.assertTrue(self.gateway.capabilities.positions)
+        self.assertTrue(self.gateway.capabilities.orders)
+        self.assertFalse(self.gateway.capabilities.pending_order_modification)
+
+    def test_mt5_gateway_accepts_real_accounts(self):
+        self.account.environment = TradingAccount.Environment.REAL
+        self.account.save(update_fields=("environment",))
+        self.gateway._validate_account(self.account)
+
+    def test_trade_submission_keeps_session_parameters_in_query(self):
+        payload = {
+            "operation": "market_buy",
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "request_id": "test-request",
+        }
+        self.gateway.client.post.return_value = {
+            "status": "filled",
+            "order": 10,
+            "deal": 11,
+            "position": 12,
+            "retcode": 10009,
+        }
+
+        result = self.gateway._submit_trade(self.account, payload)
+
+        self.gateway.client.post.assert_called_once_with(
+            "/v1/sessions/2000095616/trade",
+            payload,
+            params={"server": "AlfaForex-Demo", "profile_key": ""},
+        )
+        self.assertEqual(result["status"], "filled")
 
     def test_connection_check_preserves_initial_adapter_error(self):
         self.gateway.client.get.side_effect = AdapterRequestError(404, "session_not_found")

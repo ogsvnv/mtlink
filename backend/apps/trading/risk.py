@@ -32,6 +32,14 @@ class RiskManager:
         account = trade_request.account
         profile = RiskProfile.objects.select_for_update().get(account=account)
 
+        if (
+            account.environment == TradingAccount.Environment.REAL
+            and account.broker.adapter_key != "mt5"
+        ):
+            return self._reject(
+                "real_account_gateway_unsupported",
+                "This gateway cannot execute real-account trades.",
+            )
         if not gateway.capabilities.trading:
             return self._reject(
                 "trading_not_supported",
@@ -236,14 +244,20 @@ class RiskManager:
             / Decimal(account.leverage or 1)
         )
         snapshot = account.snapshots.order_by("-observed_at").first()
-        if snapshot is None or required_margin > snapshot.free_margin:
+        if (
+            snapshot is None
+            or snapshot.free_margin is None
+            or required_margin > snapshot.free_margin
+        ):
             return self._reject(
                 "insufficient_free_margin",
                 "There is not enough free margin for this order.",
                 {
                     "required_margin": str(required_margin),
                     "free_margin": (
-                        str(snapshot.free_margin) if snapshot else None
+                        str(snapshot.free_margin)
+                        if snapshot and snapshot.free_margin is not None
+                        else None
                     ),
                 },
             )

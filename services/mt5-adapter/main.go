@@ -97,6 +97,7 @@ type accountResponse struct {
 	Credit              float64 `json:"credit"`
 	Equity              float64 `json:"equity"`
 	Margin              float64 `json:"margin"`
+	FreeMargin          float64 `json:"free_margin"`
 	Currency            string  `json:"currency"`
 	Group               string  `json:"group"`
 	Leverage            int     `json:"leverage"`
@@ -482,12 +483,13 @@ func (s *apiServer) account(w http.ResponseWriter, r *http.Request) {
 		Credit:              account.Credit,
 		Equity:              account.Equity,
 		Margin:              account.Margin,
+		FreeMargin:          math.Max(0, account.Equity-account.Margin),
 		Currency:            account.Currency,
 		Group:               account.Group,
 		Leverage:            account.Leverage,
 		Server:              account.Server,
 		Profit:              account.Profit,
-		FreeMarginAvailable: false,
+		FreeMarginAvailable: true,
 	})
 }
 

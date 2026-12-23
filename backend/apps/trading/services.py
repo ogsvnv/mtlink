@@ -357,6 +357,15 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                 "updated_at",
             )
         )
+        profile = RiskProfile.objects.select_for_update().get(account=account)
+        profile.is_halted = True
+        profile.halt_reason = (
+            "A trade result is unconfirmed. Reconcile positions and deal history before resuming."
+        )
+        profile.halted_at = timezone.now()
+        profile.save(
+            update_fields=("is_halted", "halt_reason", "halted_at", "updated_at")
+        )
         AuditEvent.objects.create(
             account=account,
             actor=user,

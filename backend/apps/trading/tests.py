@@ -219,8 +219,27 @@ class TradeRequestApiTests(TestCase):
         response = self.submit()
 
         self.assertEqual(response.data["status"], TradeRequest.Status.RISK_REJECTED)
-        self.assertEqual(response.data["risk_code"], "demo_only")
+        self.assertEqual(
+            response.data["risk_code"],
+            "real_account_gateway_unsupported",
+        )
         self.assertEqual(Position.objects.filter(account=self.account).count(), 2)
+
+    def test_unknown_trade_result_halts_new_entries_until_reconciled(self):
+        from apps.gateway.exceptions import GatewayExecutionUnknown
+
+        gateway = get_gateway(self.account)
+        gateway.execute_market_order = lambda **kwargs: (_ for _ in ()).throw(
+            GatewayExecutionUnknown("Broker response timed out.")
+        )
+        with patch("apps.trading.services.get_gateway", return_value=gateway):
+            response = self.submit(key="unknown-live-result")
+
+        self.assertEqual(response.data["status"], TradeRequest.Status.UNKNOWN)
+        self.assertEqual(response.data["risk_code"], "execution_outcome_unknown")
+        profile = RiskProfile.objects.get(account=self.account)
+        self.assertTrue(profile.is_halted)
+        self.assertIn("unconfirmed", profile.halt_reason)
 
     def test_unknown_gateway_is_rejected_without_execution(self):
         self.account.broker.adapter_key = "missing-adapter"
