@@ -20,6 +20,7 @@ class TradingInstrument(UUIDTimeStampedModel):
         related_name="instruments",
     )
     symbol = models.CharField(max_length=32)
+    canonical_symbol = models.CharField(max_length=32, blank=True)
     display_name = models.CharField(max_length=120)
     asset_class = models.CharField(
         max_length=16,
@@ -84,6 +85,7 @@ class TradingInstrument(UUIDTimeStampedModel):
                 name="instrument_volume_step_gt_zero",
             ),
         ]
+        indexes = [models.Index(fields=("broker", "canonical_symbol"))]
 
     def __str__(self):
         return f"{self.broker.slug}:{self.symbol}"
@@ -123,3 +125,52 @@ class Quote(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.instrument.symbol} {self.bid}/{self.ask}"
+
+class BrokerSymbolMapping(UUIDTimeStampedModel):
+    broker = models.ForeignKey(
+        "accounts.Broker",
+        on_delete=models.CASCADE,
+        related_name="symbol_mappings",
+    )
+    broker_symbol = models.CharField(max_length=32)
+    canonical_symbol = models.CharField(max_length=32)
+
+    class Meta:
+        ordering = ("broker_symbol",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("broker", "broker_symbol"),
+                name="unique_broker_symbol_mapping",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.broker.slug}:{self.broker_symbol} -> {self.canonical_symbol}"
+
+
+class BrokerSymbolRule(UUIDTimeStampedModel):
+    broker = models.ForeignKey(
+        "accounts.Broker",
+        on_delete=models.CASCADE,
+        related_name="symbol_rules",
+    )
+    prefix = models.CharField(max_length=32, blank=True)
+    suffix = models.CharField(max_length=32, blank=True)
+    priority = models.PositiveSmallIntegerField(default=100)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("priority", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("broker", "prefix", "suffix"),
+                name="unique_broker_symbol_rule",
+            ),
+            models.CheckConstraint(
+                condition=Q(prefix__gt="") | Q(suffix__gt=""),
+                name="broker_symbol_rule_not_empty",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.broker.slug}: {self.prefix}...{self.suffix}"
