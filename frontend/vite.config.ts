@@ -10,6 +10,8 @@ export default defineConfig(({ mode }) => {
       host: "0.0.0.0",
       port: 5173,
       strictPort: true,
+      // Reverse-proxied dev server: vite blocks unknown Host headers by default.
+      allowedHosts: ["mtlink.relayfabric.tech"],
       proxy: {
         "/api": {
           target: env.API_PROXY_TARGET || "http://127.0.0.1:8000",
