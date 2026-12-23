@@ -967,7 +967,7 @@ func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 		writeTradeError(w, err)
 		return
 	}
-status, accepted := normalizeTradeStatus(input.Operation, result.Retcode)
+	status, accepted := normalizeTradeStatus(input.Operation, result.Retcode)
 	if !accepted {
 		writeError(w, http.StatusBadGateway, "invalid_trade_response", "MT5 returned an unsupported trade result")
 		return

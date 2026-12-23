@@ -173,31 +173,31 @@ func TestNormalizeTradeStatus(t *testing.T) {
 		accepted  bool
 	}{
 		{
-			name: "pending order placed",
+			name:      "pending order placed",
 			operation: "place_pending_order",
-			retcode: mt5RetcodePlaced,
-			status: "placed",
-			accepted: true,
+			retcode:   mt5RetcodePlaced,
+			status:    "placed",
+			accepted:  true,
 		},
 		{
 			name: "market order filled",
 			operation: "market_buy",
-			retcode: mtapi.RetcodeDone,
-			status: "filled",
-			accepted: true,
+			retcode:   mtapi.RetcodeDone,
+			status:    "filled",
+			accepted:  true,
 		},
 		{
 			name: "partial close",
 			operation: "close_position",
-			retcode: mtapi.RetcodeDonePartial,
-			status: "partially_filled",
-			accepted: true,
+			retcode:   mtapi.RetcodeDonePartial,
+			status:    "partially_filled",
+			accepted:  true,
 		},
 		{
 			name: "placed retcode is not market execution",
 			operation: "market_buy",
-			retcode: mt5RetcodePlaced,
-			accepted: false,
+			retcode:   mt5RetcodePlaced,
+			accepted:  false,
 		},
 	}
 
