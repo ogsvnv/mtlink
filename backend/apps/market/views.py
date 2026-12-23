@@ -15,7 +15,6 @@ from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     resolve_broker_instrument,
 )
-from apps.market.models import TradingInstrument
 from apps.market.serializers import MarketBarSerializer
 
 
