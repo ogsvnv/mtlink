@@ -16,6 +16,7 @@
   const CHART_PLOT_RIGHT = 988;
   const CHART_PLOT_TOP = 18;
   const CHART_PLOT_BOTTOM = 238;
+  const CHART_BASE_BAR_SPACING = 6;
 
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
@@ -336,10 +337,19 @@
     });
   });
 
-  const chartPriceScale = $derived.by(() => {
-    if (!bars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
+  const chartVisibleBars = $derived.by(() => {
+    const barSpacing = CHART_BASE_BAR_SPACING * chartScale;
+    const visibleBarCount = Math.max(
+      1,
+      Math.floor((CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / barSpacing),
+    );
+    return bars.slice(-visibleBarCount);
+  });
 
-    const values = bars.flatMap((bar) => [
+  const chartPriceScale = $derived.by(() => {
+    if (!chartVisibleBars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
+
+    const values = chartVisibleBars.flatMap((bar) => [
       Number(bar.high),
       Number(bar.low),
       Number(bar.open),
@@ -382,15 +392,15 @@
   });
 
   const chartCandles = $derived.by((): CandleShape[] => {
-    if (!bars.length) return [];
+    if (!chartVisibleBars.length) return [];
 
     const { minimum, maximum } = chartPriceScale;
     const chartHeight = CHART_PLOT_BOTTOM - CHART_PLOT_TOP;
     const priceY = (value: string): number =>
       CHART_PLOT_BOTTOM - ((Number(value) - minimum) / (maximum - minimum)) * chartHeight;
-    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / bars.length;
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBars.length;
 
-    return bars.map((bar, index) => {
+    return chartVisibleBars.map((bar, index) => {
       const openY = priceY(bar.open);
       const closeY = priceY(bar.close);
       return {
@@ -407,15 +417,15 @@
   });
 
   const chartTimeTicks = $derived.by((): ChartTimeTick[] => {
-    if (!bars.length) return [];
+    if (!chartVisibleBars.length) return [];
 
-    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / bars.length;
-    const minimumGap = 84 / chartScale;
+    const slotWidth = (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / chartVisibleBars.length;
+    const minimumGap = 84;
     const barStep = Math.max(1, Math.ceil(minimumGap / slotWidth));
     const ticks: ChartTimeTick[] = [];
     let previousDay = "";
 
-    bars.forEach((bar, index) => {
+    chartVisibleBars.forEach((bar, index) => {
       const date = new Date(bar.time);
       if (!Number.isFinite(date.getTime())) return;
 
@@ -1821,7 +1831,7 @@
             {:else}
               <div class="chart-layout">
                 <div class="chart-scroll">
-                  <svg class="candlestick-chart" style={"width: " + chartScale * 100 + "%"} viewBox="0 0 1000 300" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
+                  <svg class="candlestick-chart" style="width: 100%" viewBox="0 0 1000 300" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
                     {#each chartPriceTicks as tick}
                       <line x1="12" x2="988" y1={tick.y} y2={tick.y} class="chart-grid" />
                     {/each}
