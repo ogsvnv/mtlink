@@ -75,7 +75,7 @@ Django admin: http://localhost:8000/admin/
 
 ## Развёртывание
 
-Деплой публикует неизменяемые Docker-образы в GitHub Container Registry (GHCR). Локально один раз выполните вход в реестр с токеном GitHub, имеющим право `write:packages`:
+Деплой публикует Docker-образы с тегом commit SHA в GitHub Container Registry (GHCR). Локально один раз выполните вход в реестр с токеном GitHub, имеющим право `write:packages`:
 
 ~~~bash
 docker login ghcr.io -u ogsvnv
