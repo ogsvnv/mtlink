@@ -17,7 +17,7 @@ commit_sha="—"
 image_tag="—"
 deploy_branch="—"
 deploy_server="—"
-registry="${MTLINK_REGISTRY:-ghcr.io/ogsvnv}"
+registry="—"
 cancelled=0
 adapter_test_container=""
 
@@ -101,10 +101,6 @@ git check-ref-format --branch "$deploy_branch" >/dev/null || {
     echo "Некорректное имя сервера: $deploy_server" >&2
     exit 2
 }
-[[ "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$ ]] || {
-    echo "Некорректный адрес container registry: $registry" >&2
-    exit 2
-}
 
 for command in git docker bash hostname curl; do
     command -v "$command" >/dev/null || {
@@ -129,6 +125,21 @@ current_branch="$(git -C "$repo_dir" branch --show-current)"
 [[ -f "$repo_dir/.env" && ! -L "$repo_dir/.env" ]] || {
     echo "В корне проекта должен находиться обычный файл .env." >&2
     exit 1
+}
+if [[ -n "${MTLINK_REGISTRY:-}" ]]; then
+    registry="$MTLINK_REGISTRY"
+else
+    registry="$(sed -n 's/^[[:space:]]*MTLINK_REGISTRY[[:space:]]*=[[:space:]]*//p' "$repo_dir/.env" | tail -n 1)"
+    registry="${registry#\"}"
+    registry="${registry%\"}"
+    registry="${registry#\'}"
+    registry="${registry%\'}"
+    registry="${registry:-ghcr.io/ogsvnv}"
+fi
+registry="${registry%/}"
+[[ "$registry" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$ ]] || {
+    echo "Некорректный адрес container registry: $registry" >&2
+    exit 2
 }
 if [[ -n "$(git -C "$repo_dir" status --porcelain --untracked-files=normal)" ]]; then
     echo "Рабочее дерево содержит изменения. Сохраните или закоммитьте их перед деплоем." >&2
