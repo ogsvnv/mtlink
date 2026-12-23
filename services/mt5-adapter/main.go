@@ -204,6 +204,15 @@ type tradeRequest struct {
 	StopLoss   *float64 `json:"stop_loss"`
 	TakeProfit *float64 `json:"take_profit"`
 	RequestID  string   `json:"request_id"`
+	Comment    string   `json:"comment"`
+}
+
+func normalizeTradeComment(value string) string {
+	comment := []rune(strings.TrimSpace(value))
+	if len(comment) > 31 {
+		comment = comment[:31]
+	}
+	return string(comment)
 }
 
 type tradeResponse struct {
@@ -948,10 +957,7 @@ func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 	if input.TakeProfit != nil {
 		takeProfit = *input.TakeProfit
 	}
-	comment := strings.TrimSpace(input.RequestID)
-	if len(comment) > 24 {
-		comment = comment[:24]
-	}
+	comment := normalizeTradeComment(input.Comment)
 	options := mtapi.TradeOptions{
 		SL: stopLoss, TP: takeProfit, Comment: comment,
 	}
