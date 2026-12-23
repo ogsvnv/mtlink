@@ -20,6 +20,7 @@ type quoteStreamSubscriber struct {
 }
 
 type quoteStreamClient struct {
+	subscribeMu sync.Mutex
 	subscribers map[*quoteStreamSubscriber]struct{}
 	symbols     map[string]struct{}
 }
@@ -65,25 +66,28 @@ drained:
 			h.publish(client, quote)
 		})
 	}
-
-	newSymbols := make([]string, 0, len(subscriber.symbols))
-	for symbol := range subscriber.symbols {
-		if _, exists := state.symbols[symbol]; exists {
-			continue
-		}
-		state.symbols[symbol] = struct{}{}
-		newSymbols = append(newSymbols, symbol)
-	}
 	state.subscribers[subscriber] = struct{}{}
 	subscriber.client = client
 	h.mu.Unlock()
 
+	state.subscribeMu.Lock()
+	newSymbols := make([]string, 0, len(subscriber.symbols))
+	for symbol := range subscriber.symbols {
+		if _, exists := state.symbols[symbol]; !exists {
+			newSymbols = append(newSymbols, symbol)
+		}
+	}
 	if len(newSymbols) > 0 {
 		if err := client.Subscribe(ctx, newSymbols...); err != nil {
+			state.subscribeMu.Unlock()
 			h.remove(subscriber)
 			return err
 		}
+		for _, symbol := range newSymbols {
+			state.symbols[symbol] = struct{}{}
+		}
 	}
+	state.subscribeMu.Unlock()
 
 	for symbol := range subscriber.symbols {
 		if quote, ok := client.Quote(symbol); ok {
@@ -107,18 +111,6 @@ func (h *quoteStreamHub) remove(subscriber *quoteStreamSubscriber) {
 		return
 	}
 	delete(state.subscribers, subscriber)
-	for symbol := range state.symbols {
-		inUse := false
-		for active := range state.subscribers {
-			if _, subscribed := active.symbols[symbol]; subscribed {
-				inUse = true
-				break
-			}
-		}
-		if !inUse {
-			delete(state.symbols, symbol)
-		}
-	}
 	if len(state.subscribers) == 0 {
 		client.OnQuote(nil)
 		delete(h.clients, client)
@@ -132,17 +124,14 @@ func (h *quoteStreamHub) publish(client *mtapi.Client, quote mtapi.Quote) {
 		h.mu.Unlock()
 		return
 	}
-	subscribers := make([]*quoteStreamSubscriber, 0, len(state.subscribers))
 	for subscriber := range state.subscribers {
-		if _, subscribed := subscriber.symbols[quote.Symbol]; subscribed {
-			subscribers = append(subscribers, subscriber)
+		if subscriber.client == client {
+			if _, subscribed := subscriber.symbols[quote.Symbol]; subscribed {
+				subscriber.offer(quote)
+			}
 		}
 	}
 	h.mu.Unlock()
-
-	for _, subscriber := range subscribers {
-		subscriber.offer(quote)
-	}
 }
 
 func (subscriber *quoteStreamSubscriber) offer(quote mtapi.Quote) {
