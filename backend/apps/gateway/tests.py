@@ -144,6 +144,9 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(len(instruments), 1)
         self.assertIsNone(instruments[0].point)
         self.assertIsNone(instruments[0].contract_size)
+        self.assertIsNone(instruments[0].min_volume)
+        self.assertIsNone(instruments[0].max_volume)
+        self.assertIsNone(instruments[0].volume_step)
 
     def test_quote_sync_updates_existing_quote(self):
         self.gateway.list_quotes(self.account)
