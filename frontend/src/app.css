@@ -549,11 +549,13 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .chart-line { fill: none; stroke: #70d8bd; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .market-watch-panel { display: flex; flex-direction: column; overflow: hidden; }
 .market-watch-symbol-search { position: relative; margin: 0 12px 12px; }
-.market-watch-symbol-search input { width: 100%; min-height: 34px; padding: 0 10px; border: 1px solid #2a3a51; border-radius: 6px; outline: 0; background: #111d30; color: #dce5f0; font: inherit; font-size: 10px; }
+.market-watch-search-field { position: relative; }
+.market-watch-symbol-search input { box-sizing: border-box; width: 100%; min-height: 34px; padding: 0 34px 0 10px; border: 1px solid #2a3a51; border-radius: 6px; outline: 0; background: #111d30; color: #dce5f0; font: inherit; font-size: 10px; }
 .market-watch-symbol-search input:focus { border-color: rgba(84,212,178,.65); }
+.market-watch-search-close { position: absolute; top: 50%; right: 6px; display: grid; width: 24px; height: 24px; transform: translateY(-50%); place-items: center; border: 0; border-radius: 4px; background: transparent; color: #9eafc5; cursor: pointer; font-size: 17px; line-height: 1; }
+.market-watch-search-close:hover { background: rgba(120,139,164,.12); color: #e7eef8; }
 .market-watch-symbol-browser { position: absolute; z-index: 20; top: calc(100% + 5px); right: 0; left: 0; max-height: 360px; overflow: auto; padding: 5px; border: 1px solid #2a3a51; border-radius: 8px; background: #101b2d; box-shadow: 0 12px 28px rgba(0,0,0,.4); }
-.market-watch-search-toolbar { display: flex; align-items: center; justify-content: space-between; padding: 5px 8px 8px; color: #8596ad; font-size: 8px; text-transform: uppercase; }
-.market-watch-search-toolbar button { border: 0; background: transparent; color: #9eafc5; cursor: pointer; font-size: 17px; }
+.market-watch-search-toolbar { display: flex; align-items: center; padding: 5px 8px 8px; color: #8596ad; font-size: 8px; text-transform: uppercase; }
 .market-watch-symbol-group + .market-watch-symbol-group { margin-top: 4px; }
 .market-watch-group-toggle { display: flex; width: 100%; min-height: 30px; align-items: center; gap: 8px; padding: 0 8px; border: 0; border-radius: 5px; background: rgba(120,139,164,.08); color: #b7c5d6; cursor: pointer; text-align: left; }
 .market-watch-group-toggle strong { flex: 1; font-size: 9px; font-weight: 700; }
@@ -570,14 +572,16 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .market-watch-heading h2 { margin: 5px 0 0; color: #e7eef8; font-size: 14px; }
 .market-watch-meta { padding: 0 16px 12px; color: #71829a; font-size: 8px; }
 .market-watch-table-wrap { overflow: auto; }
-.market-watch-table { width: 100%; border-collapse: collapse; text-align: right; }
-.market-watch-table th, .market-watch-table td { padding: 10px 9px; border-top: 1px solid rgba(133,155,184,.1); font-size: 9px; white-space: nowrap; }
+.market-watch-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: right; }
+.market-watch-table th, .market-watch-table td { overflow: hidden; padding: 10px 8px; border-top: 1px solid rgba(133,155,184,.1); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .market-watch-table th { color: #71829a; font-size: 8px; font-weight: 750; }
 .market-watch-table th:first-child, .market-watch-table td:first-child { padding-left: 15px; text-align: left; }
 .market-watch-table tbody tr.active { background: rgba(84,212,178,.065); }
 .market-watch-table td { color: #ccd6e4; font-variant-numeric: tabular-nums; }
-.market-symbol-button { padding: 0; border: 0; background: none; color: #79dfc1; cursor: pointer; font: inherit; font-weight: 750; }
-.daily-change { color: #8192aa !important; }
+.market-symbol-button { max-width: 100%; overflow: hidden; padding: 0; border: 0; background: none; color: #79dfc1; cursor: pointer; font: inherit; font-weight: 750; text-overflow: ellipsis; }
+.daily-change { color: #8192aa; }
+.market-watch-table .market-watch-price-up { color: #70a9ff; }
+.market-watch-table .market-watch-price-down { color: #ef7b83; }
 .market-watch-note { margin: auto 14px 12px; padding-top: 12px; border-top: 1px solid rgba(133,155,184,.1); color: #71829a; font-size: 8px; line-height: 1.5; }
 .terminal-dock { overflow: hidden; margin-top: 14px; }
 .terminal-dock-tabs { display: flex; min-height: 45px; align-items: stretch; gap: 3px; padding: 0 12px; border-bottom: 1px solid rgba(133,155,184,.14); background: rgba(12,20,33,.78); }
