@@ -65,3 +65,15 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 		t.Fatal("subscriber should be detached after removal")
 	}
 }
+
+func TestQuoteResponsesSkipZeroOrInvertedPrices(t *testing.T) {
+	quotes := map[string]mtapi.Quote{
+		"EURUSD": {Symbol: "EURUSD", Bid: 1.1, Ask: 1.2},
+		"GBPUSD": {Symbol: "GBPUSD", Bid: 0, Ask: 1.2},
+		"XAUUSD": {Symbol: "XAUUSD", Bid: 1.2, Ask: 1.1},
+	}
+	result := quoteResponses([]string{"EURUSD", "GBPUSD", "XAUUSD"}, quotes)
+	if len(result) != 1 || result[0].Symbol != "EURUSD" {
+		t.Fatalf("quote responses = %+v, want only EURUSD", result)
+	}
+}

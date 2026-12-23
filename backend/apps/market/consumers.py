@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 from urllib.parse import parse_qs
 
 import httpx
@@ -16,7 +17,20 @@ class MarketStreamAccessError(Exception):
     pass
 
 
-def build_market_stream_config(account_id, user_id, symbol):
+def parse_market_stream_symbols(query):
+    raw = query.get("symbols", query.get("symbol", [""]))[0].strip()
+    symbols = [symbol.strip() for symbol in raw.split(",")]
+    if (
+        not raw
+        or not 1 <= len(symbols) <= 100
+        or any(not symbol or len(symbol) > 32 for symbol in symbols)
+        or len(set(symbols)) != len(symbols)
+    ):
+        raise ValueError("Invalid market stream symbols.")
+    return symbols
+
+
+def build_market_stream_config(account_id, user_id, symbols):
     account = (
         TradingAccount.objects.select_related("broker")
         .filter(pk=account_id, user_id=user_id)
@@ -29,12 +43,12 @@ def build_market_stream_config(account_id, user_id, symbol):
         return None
 
     gateway = MT5Gateway()
-    login, params, broker_symbol = gateway.quote_stream_details(account, symbol)
+    login, params, broker_symbols = gateway.quote_stream_details(account, symbols)
     return {
         "base_url": settings.MT5_ADAPTER_URL.rstrip("/"),
         "token": settings.MT5_ADAPTER_API_TOKEN,
         "login": login,
-        "params": {**params, "symbols": broker_symbol},
+        "params": {**params, "symbols": broker_symbols},
     }
 
 
@@ -46,8 +60,9 @@ class MarketStreamConsumer(AsyncJsonWebsocketConsumer):
             return
 
         query = parse_qs(self.scope.get("query_string", b"").decode("utf-8"))
-        symbol = query.get("symbol", [""])[0].strip()
-        if not symbol or len(symbol) > 32:
+        try:
+            symbols = parse_market_stream_symbols(query)
+        except ValueError:
             await self.close(code=4400)
             return
 
@@ -55,7 +70,7 @@ class MarketStreamConsumer(AsyncJsonWebsocketConsumer):
         try:
             self.stream_config = await database_sync_to_async(
                 build_market_stream_config
-            )(account_id, user.pk, symbol)
+            )(account_id, user.pk, symbols)
         except MarketStreamAccessError:
             await self.close(code=4404)
             return
@@ -150,6 +165,19 @@ class MarketStreamConsumer(AsyncJsonWebsocketConsumer):
             return
 
         if event_name == "quote":
+            try:
+                bid = float(data.get("bid"))
+                ask = float(data.get("ask"))
+            except (TypeError, ValueError):
+                return
+            if (
+                not math.isfinite(bid)
+                or not math.isfinite(ask)
+                or bid <= 0
+                or ask <= 0
+                or ask < bid
+            ):
+                return
             await self.send_json({"type": "market.quote", "data": data})
         elif event_name == "status":
             await self.send_json(

@@ -74,12 +74,17 @@ class DemoGateway:
             ).order_by("symbol")
         )
 
-    def list_quotes(self, account: TradingAccount) -> list[Quote]:
+    def list_quotes(
+        self,
+        account: TradingAccount,
+        symbols: list[str] | None = None,
+    ) -> list[Quote]:
         self._validate_account(account)
+        quotes = Quote.objects.filter(account=account)
+        if symbols is not None:
+            quotes = quotes.filter(instrument__symbol__in=symbols)
         return list(
-            Quote.objects.filter(account=account)
-            .select_related("instrument")
-            .order_by("instrument__symbol")
+            quotes.select_related("instrument").order_by("instrument__symbol")
         )
 
     def list_bars(

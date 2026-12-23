@@ -25,6 +25,7 @@ class TradingInstrumentSerializer(serializers.ModelSerializer):
             "symbol",
             "canonical_symbol",
             "display_name",
+            "group_path",
             "asset_class",
             "base_currency",
             "quote_currency",

@@ -22,6 +22,7 @@ class TradingInstrument(UUIDTimeStampedModel):
     symbol = models.CharField(max_length=32)
     canonical_symbol = models.CharField(max_length=32, blank=True)
     display_name = models.CharField(max_length=120)
+    group_path = models.CharField(max_length=255, blank=True)
     asset_class = models.CharField(
         max_length=16,
         choices=AssetClass.choices,
@@ -113,6 +114,14 @@ class Quote(UUIDTimeStampedModel):
             models.UniqueConstraint(
                 fields=("account", "instrument"),
                 name="unique_account_instrument_quote",
+            ),
+            models.CheckConstraint(
+                condition=Q(bid__gt=0),
+                name="quote_bid_gt_zero",
+            ),
+            models.CheckConstraint(
+                condition=Q(ask__gt=0),
+                name="quote_ask_gt_zero",
             ),
             models.CheckConstraint(
                 condition=Q(ask__gte=F("bid")),

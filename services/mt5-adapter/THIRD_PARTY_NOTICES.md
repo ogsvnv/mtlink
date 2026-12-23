@@ -6,6 +6,8 @@
 - Pinned commit: `5fa9cb411aadaeac2e5d049c11291dd76518e762`
 - License: MIT
 - Copyright: Copyright (c) 2026 voorz
+- Vendored local fork: `third_party/mtapi`.
+- Local changes: preserve broker symbol paths and merge partial quote updates with the previous non-zero price.
 
 MIT License
 

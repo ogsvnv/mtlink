@@ -208,6 +208,9 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case quote := <-subscriber.events:
+			if quote.Bid <= 0 || quote.Ask <= 0 || quote.Ask < quote.Bid {
+				continue
+			}
 			response := quoteStreamResponse{
 				quoteResponse: quoteResponse{
 					Symbol: quote.Symbol,

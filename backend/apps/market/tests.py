@@ -14,6 +14,7 @@ from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.consumers import (
     MarketStreamAccessError,
     build_market_stream_config,
+    parse_market_stream_symbols,
 )
 from apps.market.models import (
     BrokerSymbolMapping,
@@ -28,6 +29,33 @@ from apps.market.symbols import (
 
 
 User = get_user_model()
+
+
+class MarketStreamSymbolsTests(TestCase):
+    def test_legacy_single_symbol_query_is_supported(self):
+        self.assertEqual(
+            parse_market_stream_symbols({"symbol": ["EURUSDrfd"]}),
+            ["EURUSDrfd"],
+        )
+
+    def test_multiple_symbols_are_parsed(self):
+        self.assertEqual(
+            parse_market_stream_symbols(
+                {"symbols": ["EURUSDrfd,GBPUSDrfd,XAUUSDrfd"]}
+            ),
+            ["EURUSDrfd", "GBPUSDrfd", "XAUUSDrfd"],
+        )
+
+    def test_empty_duplicate_or_oversized_symbol_lists_are_rejected(self):
+        for query in (
+            {"symbols": [""]},
+            {"symbols": ["EURUSD,,GBPUSD"]},
+            {"symbols": ["EURUSD,EURUSD"]},
+            {"symbols": [",".join(f"SYM{i}" for i in range(101))]},
+            {"symbols": ["X" * 33]},
+        ):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                parse_market_stream_symbols(query)
 
 
 class MarketStreamConfigTests(TestCase):
