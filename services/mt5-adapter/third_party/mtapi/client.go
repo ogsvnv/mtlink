@@ -123,8 +123,8 @@ type Client struct {
 	quotes      map[string]Quote
 	posCache    map[int64]Position
 	orderCache  map[int64]Order
-	execLearned map[string]uint32 // symbol -> learned market trade action
-	subscribed  map[string]bool   // symbol names with a live subscription
+	execLearned map[string]uint32    // symbol -> learned market trade action
+	subscribed  map[string]bool      // symbol names with a live subscription
 	specTried   map[string]time.Time // last command-18 spec fetch attempt per symbol
 	specData    map[int64][]byte
 	onQuote     func(Quote)

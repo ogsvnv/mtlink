@@ -66,7 +66,6 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 	}
 }
 
-
 func TestQuoteResponsesSkipZeroOrInvertedPrices(t *testing.T) {
 	quotes := map[string]mtapi.Quote{
 		"EURUSD": {Symbol: "EURUSD", Bid: 1.1, Ask: 1.2},

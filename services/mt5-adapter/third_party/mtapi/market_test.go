@@ -66,9 +66,9 @@ func TestHandleQuoteRetainsNonZeroPricesForPartialUpdates(t *testing.T) {
 
 func TestHandleQuoteDoesNotCacheZeroPricesWithoutPreviousQuote(t *testing.T) {
 	client := &Client{
-		symbols: map[string]*Symbol{"EURUSD": {Name: "EURUSD", ID: 7, Digits: 2}},
+		symbols:    map[string]*Symbol{"EURUSD": {Name: "EURUSD", ID: 7, Digits: 2}},
 		symbolByID: map[int64]string{7: "EURUSD"},
-		quotes: make(map[string]Quote),
+		quotes:     make(map[string]Quote),
 	}
 	body := make([]byte, wire.QuoteSchema.Size())
 	binary.LittleEndian.PutUint32(body[0:4], 7)
