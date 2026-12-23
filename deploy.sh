@@ -274,16 +274,22 @@ run_step() {
     fi
 }
 
-resolve_project_dir() {
-    case "$remote_dir" in
-        "~") remote_dir="$HOME" ;;
-        "~/"*) remote_dir="$HOME/${remote_dir#\\~/}" ;;
-        /*) ;;
+resolve_remote_dir() {
+    local path="$1"
+
+    case "$path" in
+        "~") printf '%s\n' "$HOME" ;;
+        "~/"*) printf '%s/%s\n' "$HOME" "${path:2}" ;;
+        /*) printf '%s\n' "$path" ;;
         *)
             echo "Удалённый каталог должен быть абсолютным путём или начинаться с ~/." >&2
             return 2
             ;;
     esac
+}
+
+resolve_project_dir() {
+    remote_dir="$(resolve_remote_dir "$remote_dir")" || return $?
 
     [[ -d "$remote_dir" ]] || {
         echo "Каталог проекта не найден: $remote_dir" >&2

@@ -93,6 +93,17 @@ jobs:
         run: bash -n deploy.sh
       - name: Check deployment progress stages
         run: test "$(grep -Ec '^[[:space:]]*run_step ' deploy.sh)" -eq 15
+      - name: Check deployment path expansion
+        run: |
+          source <(sed -n '/^resolve_remote_dir() {/,/^}/p' deploy.sh)
+          export HOME=/home/ci
+          test "$(resolve_remote_dir '~/Develop/mtlink')" = '/home/ci/Develop/mtlink'
+          test "$(resolve_remote_dir '~')" = '/home/ci'
+          test "$(resolve_remote_dir '/srv/mtlink')" = '/srv/mtlink'
+          if resolve_remote_dir 'relative/path'; then
+            echo 'Relative paths must be rejected' >&2
+            exit 1
+          fi
       - name: Check whitespace
         run: git diff --check
       - name: Prepare CI environment
