@@ -38,7 +38,7 @@ finish_deploy() {
         echo "Развёртывание отменено пользователем."
     elif (( exit_code == 0 )); then
         print_status "1;32" "DEPLOYMENT SUCCESSFUL"
-        printf 'Этапы: %d/%d завершены успешно.\n' "$stage_number" "$stage_total"
+        printf 'Все %d этапов завершены успешно.\n' "$stage_total"
         echo "Ветка: $deploy_branch"
         echo "Сервер: $deploy_server"
         echo "Каталог: $remote_dir"
@@ -358,6 +358,8 @@ REMOTE
 )
 remote_script="${remote_script}"
 
+current_stage="Выполнение этапов на целевом сервере"
+last_completed_stage="Подготовка и подтверждение"
 echo "Запуск развёртывания..."
 if printf '%s\n' "$remote_script" | "${deployment_command[@]}"; then
     echo "Целевой сервер подтвердил успешное выполнение всех этапов."
