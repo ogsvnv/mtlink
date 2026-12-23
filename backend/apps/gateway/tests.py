@@ -455,12 +455,14 @@ class MT5GatewayTests(TestCase):
             account=account,
             password_encrypted=encrypt_password("profile-secret"),
         )
-        BrokerServer.objects.create(
+        BrokerServer.objects.update_or_create(
             broker=self.broker,
             name=account.server,
-            ws_host="trade.alfaforex.ru",
-            tls_server_name="trade.alfaforex.ru",
-            server_time_offset_seconds=10800,
+            defaults={
+                "ws_host": "trade.alfaforex.ru",
+                "tls_server_name": "trade.alfaforex.ru",
+                "server_time_offset_seconds": 10800,
+            },
         )
         self.gateway.client.get.side_effect = AdapterRequestError(
             404, "session_not_found"
