@@ -8,7 +8,6 @@ from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.credentials import decrypt_password
@@ -323,7 +322,6 @@ class MT5Gateway:
                 )
         return result[:limit]
 
-    @transaction.atomic
     def list_positions(self, account):
         login, params = self._ensure_session(account)
         data = self.client.get(
@@ -360,7 +358,6 @@ class MT5Gateway:
             positions.append(position)
         return positions
 
-    @transaction.atomic
     def list_orders(self, account):
         login, params = self._ensure_session(account)
         data = self.client.get(
@@ -404,7 +401,6 @@ class MT5Gateway:
             orders.append(order)
         return orders
 
-    @transaction.atomic
     def list_deals(self, account):
         login, params = self._ensure_session(account)
         data = self.client.get(
