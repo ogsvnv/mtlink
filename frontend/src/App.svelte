@@ -298,6 +298,18 @@
     return "";
   }
 
+  async function describeFailedResponse(response: Response, label: string): Promise<string> {
+    const payload = await response.clone().json().catch(() => null);
+    const detail = payload
+      && typeof payload === "object"
+      && "detail" in payload
+      && typeof payload.detail === "string"
+      ? payload.detail.replace(/\s+/g, " ").trim().slice(0, 160)
+      : "";
+
+    return `${label}: HTTP ${response.status}${detail ? ` — ${detail}` : ""}`;
+  }
+
   function formatMoney(value: string | null | undefined, currency = "USD"): string {
     if (value === null || value === undefined) return "—";
     return new Intl.NumberFormat("ru-RU", {
@@ -407,11 +419,16 @@
     marketError = "";
 
     try {
-      const endpoints = ["quotes", "positions", "orders", "deals"];
+      const endpoints = [
+        { path: "quotes", label: "котировки" },
+        { path: "positions", label: "позиции" },
+        { path: "orders", label: "ордера" },
+        { path: "deals", label: "история сделок" },
+      ] as const;
       const [responses, riskResponse, tradeResponse] = await Promise.all([
         Promise.all(
-          endpoints.map((endpoint) =>
-            fetch(`/api/v1/accounts/${accountId}/${endpoint}/`, {
+          endpoints.map(({ path }) =>
+            fetch(`/api/v1/accounts/${accountId}/${path}/`, {
               credentials: "same-origin",
             }),
           ),
@@ -424,12 +441,22 @@
         }),
       ]);
 
-      if (
-        responses.some((response) => !response.ok)
-        || !riskResponse.ok
-        || !tradeResponse.ok
-      ) {
-        throw new Error("Не удалось загрузить данные торгового счёта.");
+      const failedResponses = [
+        ...responses.map((response, index) => ({
+          response,
+          label: endpoints[index].label,
+        })),
+        { response: riskResponse, label: "профиль риска" },
+        { response: tradeResponse, label: "история торговых команд" },
+      ].filter(({ response }) => !response.ok);
+
+      if (failedResponses.length > 0) {
+        const failures = await Promise.all(
+          failedResponses.map(({ response, label }) =>
+            describeFailedResponse(response, label),
+          ),
+        );
+        throw new Error(`Не удалось загрузить данные счёта: ${failures.join("; ")}.`);
       }
 
       const [quotePayload, positionPayload, orderPayload, dealPayload] = await Promise.all(
@@ -470,6 +497,7 @@
       quoteUpdatedAt = "";
       barsSource = "";
       barsUpdatedAt = "";
+      gatewayStatus = "error";
       accountError = error instanceof Error
         ? error.message
         : "Ошибка загрузки данных счёта.";
