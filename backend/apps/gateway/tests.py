@@ -212,6 +212,10 @@ class MT5GatewayTests(TestCase):
 
         self.gateway._ensure_session(account)
 
+        self.assertEqual(
+            account.connection.status,
+            AccountConnection.Status.CONNECTED,
+        )
         self.gateway.client.post.assert_called_once_with(
             "/v1/sessions",
             {
