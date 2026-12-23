@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta, timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -453,7 +453,7 @@ class MT5Gateway:
 
         login, params = self._ensure_session(account)
         data = self._fetch(
-            f"/v1/sessions/{login}/candles/{instrument.symbol}",
+            f"/v1/sessions/{login}/candles/{quote(instrument.symbol, safe='')}",
             {
                 **params,
                 "timeframe": timeframe,

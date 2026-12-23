@@ -645,3 +645,23 @@ class MT5GatewayTests(TestCase):
             self.gateway._ensure_session(account)
 
         self.gateway.client.post.assert_called_once()
+
+    def test_candle_symbol_is_encoded_as_path_segment(self):
+        from datetime import timedelta
+
+        now = datetime.now(timezone.utc)
+        instrument = Mock(symbol="#ABBV")
+        self.gateway.client.get.side_effect = [
+            {"state": "connected"},
+            {"results": []},
+        ]
+
+        self.gateway.list_bars(
+            self.account, instrument, "M1", now - timedelta(minutes=5), now, 10
+        )
+
+        path, params = self.gateway.client.get.call_args.args[0], (
+            self.gateway.client.get.call_args.kwargs["params"]
+        )
+        self.assertEqual(path, "/v1/sessions/2000095616/candles/%23ABBV")
+        self.assertEqual(params["timeframe"], "M1")
