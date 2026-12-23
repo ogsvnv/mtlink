@@ -112,6 +112,7 @@ type accountResponse struct {
 
 type symbolResponse struct {
 	Name                   string  `json:"name"`
+	Path                   string  `json:"path"`
 	ID                     int64   `json:"id"`
 	SpecificationAvailable bool    `json:"specification_available"`
 	Digits                 int     `json:"digits"`
@@ -608,6 +609,7 @@ func (s *apiServer) symbols(w http.ResponseWriter, r *http.Request) {
 	for _, symbol := range symbols {
 		result = append(result, symbolResponse{
 			Name:                   symbol.Name,
+			Path:                   symbol.Path,
 			ID:                     symbol.ID,
 			SpecificationAvailable: symbol.Point > 0 && symbol.ContractSize > 0,
 			Digits:                 symbol.Digits,
@@ -742,7 +744,7 @@ func quoteResponses(names []string, quotes map[string]mtapi.Quote) []quoteRespon
 	result := make([]quoteResponse, 0, len(quotes))
 	for _, name := range names {
 		quote, exists := quotes[name]
-		if !exists {
+		if !exists || quote.Bid <= 0 || quote.Ask <= 0 || quote.Ask < quote.Bid {
 			continue
 		}
 		result = append(result, quoteResponse{

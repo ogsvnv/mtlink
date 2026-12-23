@@ -256,11 +256,26 @@ func (c *Client) handleQuote(body []byte) {
 		}
 		sym := c.symbols[name]
 		scale := math.Pow10(sym.Digits)
+		previous, hasPrevious := c.quotes[name]
+		bid := float64(rawBid) / scale
+		ask := float64(rawAsk) / scale
+		if bid <= 0 && hasPrevious {
+			bid = previous.Bid
+			rawBid = previous.RawBid
+		}
+		if ask <= 0 && hasPrevious {
+			ask = previous.Ask
+			rawAsk = previous.RawAsk
+		}
+		if bid <= 0 || ask <= 0 || ask < bid {
+			c.stateMu.Unlock()
+			continue
+		}
 		q := Quote{
 			Symbol:   name,
 			SymbolID: symID,
-			Bid:      float64(rawBid) / scale,
-			Ask:      float64(rawAsk) / scale,
+			Bid:      bid,
+			Ask:      ask,
 			RawBid:   rawBid,
 			RawAsk:   rawAsk,
 			Time:     time.Now().UTC(),

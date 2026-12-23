@@ -98,6 +98,13 @@ class AccountApiTests(TestCase):
         self.assertEqual(quotes.data["source"], "demo-gateway")
         self.assertEqual(len(quotes.data["results"]), 3)
         self.assertEqual(quotes.data["results"][0]["bid"], "1.0842100000")
+
+        filtered_quotes = self.client.get(
+            f"/api/v1/accounts/{account_id}/quotes/?symbols=EURUSD"
+        )
+        self.assertEqual(filtered_quotes.status_code, 200)
+        self.assertEqual(len(filtered_quotes.data["results"]), 1)
+        self.assertEqual(filtered_quotes.data["results"][0]["symbol"], "EURUSD")
         self.assertEqual(len(positions.data["results"]), 2)
         self.assertEqual(len(orders.data["results"]), 1)
         self.assertEqual(len(deals.data["results"]), 2)

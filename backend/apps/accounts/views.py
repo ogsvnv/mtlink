@@ -3,7 +3,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import ensure_csrf_cookie
-from rest_framework import generics, status
+from rest_framework import generics, serializers, status
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -154,7 +154,20 @@ class AccountQuoteListView(AccountGatewayListView):
     serializer_class = QuoteSerializer
 
     def get_items(self, gateway, account):
-        return gateway.list_quotes(account)
+        raw_symbols = self.request.query_params.get("symbols")
+        if raw_symbols is None:
+            return gateway.list_quotes(account)
+
+        symbols = [symbol.strip() for symbol in raw_symbols.split(",")]
+        if (
+            not 1 <= len(symbols) <= 100
+            or any(not symbol or len(symbol) > 32 for symbol in symbols)
+            or len(set(symbols)) != len(symbols)
+        ):
+            raise serializers.ValidationError(
+                {"symbols": "Provide 1 to 100 unique symbols, each up to 32 characters."}
+            )
+        return gateway.list_quotes(account, symbols=symbols)
 
 
 class AccountPositionListView(AccountGatewayListView):

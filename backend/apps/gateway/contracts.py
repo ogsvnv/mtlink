@@ -65,7 +65,11 @@ class BrokerGateway(Protocol):
         account: TradingAccount,
     ) -> list[TradingInstrument]: ...
 
-    def list_quotes(self, account: TradingAccount) -> list[Quote]: ...
+    def list_quotes(
+        self,
+        account: TradingAccount,
+        symbols: list[str] | None = None,
+    ) -> list[Quote]: ...
 
     def list_bars(
         self,

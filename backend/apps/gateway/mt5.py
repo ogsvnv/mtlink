@@ -257,19 +257,31 @@ class MT5Gateway:
             connection.save()
         return login, params
 
-    def quote_stream_details(self, account, symbol):
+    def quote_stream_details(self, account, symbols):
         self._validate_account(account)
-        instrument = TradingInstrument.objects.filter(
-            broker=account.broker,
-            symbol=symbol,
-            is_active=True,
-        ).first()
-        if instrument is None:
+        if isinstance(symbols, str):
+            symbols = [symbols]
+        if (
+            not 1 <= len(symbols) <= 100
+            or any(not symbol or len(symbol) > 32 for symbol in symbols)
+            or len(set(symbols)) != len(symbols)
+        ):
+            raise GatewayUnavailable("The requested MT5 symbol list is invalid.")
+
+        available = {
+            instrument.symbol: instrument
+            for instrument in TradingInstrument.objects.filter(
+                broker=account.broker,
+                symbol__in=symbols,
+                is_active=True,
+            )
+        }
+        if any(symbol not in available for symbol in symbols):
             raise GatewayUnavailable(
-                "The selected MT5 symbol is not available for this broker."
+                "One or more selected MT5 symbols are not available for this broker."
             )
         login, params = self._ensure_session(account)
-        return login, params, instrument.symbol
+        return login, params, ",".join(symbols)
 
     def _fetch(self, path, params):
         try:
@@ -371,6 +383,7 @@ class MT5Gateway:
             defaults = {
                 "canonical_symbol": normalizer.normalize(symbol),
                 "display_name": symbol,
+                "group_path": str(item.get("path") or "")[:255],
                 "asset_class": TradingInstrument.AssetClass.OTHER,
                 "digits": max(0, min(int(item.get("digits") or 0), 10)),
                 "is_active": True,
@@ -408,8 +421,15 @@ class MT5Gateway:
             ).order_by("symbol")
         )
 
-    def list_quotes(self, account):
+    def list_quotes(self, account, symbols=None):
         instruments = self.list_instruments(account)
+        if symbols is not None:
+            available = {instrument.symbol: instrument for instrument in instruments}
+            if any(symbol not in available for symbol in symbols):
+                raise GatewayUnavailable(
+                    "One or more requested symbols are not available for this broker."
+                )
+            instruments = [available[symbol] for symbol in symbols]
         login, params = self._ensure_session(account)
         quotes = []
         for offset in range(0, len(instruments), 100):
@@ -431,7 +451,7 @@ class MT5Gateway:
                     continue
                 bid = _decimal(item.get("bid"))
                 ask = _decimal(item.get("ask"))
-                if bid <= 0 or ask < bid:
+                if bid <= 0 or ask <= 0 or ask < bid:
                     continue
                 quote, _ = Quote.objects.update_or_create(
                     account=account,
