@@ -82,8 +82,8 @@ if (( $# > 2 )); then
 fi
 
 deploy_branch="${1:-${MTLINK_DEPLOY_BRANCH:-main}}"
-deploy_server="${2:-${MTLINK_DEPLOY_SERVER:-lenovo}}"
-remote_dir="${MTLINK_REMOTE_DIR:-~/Develop/mtlink}"
+deploy_server="${2:-${MTLINK_DEPLOY_SERVER:-park}}"
+remote_dir="${MTLINK_REMOTE_DIR:-./mtlink}"
 registry="${MTLINK_REGISTRY:-ghcr.io/ogsvnv}"
 
 if [[ -t 0 ]]; then
@@ -359,9 +359,19 @@ resolve_remote_dir() {
     case "$1" in
         "~") printf '%s\n' "$HOME" ;;
         "~/"*) printf '%s/%s\n' "$HOME" "${1:2}" ;;
+        "./"*)
+            local relative_path="${1#./}"
+            case "$relative_path" in
+                ""|"."|".."|"../"*|*/".."|*/"../"*)
+                    echo "Относительный путь должен оставаться внутри домашнего каталога." >&2
+                    return 2
+                    ;;
+            esac
+            printf '%s/%s\n' "$HOME" "$relative_path"
+            ;;
         /*) printf '%s\n' "$1" ;;
         *)
-            echo "Каталог должен быть абсолютным путём или начинаться с ~/." >&2
+            echo "Каталог должен быть абсолютным путём, начинаться с ~/ или ./." >&2
             return 2
             ;;
     esac
@@ -416,8 +426,13 @@ fetch_containers() {
     else
         git switch --track --create "$branch" "origin/$branch" || return $?
     fi
+    echo "Обновление серверной копии выбранной ветки: $branch"
     git pull --no-tags --no-rebase --ff-only origin "$branch" || return $?
 
+    [[ "$(git branch --show-current)" == "$branch" ]] || {
+        echo "На сервере активна не выбранная ветка $branch." >&2
+        return 1
+    }
     actual_sha="$(git rev-parse HEAD)" || return $?
     [[ "$actual_sha" == "$expected_sha" ]] || {
         echo "Код на сервере ($actual_sha) не совпадает с образом ($expected_sha)." >&2
