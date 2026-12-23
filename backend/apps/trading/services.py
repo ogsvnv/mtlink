@@ -4,7 +4,10 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.accounts.models import TradingAccount
-from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.exceptions import (
+    GatewayExecutionUnknown,
+    GatewayUnavailable,
+)
 from apps.gateway.registry import get_gateway
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
@@ -340,6 +343,28 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
                     pk=result.details["order_id"],
                     account=account,
                 )
+    except GatewayExecutionUnknown as error:
+        trade_request.status = TradeRequest.Status.UNKNOWN
+        trade_request.risk_code = "execution_outcome_unknown"
+        trade_request.risk_message = str(error)
+        trade_request.completed_at = timezone.now()
+        trade_request.save(
+            update_fields=(
+                "status",
+                "risk_code",
+                "risk_message",
+                "completed_at",
+                "updated_at",
+            )
+        )
+        AuditEvent.objects.create(
+            account=account,
+            actor=user,
+            trade_request=trade_request,
+            event_type="trade_execution_unknown",
+            details={"message": str(error)},
+        )
+        return trade_request, True
     except GatewayUnavailable as error:
         trade_request.status = TradeRequest.Status.FAILED
         trade_request.risk_code = "gateway_execution_failed"

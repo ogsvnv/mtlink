@@ -19,6 +19,7 @@ class GatewayCapabilities:
     orders: bool = False
     deal_history: bool = False
     trading: bool = False
+    pending_order_modification: bool = False
 
 
 @dataclass(frozen=True)

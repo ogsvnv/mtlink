@@ -282,6 +282,7 @@ class TradeRequest(UUIDTimeStampedModel):
         FILLED = "filled", "Filled"
         PARTIALLY_FILLED = "partially_filled", "Partially Filled"
         FAILED = "failed", "Failed"
+        UNKNOWN = "unknown", "Execution Outcome Unknown"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,

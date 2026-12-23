@@ -33,11 +33,6 @@ class RiskManager:
         account = trade_request.account
         profile = RiskProfile.objects.select_for_update().get(account=account)
 
-        if account.environment != TradingAccount.Environment.DEMO:
-            return self._reject(
-                "demo_only",
-                "Trading is currently available only for Demo accounts.",
-            )
         if not gateway.capabilities.trading:
             return self._reject(
                 "trading_not_supported",
@@ -59,6 +54,15 @@ class RiskManager:
             return self._reject(
                 "orders_not_supported",
                 "The configured gateway does not support pending orders.",
+            )
+
+        if (
+            trade_request.operation == TradeRequest.Operation.MODIFY_PENDING_ORDER
+            and not gateway.capabilities.pending_order_modification
+        ):
+            return self._reject(
+                "pending_order_modification_not_supported",
+                "The configured gateway cannot safely modify pending orders.",
             )
         if not gateway.capabilities.positions:
             return self._reject(
