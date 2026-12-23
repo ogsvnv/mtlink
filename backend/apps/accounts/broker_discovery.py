@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils.text import slugify
 
 from apps.accounts.models import Broker, BrokerServer
+from apps.gateway.mt5 import MT5AdapterClient
 
 
 class BrokerResolutionError(ValueError):
@@ -68,7 +69,7 @@ def _site_matches(host, site):
     return (
         host == site_host
         or host.endswith(f".{site_host}")
-        or site_host.endswith(f".{host}")
+
     )
 
 
@@ -90,8 +91,6 @@ def _broker_slug(company, host):
 
 def resolve_web_terminal(web_terminal_url):
     host, normalized_url = _validate_web_terminal_url(web_terminal_url)
-
-    from apps.gateway.mt5 import MT5AdapterClient
 
     query_host = host
     for prefix in ("www.", "terminal.", "web."):

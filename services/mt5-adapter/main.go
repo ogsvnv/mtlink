@@ -752,6 +752,43 @@ func (s *apiServer) trade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject malformed trade intents before looking up a live account session.
+	switch input.Operation {
+	case "market_buy", "market_sell":
+		if input.Symbol == "" || input.Volume <= 0 || input.Ticket != 0 {
+			writeError(w, http.StatusBadRequest, "invalid_market_order", "symbol and positive volume are required")
+			return
+		}
+	case "place_pending_order":
+		if input.Symbol == "" || input.Volume <= 0 || input.Price <= 0 ||
+			(input.Side != "buy" && input.Side != "sell") ||
+			(input.OrderType != "limit" && input.OrderType != "stop") {
+			writeError(w, http.StatusBadRequest, "invalid_pending_order", "symbol, side, supported order type, positive volume and price are required")
+			return
+		}
+	case "close_position":
+		if input.Ticket <= 0 || input.Volume <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_position", "ticket and positive close volume are required")
+			return
+		}
+	case "modify_position_protection":
+		if input.Ticket <= 0 || (input.StopLoss == nil && input.TakeProfit == nil) {
+			writeError(w, http.StatusBadRequest, "invalid_position_protection", "ticket and at least one protective level are required")
+			return
+		}
+	case "cancel_pending_order":
+		if input.Ticket <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_order", "ticket is required")
+			return
+		}
+	case "modify_pending_order":
+		writeError(w, http.StatusNotImplemented, "operation_not_supported", "pending-order modification is not yet supported")
+		return
+	default:
+		writeError(w, http.StatusBadRequest, "unsupported_operation", "unsupported trade operation")
+		return
+	}
+
 	worker, ok := s.worker(w, r)
 	if !ok {
 		return

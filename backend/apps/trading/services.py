@@ -172,9 +172,10 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
     if not idempotency_key or len(idempotency_key) > 128:
         raise ValueError("Idempotency-Key must contain 1 to 128 characters.")
 
-    account = TradingAccount.objects.select_for_update().select_related(
-        "broker"
-    ).filter(pk=account_id, user=user).first()
+    account = TradingAccount.objects.select_related("broker").filter(
+        pk=account_id,
+        user=user,
+    ).first()
     if account is None:
         raise ValueError("Account not found.")
 

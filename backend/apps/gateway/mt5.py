@@ -663,8 +663,12 @@ class MT5Gateway:
                 "operation": operation,
                 "symbol": instrument.symbol,
                 "volume": float(volume),
-                "stop_loss": float(stop_loss or 0),
-                "take_profit": float(take_profit or 0),
+                "stop_loss": (
+                    float(stop_loss) if stop_loss is not None else None
+                ),
+                "take_profit": (
+                    float(take_profit) if take_profit is not None else None
+                ),
                 "request_id": request_id,
             },
         )
@@ -787,11 +791,14 @@ class MT5Gateway:
                 "take_profit": float(take_profit or 0),
             },
         )
-        position.stop_loss = stop_loss
-        position.take_profit = take_profit
-        position.save(
-            update_fields=("stop_loss", "take_profit", "updated_at")
-        )
+        update_fields = ["updated_at"]
+        if stop_loss is not None:
+            position.stop_loss = stop_loss
+            update_fields.append("stop_loss")
+        if take_profit is not None:
+            position.take_profit = take_profit
+            update_fields.append("take_profit")
+        position.save(update_fields=update_fields)
         return self._execution_result(result, external_id=str(ticket))
 
     def close_position(self, account, position, volume):

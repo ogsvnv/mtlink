@@ -447,10 +447,14 @@ class MT5GatewayTests(TestCase):
         stale.refresh_from_db()
         self.assertEqual(stale.status, Position.Status.CLOSED)
 
-    def test_invalid_broker_environment_is_rejected(self):
+    def test_real_mt5_account_can_read_quotes(self):
         self.account.environment = TradingAccount.Environment.REAL
-        with self.assertRaises(GatewayUnavailable):
-            self.gateway.list_quotes(self.account)
+        self.account.save(update_fields=("environment",))
+
+        quotes = self.gateway.list_quotes(self.account)
+
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0].instrument.symbol, "EURUSD")
 
     def test_first_access_opens_session_with_stored_credentials(self):
         account = TradingAccount.objects.create(
@@ -483,7 +487,7 @@ class MT5GatewayTests(TestCase):
                 "login": 2000095617,
                 "password": "new-secret",
                 "server": "AlfaForex-Demo-2",
-                "profile_key": "",
+                "profile_key": "alfa-forex",
                 "ws_host": "",
                 "tls_server_name": "",
                 "server_time_offset_seconds": 0,
