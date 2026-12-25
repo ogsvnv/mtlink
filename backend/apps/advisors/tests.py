@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
+from unittest.mock import patch
 
 from apps.advisors.models import AdvisorScript
 
@@ -107,6 +108,48 @@ class AdvisorLibraryApiTests(TestCase):
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(AdvisorScript.objects.get().code, source)
+
+    def test_enforces_per_user_storage_quota(self):
+        first_code = "value = 1\\n"
+        first = self.create_script(code=first_code)
+        self.assertEqual(first.status_code, 201)
+
+        used_bytes = len(first_code.encode("utf-8"))
+        with patch(
+            "apps.advisors.views.MAX_USER_ADVISOR_STORAGE",
+            used_bytes + 1,
+        ):
+            response = self.create_script(
+                name="Second",
+                code="value = 222222\\n",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+        self.assertEqual(AdvisorScript.objects.count(), 1)
+
+    def test_enforces_per_user_script_count_quota(self):
+        first = self.create_script()
+        self.assertEqual(first.status_code, 201)
+
+        with patch("apps.advisors.views.MAX_USER_ADVISOR_SCRIPTS", 1):
+            response = self.create_script(
+                name="Second",
+                code="value = 2\\n",
+            )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(AdvisorScript.objects.count(), 1)
+
+    def test_duplicate_script_is_returned_at_script_count_limit(self):
+        first = self.create_script()
+        self.assertEqual(first.status_code, 201)
+
+        with patch("apps.advisors.views.MAX_USER_ADVISOR_SCRIPTS", 1):
+            duplicate = self.create_script(name="Renamed duplicate")
+
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(duplicate.json()["id"], first.json()["id"])
 
     def test_api_requires_authentication(self):
         self.client.logout()
