@@ -1500,9 +1500,9 @@
 
   async function openAdvisorLibrary(): Promise<void> {
     advisorLibraryError = "";
-    advisorSelectedId = activeChartTab?.advisorId ?? "";
     advisorLibraryOpen = true;
     await loadAdvisorLibrary();
+    advisorSelectedId = activeChartTab?.advisorId ?? "";
   }
 
   function assignAdvisorToActiveChart(advisorId: string): void {
