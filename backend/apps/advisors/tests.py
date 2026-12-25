@@ -150,7 +150,7 @@ class AdvisorLibraryApiTests(TestCase):
     def test_rejects_invalid_unicode_in_advisor_name(self):
         source = VALID_ADVISOR_SOURCE.replace(
             'NAME = "SMA crossover"',
-            r'NAME = "\\ud800"',
+            r'NAME = "\ud800"',
         )
         response = self.create_script(code=source)
 
@@ -160,7 +160,7 @@ class AdvisorLibraryApiTests(TestCase):
     def test_rejects_invalid_unicode_in_developer_version(self):
         source = VALID_ADVISOR_SOURCE.replace(
             'VERSION = "1.2.0"',
-            r'VERSION = "\\ud800"',
+            r'VERSION = "\ud800"',
         )
         response = self.create_script(code=source)
 
