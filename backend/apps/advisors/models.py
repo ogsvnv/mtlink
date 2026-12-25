@@ -11,7 +11,7 @@ class AdvisorScript(UUIDTimeStampedModel):
         related_name="advisor_scripts",
     )
     name = models.CharField(max_length=120)
-    version = models.CharField(max_length=32)
+    version = models.CharField(max_length=32)  # Developer version, independent of SDK_VERSION.
     code = models.TextField()
     sha256 = models.CharField(max_length=64)
     size_bytes = models.PositiveIntegerField()
