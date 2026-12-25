@@ -69,6 +69,35 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 	}
 }
 
+func TestPositionSnapshotChangedDetectsOpenedAndClosedPositions(t *testing.T) {
+	previous := []mtapi.Position{
+		{Ticket: 101, Symbol: "EURUSD"},
+		{Ticket: 202, Symbol: "GBPUSD"},
+	}
+	same := []mtapi.Position{
+		{Ticket: 202, Symbol: "GBPUSD"},
+		{Ticket: 101, Symbol: "EURUSD"},
+	}
+	opened := append(same, mtapi.Position{Ticket: 303, Symbol: "XAUUSD"})
+	closed := []mtapi.Position{{Ticket: 101, Symbol: "EURUSD"}}
+
+	if positionSnapshotChanged(previous, same) {
+		t.Fatal("reordered unchanged positions must not trigger an update")
+	}
+	if !positionSnapshotChanged(previous, opened) {
+		t.Fatal("opening a position must trigger an update")
+	}
+	if !positionSnapshotChanged(previous, closed) {
+		t.Fatal("closing a position must trigger an update")
+	}
+	if !positionSnapshotChanged(nil, previous) {
+		t.Fatal("initial snapshot must trigger an update")
+	}
+	if positionSnapshotChanged(nil, nil) {
+		t.Fatal("two empty snapshots must be equal")
+	}
+}
+
 func TestQuoteStreamKeepsMarketWatchAndOverflowPositionSymbols(t *testing.T) {
 	watchSymbols := make([]string, 100)
 	for index := range watchSymbols {

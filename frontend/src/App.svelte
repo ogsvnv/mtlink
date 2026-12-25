@@ -823,12 +823,20 @@
             marketStreamRetryAttempt = 0;
             marketStreamNeedsSnapshot = false;
             marketStreamState = "connecting";
-            if (recovering) void loadMarketBars(accountId);
+            if (recovering) {
+              void loadMarketBars(accountId);
+              void loadPositions(accountId);
+            }
           } else if (message.status === "reconnecting") {
             marketStreamNeedsSnapshot = true;
             marketStreamState = "reconnecting";
           } else if (message.status === "unavailable") marketStreamState = "unavailable";
           else if (message.status === "error") marketStreamState = "error";
+          return;
+        }
+        if (message.type === "market.positions") {
+          void loadPositions(accountId);
+          marketStreamState = "live";
           return;
         }
         if (message.type !== "market.quote" || !message.data) return;

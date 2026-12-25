@@ -13,6 +13,8 @@ import (
 	"github.com/voorz/mtapi/workers"
 )
 
+const positionSnapshotPollInterval = 5 * time.Second
+
 type quoteStreamSubscriber struct {
 	client  *mtapi.Client
 	symbols map[string]struct{}
@@ -224,6 +226,8 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	currentClient := client
+	lastPositions := positions
+	lastPositionsPoll := time.Now()
 	lastStatus := "connected"
 
 	for {
@@ -302,12 +306,55 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				lastStatus = "connected"
 			}
+			if time.Since(lastPositionsPoll) >= positionSnapshotPollInterval {
+				lastPositionsPoll = time.Now()
+				ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+				nextPositions, positionsErr := worker.Positions(ctx)
+				cancel()
+				if positionsErr == nil && positionSnapshotChanged(lastPositions, nextPositions) {
+					positionSymbols := make([]string, 0, len(nextPositions))
+					for _, position := range nextPositions {
+						positionSymbols = append(positionSymbols, position.Symbol)
+					}
+					s.quoteHub.addSymbols(subscriber, positionSymbols...)
+					ctx, cancel = context.WithTimeout(r.Context(), requestTimeout)
+					subscribeErr := s.quoteHub.subscribe(ctx, subscriber, currentClient)
+					cancel()
+					if subscribeErr == nil {
+						if err := writeQuoteStreamEvent(
+							w,
+							"positions",
+							map[string]bool{"changed": true},
+						); err != nil {
+							return
+						}
+						flusher.Flush()
+						lastPositions = nextPositions
+					}
+				}
+			}
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
+}
+
+func positionSnapshotChanged(previous, current []mtapi.Position) bool {
+	if len(previous) != len(current) {
+		return true
+	}
+	tickets := make(map[int64]struct{}, len(previous))
+	for _, position := range previous {
+		tickets[position.Ticket] = struct{}{}
+	}
+	for _, position := range current {
+		if _, exists := tickets[position.Ticket]; !exists {
+			return true
+		}
+	}
+	return false
 }
 
 func quoteStreamSymbolSet(watchSymbols []string, positions []mtapi.Position) map[string]struct{} {

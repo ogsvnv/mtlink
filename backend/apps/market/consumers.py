@@ -179,6 +179,8 @@ class MarketStreamConsumer(AsyncJsonWebsocketConsumer):
             ):
                 return
             await self.send_json({"type": "market.quote", "data": data})
+        elif event_name == "positions":
+            await self.send_json({"type": "market.positions", "data": data})
         elif event_name == "status":
             await self.send_json(
                 {
