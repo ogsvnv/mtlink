@@ -35,7 +35,12 @@ class AdvisorScriptCreateSerializer(serializers.Serializer):
         return value
 
     def validate_code(self, value):
-        encoded = value.encode("utf-8")
+        try:
+            encoded = value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise serializers.ValidationError(
+                "Код должен содержать корректный Unicode-текст."
+            ) from None
         if not encoded.strip():
             raise serializers.ValidationError(
                 "Код советника не должен быть пустым."
