@@ -1031,11 +1031,11 @@
     symbolSearchOpen = false;
     symbolSearch = "";
   }
-  async function loadPositions(accountId: string): Promise<void> {
+  async function loadPositions(accountId: string, signal?: AbortSignal): Promise<void> {
     const version = ++positionsRequestVersion;
     try {
       const response = await fetch(`/api/v1/accounts/${accountId}/positions/`, {
-        credentials: "same-origin",
+        credentials: "same-origin", signal,
       });
       if (!response.ok) throw new Error(await describeFailedResponse(response, "позиции"));
       const payload = await response.json() as ListPayload<Position>;
@@ -1171,32 +1171,45 @@
 
   let terminalSyncError = $state("");
 
+  let lastDealsSync = 0;
+
   async function syncTerminalState(accountId: string, isCurrent: () => boolean): Promise<void> {
-    const paths = ["orders", "deals", "risk"] as const;
-    const responses = await Promise.all([
-      ...paths.map((path) => fetch(`/api/v1/accounts/${accountId}/${path}/`, {
-        credentials: "same-origin",
-      })),
-      fetch("/api/v1/accounts/", { credentials: "same-origin" }),
-    ]);
-    if (responses.some((response) => !response.ok)) {
-      throw new Error("Не удалось синхронизировать состояние терминала.");
-    }
-    const [orderPayload, dealPayload, riskPayload, accountPayload] = await Promise.all(
-      responses.map((response) => response.json()),
-    ) as [ListPayload<Order>, ListPayload<Deal>, RiskProfile, Account[]];
-    if (!isCurrent() || selectedAccountId !== accountId) return;
-    if (!Array.isArray(orderPayload.results) || !Array.isArray(dealPayload.results)
-      || !Array.isArray(accountPayload)) {
-      throw new Error("Некорректный ответ при синхронизации терминала.");
-    }
-    orders = orderPayload.results;
-    deals = dealPayload.results;
-    riskProfile = riskPayload;
-    accounts = accountPayload;
-    await loadPositions(accountId);
-    if (isCurrent() && selectedAccountId === accountId && activePanel === "journal") {
-      await loadJournal(accountId, false, true);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const options = { credentials: "same-origin" as const, signal: controller.signal };
+    const refreshDeals = Date.now() - lastDealsSync >= 60000;
+    try {
+      const paths = refreshDeals ? ["orders", "risk", "deals"] : ["orders", "risk"];
+      const responses = await Promise.all([
+        ...paths.map((path) => fetch(`/api/v1/accounts/${accountId}/${path}/`, options)),
+        fetch("/api/v1/accounts/", options),
+      ]);
+      if (responses.some((response) => !response.ok)) {
+        throw new Error("Не удалось синхронизировать состояние терминала.");
+      }
+      const payloads = await Promise.all(responses.map((response) => response.json()));
+      if (!isCurrent() || selectedAccountId !== accountId) return;
+      const [orderPayload, riskPayload] = payloads as [ListPayload<Order>, RiskProfile];
+      const accountPayload = payloads[payloads.length - 1] as Account[];
+      const dealPayload = refreshDeals ? payloads[2] as ListPayload<Deal> : null;
+      if (!Array.isArray(orderPayload.results) || !Array.isArray(accountPayload)
+        || (dealPayload && !Array.isArray(dealPayload.results))) {
+        throw new Error("Некорректный ответ при синхронизации терминала.");
+      }
+      orders = orderPayload.results;
+      riskProfile = riskPayload;
+      accounts = accountPayload;
+      if (dealPayload) {
+        deals = dealPayload.results;
+        lastDealsSync = Date.now();
+      }
+      await loadPositions(accountId, controller.signal);
+      if (isCurrent() && selectedAccountId === accountId && activePanel === "journal") {
+        await loadJournal(accountId, false, true, controller.signal);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      controller.abort();
     }
   }
 
@@ -1577,7 +1590,7 @@
     return labels[level] ?? level;
   }
 
-  async function loadJournal(accountId: string, append = false, silent = false): Promise<void> {
+  async function loadJournal(accountId: string, append = false, silent = false, signal?: AbortSignal): Promise<void> {
     if (!accountId || (append && (!journalNext || journalLoadingMore))
       || (silent && (journalLoading || journalLoadingMore))) return;
 
@@ -1618,7 +1631,7 @@
         requestUrl = url.toString();
       }
 
-      const response = await fetch(requestUrl, { credentials: "same-origin" });
+      const response = await fetch(requestUrl, { credentials: "same-origin", signal });
       if (!response.ok) {
         throw new Error(await describeFailedResponse(response, "журнал событий"));
       }
