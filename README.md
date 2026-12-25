@@ -108,4 +108,4 @@ docker login ghcr.io -u ogsvnv
 
 Для production используется `compose.deploy.yaml`: исходники с хоста не монтируются в контейнеры, backend запускается через Daphne (ASGI) для поддержки WebSocket. Внешний reverse proxy перед frontend должен передавать WebSocket Upgrade/Connection для пути `/ws/`. База PostgreSQL остаётся отдельным сервисом с постоянным volume; её автоматический откат не выполняется.
 
-Параметры: `MTLINK_DEPLOY_BRANCH`, `MTLINK_DEPLOY_SERVER`, `MTLINK_REMOTE_DIR`, `MTLINK_REGISTRY`. Для неинтерактивного запуска дополнительно требуется `MTLINK_DEPLOY_CONFIRM=yes`. Журналы сохраняются в `logs/`.
+Параметры: `MTLINK_DEPLOY_BRANCH`, `MTLINK_DEPLOY_SERVER`, `MTLINK_REMOTE_DIR`, `MTLINK_REGISTRY`. `MTLINK_REMOTE_DIR` задаёт каталог проекта на сервере: по умолчанию `~/mtlink`, а при развёртывании на локальной машине — каталог текущего репозитория. Для неинтерактивного запуска дополнительно требуется `MTLINK_DEPLOY_CONFIRM=yes`. Журналы сохраняются в `logs/`.
