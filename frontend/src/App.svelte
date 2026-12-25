@@ -14,7 +14,7 @@
   };
   const CHART_PLOT_LEFT = 16;
   const CHART_PLOT_RIGHT = 988;
-  const CHART_PLOT_TOP = 18;
+  const CHART_PLOT_TOP = 31;
   const CHART_PLOT_BOTTOM = 238;
   const CHART_BASE_BAR_SPACING = 6;
 
@@ -494,6 +494,18 @@
     const price = Number(latestLiveQuote.bid);
     return Number.isFinite(price) && price > 0 ? price : null;
   });
+  const chartLastBar = $derived(
+    chartVisibleBars[chartVisibleBars.length - 1] ?? null,
+  );
+  const chartOHLC = $derived.by(() => {
+    if (!chartLastBar || chartLivePrice === null) return null;
+    return {
+      open: formatChartPrice(chartLastBar.open),
+      high: formatChartPrice(chartLastBar.high),
+      low: formatChartPrice(chartLastBar.low),
+      close: formatChartPrice(chartLastBar.close),
+    };
+  });
 
   const chartPriceScale = $derived.by(() => {
     if (!chartVisibleBars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
@@ -625,6 +637,12 @@
       })
       .join(" "),
   );
+
+  function formatChartPrice(value: string): string {
+    const normalized = value.trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return "—";
+    return normalized.replace(/0+$/, "").replace(/\.$/, "");
+  }
 
   function getStatusClass(status: ServiceStatus): string {
     if (status === "online") return "online";
@@ -3193,6 +3211,14 @@
               <div class="chart-empty">Нет данных для выбранного инструмента и периода.</div>
             {:else}
               <div class="chart-layout">
+                {#if chartOHLC}
+                  <div class="chart-ohlc-values" aria-label="OHLC последней свечи">
+                    <span><strong>O</strong> {chartOHLC.open}</span>
+                    <span><strong>H</strong> {chartOHLC.high}</span>
+                    <span><strong>L</strong> {chartOHLC.low}</span>
+                    <span><strong>C</strong> {chartOHLC.close}</span>
+                  </div>
+                {/if}
                 <div class="chart-scroll">
                   <svg class="candlestick-chart" style="width: 100%" viewBox="0 0 1000 300" preserveAspectRatio="none" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
                     {#each chartPriceTicks as tick}
