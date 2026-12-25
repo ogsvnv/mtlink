@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone as datetime_timezone
@@ -37,6 +38,9 @@ from apps.journal.models import JournalEvent
 from apps.journal.services import record_journal_event
 from apps.market.symbols import BrokerSymbolNormalizer
 from apps.trading.models import Deal, Order, Position
+
+
+logger = logging.getLogger(__name__)
 
 
 def _safe_adapter_error_code(code):
@@ -598,6 +602,7 @@ class MT5Gateway:
             f"/v1/sessions/{login}/positions",
             params,
         )
+        logger.info("MT5 positions received: account=%s count=%d", account.pk, len(data.get("results", [])))
         instruments = {
             item.symbol: item
             for item in self.list_instruments(account)
@@ -670,6 +675,7 @@ class MT5Gateway:
             stale for stale in stale_positions
             if stale.status == Position.Status.UNKNOWN
         )
+        logger.info("MT5 positions synchronized: account=%s count=%d", account.pk, len(positions))
         return positions
 
     def list_orders(self, account):

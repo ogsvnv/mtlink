@@ -1146,9 +1146,11 @@ func (s *apiServer) positions(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	positions, err := worker.Positions(ctx)
 	if err != nil {
+		log.Printf("MT5 positions request failed")
 		writeBrokerError(w, err)
 		return
 	}
+	log.Printf("MT5 positions received: count=%d", len(positions))
 	result := make([]positionResponse, 0, len(positions))
 	for _, position := range positions {
 		result = append(result, positionResponse{
