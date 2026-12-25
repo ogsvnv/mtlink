@@ -63,13 +63,13 @@ class AdvisorLibraryApiTests(TestCase):
         )
 
     def test_rejects_null_character_in_name(self):
-        response = self.create_script(name="SMA\\x00")
+        response = self.create_script(name="SMA\x00")
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("name", response.json())
 
     def test_rejects_lone_surrogate_in_name(self):
-        response = self.create_script(name="SMA\\ud800")
+        response = self.create_script(name="SMA\ud800")
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("name", response.json())
