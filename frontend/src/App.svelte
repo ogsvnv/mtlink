@@ -1492,7 +1492,7 @@
           if (typeof tab.id !== "string" || typeof tab.symbol !== "string" || typeof tab.timeframe !== "string") return [];
           const savedChartType: ChartType = tab.chartType === "line" || tab.chartType === "bars" ? tab.chartType : "candles";
           const savedScale = typeof tab.scale === "number" && Number.isFinite(tab.scale)
-            ? Math.min(2.4, Math.max(0.6, savedScale))
+            ? Math.min(2.4, Math.max(0.6, tab.scale))
             : 1;
           return [{ id: tab.id, symbol: tab.symbol, timeframe: tab.timeframe, chartType: savedChartType, scale: savedScale }];
         });
