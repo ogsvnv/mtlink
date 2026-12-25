@@ -66,6 +66,22 @@ class AdvisorLibraryApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("VERSION", response.json()["code"][0])
 
+    def test_same_advisor_name_can_have_distinct_developer_versions(self):
+        first = self.create_script()
+        second_source = VALID_ADVISOR_SOURCE.replace(
+            'VERSION = "1.2.0"',
+            'VERSION = "2.0.0"',
+        )
+        second = self.create_script(code=second_source)
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 201)
+        self.assertNotEqual(first.json()["id"], second.json()["id"])
+        self.assertEqual(
+            set(AdvisorScript.objects.values_list("version", flat=True)),
+            {"1.2.0", "2.0.0"},
+        )
+
     def test_identical_source_reuses_library_entry(self):
         first = self.create_script()
         second = self.create_script()
