@@ -20,6 +20,14 @@
 
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
+  type AuthState = "checking" | "anonymous" | "authenticated";
+  type AuthMode = "login" | "register";
+
+  type CurrentUser = {
+    id: string;
+    username: string;
+    is_staff: boolean;
+  };
 
   type BrokerServerOption = {
     id: string;
@@ -250,6 +258,16 @@
   let databaseStatus = $state<ServiceStatus>("checking");
   let gatewayStatus = $state<ServiceStatus>("checking");
   let accountStatus = $state<AccountStatus>("loading");
+  let authState = $state<AuthState>("checking");
+  let authMode = $state<AuthMode>("login");
+  let currentUser = $state<CurrentUser | null>(null);
+  let authUsername = $state("");
+  let authPassword = $state("");
+  let authPasswordConfirm = $state("");
+  let authError = $state("");
+  let authMessage = $state("");
+  let authSubmitting = $state(false);
+  let logoutError = $state("");
   let accounts = $state<Account[]>([]);
   let quotes = $state<Quote[]>([]);
   let quoteDirectionsBySymbol = $state<Record<string, QuotePriceDirections>>({});
@@ -1089,6 +1107,184 @@
     }
   }
 
+  async function fetchCsrfToken(): Promise<string> {
+    await fetch("/api/v1/csrf/", { credentials: "same-origin" });
+    const token = readCookie("csrftoken");
+    if (!token) throw new Error("Не удалось получить CSRF-токен. Обновите страницу.");
+    return token;
+  }
+
+  const AUTH_FIELD_LABELS: Record<string, string> = {
+    username: "Имя пользователя",
+    password: "Пароль",
+  };
+
+  async function describeAuthFailure(response: Response): Promise<string> {
+    const payload = await response.clone().json().catch(() => null);
+    if (payload && typeof payload === "object") {
+      const record = payload as Record<string, unknown>;
+      if (typeof record.detail === "string") {
+        if (record.detail === "Invalid credentials.") {
+          return "Неверное имя пользователя или пароль.";
+        }
+        if (record.detail.includes("throttled")) {
+          return "Слишком много попыток. Подождите немного и повторите.";
+        }
+        return record.detail;
+      }
+      const parts: string[] = [];
+      for (const [field, messages] of Object.entries(record)) {
+        if (Array.isArray(messages)) {
+          parts.push(`${AUTH_FIELD_LABELS[field] ?? field}: ${messages.join(" ")}`);
+        }
+      }
+      if (parts.length > 0) return parts.join("; ");
+    }
+    return `Ошибка аутентификации: HTTP ${response.status}`;
+  }
+
+  function toggleAuthMode(): void {
+    authMode = authMode === "login" ? "register" : "login";
+    authError = "";
+    authMessage = "";
+    authPassword = "";
+    authPasswordConfirm = "";
+  }
+
+  async function submitAuth(): Promise<void> {
+    authError = "";
+    authMessage = "";
+    const username = authUsername.trim();
+    if (!username || !authPassword) {
+      authError = "Заполните имя пользователя и пароль.";
+      return;
+    }
+    if (authMode === "register" && authPassword !== authPasswordConfirm) {
+      authError = "Введённые пароли не совпадают.";
+      return;
+    }
+
+    authSubmitting = true;
+    try {
+      const csrfToken = await fetchCsrfToken();
+      if (authMode === "register") {
+        const registerResponse = await fetch("/api/v1/auth/register/", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({ username, password: authPassword }),
+        });
+        if (!registerResponse.ok) {
+          authError = await describeAuthFailure(registerResponse);
+          return;
+        }
+      }
+
+      const loginResponse = await fetch("/api/v1/auth/login/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({ username, password: authPassword }),
+      });
+      if (!loginResponse.ok) {
+        if (authMode === "register") {
+          // Учётная запись создана; просим войти заново, а не теряем пользователя.
+          authMode = "login";
+          authMessage = "Учётная запись создана. Войдите с новыми данными.";
+        }
+        authPassword = "";
+        authPasswordConfirm = "";
+        authError = await describeAuthFailure(loginResponse);
+        return;
+      }
+
+      currentUser = (await loginResponse.json()) as CurrentUser;
+      authState = "authenticated";
+      authUsername = "";
+      authPassword = "";
+      authPasswordConfirm = "";
+      authMessage = "";
+      await loadAccounts();
+    } catch (error) {
+      authError = error instanceof Error ? error.message : "Ошибка аутентификации.";
+    } finally {
+      authSubmitting = false;
+    }
+  }
+
+  async function restoreSession(): Promise<boolean> {
+    try {
+      const response = await fetch("/api/v1/auth/me/", { credentials: "same-origin" });
+      if (response.ok) {
+        currentUser = (await response.json()) as CurrentUser;
+        authState = "authenticated";
+        return true;
+      }
+    } catch {
+      // Сеть недоступна: показываем экран входа, ошибки повторим при входе.
+    }
+    currentUser = null;
+    authState = "anonymous";
+    return false;
+  }
+
+  async function logout(): Promise<void> {
+    logoutError = "";
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch("/api/v1/auth/logout/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "X-CSRFToken": csrfToken },
+      });
+      if (!response.ok) {
+        // Сессия на сервере ещё может быть действующей; не сбрасываем
+        // локальное состояние и сообщаем пользователю о повторе.
+        logoutError = `Не удалось завершить сессию: HTTP ${response.status}. Повторите попытку.`;
+        return;
+      }
+    } catch {
+      logoutError = "Не удалось завершить сессию. Проверьте соединение и повторите попытку.";
+      return;
+    }
+    expireSession();
+  }
+
+  function clearAccountData(): void {
+    accountStatus = "auth";
+    gatewayStatus = "checking";
+    accounts = [];
+    quotes = [];
+    positions = [];
+    orders = [];
+    deals = [];
+    bars = [];
+    riskProfile = null;
+    journalRequestVersion += 1;
+    journalEvents = [];
+    journalNext = null;
+    selectedAccountId = "";
+  }
+
+  function expireSession(): void {
+    clearAccountData();
+    currentUser = null;
+    authState = "anonymous";
+    authMode = "login";
+    authError = "";
+    authMessage = "";
+    authUsername = "";
+    authPassword = "";
+    authPasswordConfirm = "";
+    logoutError = "";
+  }
+
   async function loadAccounts(): Promise<void> {
     accountStatus = "loading";
     accountError = "";
@@ -1099,19 +1295,7 @@
       });
 
       if (response.status === 401 || response.status === 403) {
-        accountStatus = "auth";
-        gatewayStatus = "checking";
-        accounts = [];
-        quotes = [];
-        positions = [];
-        orders = [];
-        deals = [];
-        bars = [];
-        riskProfile = null;
-        journalRequestVersion += 1;
-        journalEvents = [];
-        journalNext = null;
-        selectedAccountId = "";
+        expireSession();
         return;
       }
 
@@ -1827,7 +2011,7 @@
       );
       const payload = await response.json() as Record<string, unknown>;
       if (response.status === 401 || response.status === 403) {
-        accountStatus = "auth";
+        expireSession();
         throw new Error("Сессия завершена. Войдите в платформу повторно.");
       }
       if (!response.ok) {
@@ -1885,7 +2069,7 @@
       });
       const payload = await response.json() as Record<string, unknown>;
       if (response.status === 401 || response.status === 403) {
-        accountStatus = "auth";
+        expireSession();
         throw new Error("Сессия завершена. Войдите в платформу повторно.");
       }
       if (!response.ok) {
@@ -1966,7 +2150,7 @@
       });
 
       if (response.status === 401 || response.status === 403) {
-        accountStatus = "auth";
+        expireSession();
         throw new Error("Сессия завершена. Войдите в платформу повторно.");
       }
       if (!response.ok) {
@@ -1994,7 +2178,10 @@
       databaseStatus = "error";
     }
 
-    await loadAccounts();
+    const authenticated = await restoreSession();
+    if (authenticated) {
+      await loadAccounts();
+    }
   });
 
   $effect(() => {
@@ -2018,6 +2205,80 @@
   />
 </svelte:head>
 
+{#if authState === "checking"}
+  <div class="terminal-shell">
+    <div class="terminal-state">
+      <span class="terminal-spinner"></span>
+      <strong>Проверяем сессию MT Link…</strong>
+      <p>Определяем, выполнена ли авторизация в платформе.</p>
+    </div>
+  </div>
+{:else if authState === "anonymous"}
+  <div class="terminal-shell">
+    <div class="terminal-state">
+      <span class="terminal-state-icon">◈</span>
+      <strong>{authMode === "login" ? "Вход в MT Link" : "Регистрация в MT Link"}</strong>
+      <p>
+        {#if authMode === "login"}
+          Войдите по имени пользователя и паролю.
+        {:else}
+          Создайте учётную запись MT Link. Регистрация открытая; административные права выдаются отдельно.
+        {/if}
+      </p>
+      <form class="auth-card" onsubmit={(event) => { event.preventDefault(); void submitAuth(); }}>
+        <label class="filter-field">
+          <span>Имя пользователя</span>
+          <input
+            type="text"
+            autocomplete="username"
+            placeholder="username"
+            value={authUsername}
+            oninput={(event) => { authUsername = event.currentTarget.value; }}
+            required
+          />
+        </label>
+        <label class="filter-field">
+          <span>Пароль</span>
+          <input
+            type="password"
+            autocomplete={authMode === "login" ? "current-password" : "new-password"}
+            placeholder="пароль"
+            value={authPassword}
+            oninput={(event) => { authPassword = event.currentTarget.value; }}
+            required
+          />
+        </label>
+        {#if authMode === "register"}
+          <label class="filter-field">
+            <span>Повторите пароль</span>
+            <input
+              type="password"
+              autocomplete="new-password"
+              placeholder="повторите пароль"
+              value={authPasswordConfirm}
+              oninput={(event) => { authPasswordConfirm = event.currentTarget.value; }}
+              required
+            />
+          </label>
+        {/if}
+        {#if authError}
+          <p class="inline-error auth-feedback">{authError}</p>
+        {/if}
+        {#if authMessage}
+          <p class="inline-success auth-feedback">{authMessage}</p>
+        {/if}
+        <div class="button-row auth-actions">
+          <button class="primary-button" type="submit" disabled={authSubmitting}>
+            {authSubmitting ? "Подождите…" : authMode === "login" ? "Войти" : "Зарегистрироваться"}
+          </button>
+          <button class="secondary-button" type="button" onclick={toggleAuthMode} disabled={authSubmitting}>
+            {authMode === "login" ? "Нет аккаунта? Зарегистрироваться" : "Уже есть аккаунт? Войти"}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{:else}
 <div class="terminal-shell">
   <header class="terminal-topbar">
     <a class="terminal-brand" href="/" aria-label="MT Link">
@@ -2056,20 +2317,22 @@
       <span class={"status-pill " + getStatusClass(databaseStatus)}>DB {databaseStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(gatewayStatus)}>GW {gatewayStatus === "online" ? "●" : "○"}</span>
       <button class="terminal-icon-button" aria-label="Обновить данные" title="Обновить данные" onclick={() => selectedAccountId && loadAccountData(selectedAccountId)} disabled={!selectedAccountId || monitorLoading}>↻</button>
-      <a class="terminal-admin-link" href="/admin/" aria-label="Администрирование">⚙</a>
+      {#if currentUser}
+        <span class="terminal-user" title="Текущий пользователь">{currentUser.username}</span>
+        <button class="terminal-logout-button" type="button" title="Выйти из учётной записи" onclick={logout}>Выйти</button>
+        {#if logoutError}
+          <span class="inline-error terminal-logout-error" role="alert" title={logoutError}>{logoutError}</span>
+        {/if}
+      {/if}
+      {#if currentUser?.is_staff}
+        <a class="terminal-admin-link" href="/admin/" aria-label="Администрирование">⚙</a>
+      {/if}
     </div>
   </header>
 
   <main class="terminal-main">
     {#if accountStatus === "loading"}
       <div class="terminal-state"><span class="terminal-spinner"></span><strong>Подключение к MT Link…</strong><p>Загружаем торговые счета и состояние шлюза.</p></div>
-    {:else if accountStatus === "auth"}
-      <div class="terminal-state">
-        <span class="terminal-state-icon">◈</span>
-        <strong>Требуется вход</strong>
-        <p>Пользовательская авторизация MT Link пока находится в отдельном этапе разработки. Для текущей версии используйте существующую сессию Django.</p>
-        <a class="primary-button link-button" href="/admin/login/?next=/">Войти в MT Link</a>
-      </div>
     {:else if accountStatus === "error"}
       <div class="terminal-state error-state">
         <strong>Не удалось загрузить рабочее пространство</strong>
@@ -3048,4 +3311,5 @@
     <span>{activeAccount ? activeAccount.broker.name + " / " + activeAccount.environment.toUpperCase() : "Счёт не выбран"} · Торговля контролируется серверным Risk Manager</span>
   </footer>
 </div>
+{/if}
 

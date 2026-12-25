@@ -89,6 +89,18 @@ class RegistrationTests(AuthApiTestCase):
         self.assertIn("password", response.json())
         self.assertFalse(User.objects.filter(username="weak-user").exists())
 
+    def test_register_rejects_password_similar_to_username(self):
+        # UserAttributeSimilarityValidator должен видеть candidate username,
+        # иначе пароль, совпадающий с именем пользователя, проходит проверку.
+        response = self.post_json(
+            self.url,
+            {"username": "SimilarPass2026", "password": "SimilarPass2026"},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("password", response.json())
+        self.assertFalse(User.objects.filter(username="SimilarPass2026").exists())
+
     def test_register_rejects_invalid_username(self):
         response = self.post_json(
             self.url,

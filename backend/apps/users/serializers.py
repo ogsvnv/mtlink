@@ -37,12 +37,17 @@ class RegistrationSerializer(serializers.Serializer):
             )
         return value
 
-    def validate_password(self, value):
+    def validate(self, attrs):
+        # Кандидат пользователя нужен UserAttributeSimilarityValidator:
+        # без него пароль, совпадающий с username, не отклоняется.
+        candidate = User(username=attrs["username"])
         try:
-            validate_password(value)
+            validate_password(attrs["password"], user=candidate)
         except DjangoValidationError as error:
-            raise serializers.ValidationError(list(error.messages)) from None
-        return value
+            raise serializers.ValidationError(
+                {"password": list(error.messages)}
+            ) from None
+        return attrs
 
 
 class LoginSerializer(serializers.Serializer):
