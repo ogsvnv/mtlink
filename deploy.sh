@@ -83,7 +83,7 @@ fi
 
 deploy_branch="${1:-${MTLINK_DEPLOY_BRANCH:-main}}"
 deploy_server="${2:-${MTLINK_DEPLOY_SERVER:-park}}"
-remote_dir="${MTLINK_REMOTE_DIR:-./mtlink}"
+remote_dir="${MTLINK_REMOTE_DIR:-}"
 registry="${MTLINK_REGISTRY:-ghcr.io/ogsvnv}"
 
 if [[ -t 0 ]]; then
@@ -218,6 +218,14 @@ if (( ! local_target )) && command -v getent >/dev/null; then
     done
 fi
 
+if [[ -z "$remote_dir" ]]; then
+    if (( local_target )); then
+        remote_dir="$repo_dir"
+    else
+        remote_dir="./mtlink"
+    fi
+fi
+
 if [[ -t 0 ]]; then
     confirmation=""
     read -r -p "Опубликовать $image_tag и развернуть на $deploy_server? [y/N]: " confirmation || true
@@ -293,6 +301,8 @@ push_containers() {
 run_stage "1. Сборка контейнеров" build_containers
 run_stage "2. Тестирование контейнеров" test_containers
 run_stage "3. Отправка push" push_containers
+
+echo "Каталог развёртывания: $remote_dir"
 
 if (( local_target )); then
     deployment_command=(bash -s -- "$deploy_branch" "$remote_dir" "$image_tag" "$registry" "$commit_sha")
