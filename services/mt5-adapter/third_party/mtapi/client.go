@@ -121,8 +121,10 @@ type Client struct {
 	symbols     map[string]*Symbol
 	symbolByID  map[int64]string
 	quotes      map[string]Quote
-	posCache    map[int64]Position
-	orderCache  map[int64]Order
+	posCache           map[int64]Position
+	positionSnapshot   map[int64]Position
+	hasPositionSnapshot bool
+	orderCache         map[int64]Order
 	execLearned map[string]uint32    // symbol -> learned market trade action
 	subscribed  map[string]bool      // symbol names with a live subscription
 	specTried   map[string]time.Time // last command-18 spec fetch attempt per symbol
@@ -172,7 +174,8 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 		symbols:     make(map[string]*Symbol),
 		symbolByID:  make(map[int64]string),
 		quotes:      make(map[string]Quote),
-		posCache:    make(map[int64]Position),
+		posCache:         make(map[int64]Position),
+		positionSnapshot: make(map[int64]Position),
 		specTried:   make(map[string]time.Time),
 		orderCache:  make(map[int64]Order),
 		execLearned: make(map[string]uint32),
@@ -808,6 +811,8 @@ func (c *Client) restoreSession(ctx context.Context) error {
 	c.stateMu.Lock()
 	c.quotes = make(map[string]Quote)
 	c.posCache = make(map[int64]Position)
+	c.positionSnapshot = make(map[int64]Position)
+	c.hasPositionSnapshot = false
 	c.orderCache = make(map[int64]Order)
 	names := make([]string, 0, len(c.subscribed))
 	for name := range c.subscribed {
