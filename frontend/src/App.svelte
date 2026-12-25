@@ -641,6 +641,7 @@
   function formatChartPrice(value: string): string {
     const normalized = value.trim();
     if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return "—";
+    if (!normalized.includes(".")) return normalized;
     return normalized.replace(/0+$/, "").replace(/\.$/, "");
   }
 
