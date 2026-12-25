@@ -116,6 +116,9 @@ MT5_ADAPTER_API_TOKEN = os.getenv("MT5_ADAPTER_API_TOKEN", "")
 MT5_ADAPTER_TIMEOUT = float(os.getenv("MT5_ADAPTER_TIMEOUT", "20"))
 MT5_CREDENTIAL_ENCRYPTION_KEY = os.getenv("MT5_CREDENTIAL_ENCRYPTION_KEY", "")
 
+# Лимит попыток входа и регистрации на один IP-адрес.
+AUTH_ATTEMPT_THROTTLE_RATE = os.getenv("AUTH_ATTEMPT_THROTTLE_RATE", "20/min")
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {
