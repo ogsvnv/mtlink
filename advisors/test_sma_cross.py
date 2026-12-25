@@ -1,7 +1,7 @@
 """Tests for the reference .adv source, without a trading connection."""
 import importlib.machinery
 import importlib.util
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 import unittest
 
@@ -24,6 +24,14 @@ class SmaCrossTests(unittest.TestCase):
         advisor = module.Advisor(1, 2)
         signals = [advisor.on_bar(Decimal(p)) for p in ("3", "2", "2", "3")]
         self.assertEqual(signals, [None, None, None, "buy"])
+
+    def test_crossing_beyond_decimal_context_precision(self):
+        with localcontext() as context:
+            context.prec = 3
+            advisor = module.Advisor(1, 2)
+            prices = ("1.00001", "1.00000", "1.00002", "1.00000")
+            signals = [advisor.on_bar(Decimal(price)) for price in prices]
+        self.assertEqual(signals, [None, None, "buy", "sell"])
 
     def test_invalid_periods(self):
         for fast, slow in ((0, 2), (2, 2), (3, 2), (True, 2), (1, 2.5)):
