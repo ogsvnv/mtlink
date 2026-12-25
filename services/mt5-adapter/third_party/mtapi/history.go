@@ -20,7 +20,15 @@ func (c *Client) Positions(ctx context.Context) ([]Position, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.livePositions(ctx, parsePositions(resp.Body)), nil
+	positions := c.livePositions(ctx, parsePositions(resp.Body))
+	c.stateMu.Lock()
+	c.positionSnapshot = make(map[int64]Position, len(positions))
+	for _, position := range positions {
+		c.positionSnapshot[position.Ticket] = position
+	}
+	c.hasPositionSnapshot = true
+	c.stateMu.Unlock()
+	return positions, nil
 }
 
 // Orders fetches the pending orders (command 4, the section after the

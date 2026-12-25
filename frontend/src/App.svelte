@@ -212,12 +212,18 @@
     kind: "date" | "time";
   };
 
+  type LivePositionProfit = {
+    ticket: number;
+    profit: number;
+  };
+
   type LiveQuote = {
     symbol: string;
     bid: number;
     ask: number;
     time: string;
     server_time_offset_seconds?: number;
+    positions?: LivePositionProfit[];
   };
 
   type MarketStreamState = "idle" | "connecting" | "live" | "reconnecting" | "unavailable" | "error";
@@ -342,6 +348,13 @@
     || tradeSubmitting,
   );
   const activeSymbols = $derived(activeSymbolsByAccount[selectedAccountId] ?? []);
+  const liveStreamSymbols = $derived.by(() => {
+    const symbols = new Set(
+      positions.filter((position) => position.status === "open").map((position) => position.symbol),
+    );
+    for (const symbol of activeSymbols) symbols.add(symbol);
+    return [...symbols].slice(0, 100).join(",");
+  });
   const activeWatchRows = $derived(activeSymbols.map((symbol) => ({
     symbol,
     quote: quotes.find((item) => item.symbol === symbol),
@@ -745,6 +758,19 @@
         const ask = Number(quote.ask);
         if (!symbols.includes(quote.symbol) || !Number.isFinite(bid) || !Number.isFinite(ask)
           || bid <= 0 || ask <= 0 || ask < bid) return;
+        if (Array.isArray(quote.positions) && quote.positions.length > 0) {
+          const profitByTicket = new Map(
+            quote.positions
+              .filter((item) => Number.isFinite(item.ticket) && Number.isFinite(item.profit))
+              .map((item) => [String(item.ticket), String(item.profit)] as const),
+          );
+          if (profitByTicket.size > 0) {
+            positions = positions.map((position) => {
+              const profit = profitByTicket.get(position.external_id);
+              return profit === undefined ? position : { ...position, profit };
+            });
+          }
+        }
         if (quote.symbol === selectedSymbol) latestLiveQuote = quote;
         const previousQuote = quotes.find((item) => item.symbol === quote.symbol);
         quoteDirectionsBySymbol = {
@@ -913,6 +939,7 @@
   async function loadAccountData(accountId: string): Promise<void> {
     if (!accountId) return;
     if (selectedAccountId !== accountId) {
+      positions = [];
       journalRequestVersion += 1;
       journalEvents = [];
       journalNext = null;
@@ -1903,7 +1930,7 @@
 
   $effect(() => {
     const accountId = selectedAccountId;
-    const symbols = activeSymbols;
+    const symbols = liveStreamSymbols ? liveStreamSymbols.split(",") : [];
     const adapterKey = activeAccount?.broker.adapter_key ?? "";
     if (!accountId || symbols.length === 0) {
       stopMarketStream();

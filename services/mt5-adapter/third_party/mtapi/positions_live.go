@@ -132,6 +132,57 @@ func (c *Client) livePositions(ctx context.Context, positions []Position) []Posi
 	return out
 }
 
+// PositionProfit is a mark-to-market update for one open position.
+type PositionProfit struct {
+	Ticket int64
+	Profit float64
+}
+
+// CachedPositions returns the most recently fetched position snapshot.
+// The boolean distinguishes an empty account from a snapshot not yet loaded.
+func (c *Client) CachedPositions() ([]Position, bool) {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	if !c.hasPositionSnapshot {
+		return nil, false
+	}
+	positions := make([]Position, 0, len(c.positionSnapshot))
+	for _, position := range c.positionSnapshot {
+		positions = append(positions, position)
+	}
+	return positions, true
+}
+
+// PositionProfits recalculates only positions matching quote.Symbol.
+// It uses the same account-currency guard and close-side price as livePositions.
+func (c *Client) PositionProfits(quote Quote) []PositionProfit {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	if !c.hasPositionSnapshot || !strings.EqualFold(profitCurrency(quote.Symbol), c.account.Currency) {
+		return nil
+	}
+	symbol, ok := c.symbols[quote.Symbol]
+	if !ok || symbol.ContractSize <= 0 {
+		return nil
+	}
+
+	updates := make([]PositionProfit, 0)
+	for ticket, position := range c.positionSnapshot {
+		if position.Symbol != quote.Symbol {
+			continue
+		}
+		profit, ok := profitFromQuote(position, quote, symbol.ContractSize)
+		if !ok {
+			continue
+		}
+		position.Profit = profit
+		c.positionSnapshot[ticket] = position
+		updates = append(updates, PositionProfit{Ticket: ticket, Profit: profit})
+	}
+	return updates
+}
+
 // fetchSpec requests one symbol's full specification (command 18)
 // and merges the contract size and point into the cached symbol.
 // The response body is [count:uint32][record ...]; only the first

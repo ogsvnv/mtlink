@@ -30,9 +30,15 @@ type quoteStreamHub struct {
 	clients map[*mtapi.Client]*quoteStreamClient
 }
 
+type positionProfitResponse struct {
+	Ticket int64   `json:"ticket"`
+	Profit float64 `json:"profit"`
+}
+
 type quoteStreamResponse struct {
 	quoteResponse
-	ServerTimeOffsetSeconds int64 `json:"server_time_offset_seconds"`
+	ServerTimeOffsetSeconds int64                    `json:"server_time_offset_seconds"`
+	Positions               []positionProfitResponse `json:"positions,omitempty"`
 }
 
 func newQuoteStreamHub() *quoteStreamHub {
@@ -117,6 +123,16 @@ func (h *quoteStreamHub) remove(subscriber *quoteStreamSubscriber) {
 	}
 }
 
+func (h *quoteStreamHub) addSymbols(subscriber *quoteStreamSubscriber, symbols ...string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, symbol := range symbols {
+		if symbol != "" {
+			subscriber.symbols[symbol] = struct{}{}
+		}
+	}
+}
+
 func (h *quoteStreamHub) publish(client *mtapi.Client, quote mtapi.Quote) {
 	h.mu.Lock()
 	state := h.clients[client]
@@ -164,12 +180,25 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	positions, loaded := client.CachedPositions()
+	if !loaded {
+		ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+		positions, _ = worker.Positions(ctx)
+		cancel()
+		if current := worker.Client(); current != nil {
+			client = current
+		}
+	}
+
 	subscriber := &quoteStreamSubscriber{
-		symbols: make(map[string]struct{}, len(symbols)),
+		symbols: make(map[string]struct{}, len(symbols)+len(positions)),
 		events:  make(chan mtapi.Quote, 64),
 	}
 	for _, symbol := range symbols {
 		subscriber.symbols[symbol] = struct{}{}
+	}
+	for _, position := range positions {
+		subscriber.symbols[position.Symbol] = struct{}{}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
@@ -222,6 +251,12 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 					s.sessionTimeOffset(scopedSessionKey(r, worker)).Seconds(),
 				),
 			}
+			for _, update := range currentClient.PositionProfits(quote) {
+				response.Positions = append(response.Positions, positionProfitResponse{
+					Ticket: update.Ticket,
+					Profit: update.Profit,
+				})
+			}
 			if err := writeQuoteStreamEvent(w, "quote", response); err != nil {
 				return
 			}
@@ -245,6 +280,16 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 			}
 			if nextClient != currentClient {
 				ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+				positions, positionsErr := worker.Positions(ctx)
+				cancel()
+				if positionsErr == nil {
+					positionSymbols := make([]string, 0, len(positions))
+					for _, position := range positions {
+						positionSymbols = append(positionSymbols, position.Symbol)
+					}
+					s.quoteHub.addSymbols(subscriber, positionSymbols...)
+				}
+				ctx, cancel = context.WithTimeout(r.Context(), requestTimeout)
 				err := s.quoteHub.subscribe(ctx, subscriber, nextClient)
 				cancel()
 				if err != nil {

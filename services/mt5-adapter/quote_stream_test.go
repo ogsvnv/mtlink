@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +65,27 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 	hub.remove(subscriber)
 	if subscriber.client != nil {
 		t.Fatal("subscriber should be detached after removal")
+	}
+}
+
+func TestQuoteStreamResponseIncludesPositionProfitUpdates(t *testing.T) {
+	response := quoteStreamResponse{
+		quoteResponse: quoteResponse{
+			Symbol: "EURUSD",
+			Bid:    1.1,
+			Ask:    1.2,
+		},
+		Positions: []positionProfitResponse{
+			{Ticket: 12345, Profit: 12.5},
+		},
+	}
+
+	result := httptest.NewRecorder()
+	if err := writeQuoteStreamEvent(result, "quote", response); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result.Body.String(), `"positions":[{"ticket":12345,"profit":12.5}]`) {
+		t.Fatalf("event does not include position P&L: %s", result.Body.String())
 	}
 }
 

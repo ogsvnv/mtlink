@@ -454,9 +454,11 @@ AuditEvent остаётся отдельной неизменяемой запи
 
 События:
 - `market.status`: connecting, connected, reconnecting, unavailable или error;
-- `market.quote`: symbol, bid, ask, time (UTC-время получения события адаптером) и server_time_offset_seconds.
+- `market.quote`: symbol, bid, ask, time (UTC-время получения события адаптером) и server_time_offset_seconds. Для MT5 событие также может содержать `positions`: массив `{ticket, profit}` с mark-to-market P&L открытых позиций по этому символу.
 
-Внутренний Go endpoint `GET /v1/sessions/{login}/quotes/stream?symbols=EURUSD` защищён Bearer token и не доступен браузеру напрямую. Go adapter распределяет OnQuote события активным SSE подписчикам; медленный подписчик получает последнюю котировку, а не блокирует обработчик MT5.
+Go Adapter использует последний REST-снимок позиций и обновляет `profit` по каждому поступающему тику: BUY закрывается по Bid, SELL — по Ask. Расчёт применяется только при известной спецификации инструмента и совпадении валюты прибыли с валютой счёта; в остальных случаях сохраняется последнее значение брокера. Снимок загружается при подключении потока и повторно после восстановления MT5-сессии. REST `/accounts/{account_id}/positions/` остаётся источником состава позиций и исходных данных.
+
+Внутренний Go endpoint `GET /v1/sessions/{login}/quotes/stream?symbols=EURUSD` защищён Bearer token и не доступен браузеру напрямую. Go adapter распределяет OnQuote события активным SSE подписчикам; медленный подписчик получает последнюю котировку, а не блокирует обработчик MT5. К подписке добавляются символы открытых позиций из текущего снимка, даже если они отсутствуют в Market Watch.
 
 Клиент после разрыва переподключается с экспоненциальной задержкой и загружает актуальный REST snapshot через `GET /api/v1/market/bars/`. WebSocket не является источником исторической истины. Поток сейчас покрывает market quotes; каналы trading, Journal, AdvisorInstance и backtest остаются целевыми. REST JournalEvent, доставка MT5 Trade callbacks/переподключений и загрузка Journal в терминальной вкладке реализованы; WebSocket для live-обновления Journal остаётся отдельным будущим этапом.
 
