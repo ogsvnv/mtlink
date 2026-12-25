@@ -1,3 +1,5 @@
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.db import transaction
@@ -5,45 +7,99 @@ from django.utils import timezone
 
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.constants import TIMEFRAME_MINUTES
-from apps.market.models import MarketBar, MarketBarCacheState
+from apps.market.models import MarketBar, MarketBarCacheState, MarketDataFeed
 
 
 LIVE_BAR_CACHE_TTL = timedelta(seconds=15)
 HISTORICAL_BAR_CACHE_TTL = timedelta(days=1)
 
 
-def get_cached_market_bars(account, instrument, timeframe, start, end, now=None):
+def get_market_data_feed(account):
+    server_name = (account.server or "").strip()
+    servers = account.broker.servers.filter(is_active=True)
+    if server_name:
+        server = servers.filter(name__iexact=server_name).first()
+    else:
+        server = servers.filter(is_default=True).first()
+
+    server_config = {}
+    if server is not None:
+        server_name = server.name
+        server_config = {
+            "id": str(server.pk),
+            "ws_host": server.ws_host.strip().casefold(),
+            "tls_server_name": server.tls_server_name.strip().casefold(),
+            "server_time_offset_seconds": server.server_time_offset_seconds,
+            "is_demo": server.is_demo,
+        }
+
+    payload = {
+        "version": 1,
+        "account_id": str(account.pk),
+        "broker_id": str(account.broker_id),
+        "broker_slug": account.broker.slug,
+        "adapter_key": account.broker.adapter_key,
+        "server": server_name.casefold(),
+        "environment": account.environment,
+        "server_config": server_config,
+    }
+    identity = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    feed, _ = MarketDataFeed.objects.get_or_create(
+        account=account,
+        identity=identity,
+        defaults={
+            "broker_slug": account.broker.slug,
+            "adapter_key": account.broker.adapter_key,
+            "server": server_name,
+            "environment": account.environment,
+            "server_config": server_config,
+        },
+    )
+    return feed
+
+
+def get_cached_market_bars(
+    account,
+    instrument,
+    feed,
+    timeframe,
+    start,
+    end,
+    now=None,
+):
     now = now or timezone.now()
     interval_seconds = TIMEFRAME_MINUTES[timeframe] * 60
     current_bucket = datetime.fromtimestamp(
         int(now.timestamp()) // interval_seconds * interval_seconds,
         tz=datetime_timezone.utc,
     )
-    includes_current_bar = end > current_bucket
-    required_coverage_end = current_bucket if includes_current_bar else end
-
-    state = MarketBarCacheState.objects.filter(
-        account=account,
-        instrument=instrument,
-        timeframe=timeframe,
-        coverage_start__lte=start,
-        coverage_end__gte=required_coverage_end,
-    ).first()
-    if state is None:
-        return None
-
+    includes_current_bar = start <= current_bucket < end
     ttl = (
         LIVE_BAR_CACHE_TTL
         if includes_current_bar
         else HISTORICAL_BAR_CACHE_TTL
     )
-    if state.refreshed_at < now - ttl:
+
+    state = MarketBarCacheState.objects.filter(
+        account=account,
+        instrument=instrument,
+        feed=feed,
+        timeframe=timeframe,
+        coverage_start__lte=start,
+        coverage_end__gte=end,
+        refreshed_at__gte=now - ttl,
+    ).order_by("-refreshed_at").first()
+    if state is None:
         return None
 
     bars = list(
         MarketBar.objects.filter(
             account=account,
             instrument=instrument,
+            feed=feed,
             timeframe=timeframe,
             time__gte=start,
             time__lt=end,
@@ -55,6 +111,7 @@ def get_cached_market_bars(account, instrument, timeframe, start, end, now=None)
 def store_market_bars(
     account,
     instrument,
+    feed,
     timeframe,
     start,
     end,
@@ -85,6 +142,7 @@ def store_market_bars(
             MarketBar(
                 account=account,
                 instrument=instrument,
+                feed=feed,
                 timeframe=timeframe,
                 time=bar_time,
                 open=bar.open,
@@ -116,38 +174,34 @@ def store_market_bars(
                     "is_complete",
                     "updated_at",
                 ),
-                unique_fields=("account", "instrument", "timeframe", "time"),
+                unique_fields=(
+                    "account",
+                    "feed",
+                    "instrument",
+                    "timeframe",
+                    "time",
+                ),
             )
 
         state, created = MarketBarCacheState.objects.select_for_update().get_or_create(
             account=account,
             instrument=instrument,
+            feed=feed,
             timeframe=timeframe,
+            coverage_start=start,
+            coverage_end=end,
             defaults={
-                "coverage_start": start,
-                "coverage_end": end,
                 "refreshed_at": now,
                 "source": source,
                 "synthetic": synthetic,
             },
         )
         if not created:
-            overlaps_existing_range = (
-                start <= state.coverage_end and end >= state.coverage_start
-            )
-            if overlaps_existing_range:
-                state.coverage_start = min(state.coverage_start, start)
-                state.coverage_end = max(state.coverage_end, end)
-            else:
-                state.coverage_start = start
-                state.coverage_end = end
             state.refreshed_at = now
             state.source = source
             state.synthetic = synthetic
             state.save(
                 update_fields=(
-                    "coverage_start",
-                    "coverage_end",
                     "refreshed_at",
                     "source",
                     "synthetic",

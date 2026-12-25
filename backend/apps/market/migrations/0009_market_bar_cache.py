@@ -12,6 +12,32 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
+            name="MarketDataFeed",
+            fields=[
+                ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("identity", models.CharField(max_length=64)),
+                ("broker_slug", models.CharField(max_length=64)),
+                ("adapter_key", models.CharField(max_length=64)),
+                ("server", models.CharField(blank=True, max_length=128)),
+                ("environment", models.CharField(max_length=8)),
+                ("server_config", models.JSONField(default=dict)),
+                ("account", models.ForeignKey(
+                    on_delete=django.db.models.deletion.CASCADE,
+                    related_name="market_data_feeds",
+                    to="accounts.tradingaccount",
+                )),
+            ],
+        ),
+        migrations.AddConstraint(
+            model_name="marketdatafeed",
+            constraint=models.UniqueConstraint(
+                fields=("account", "identity"),
+                name="unique_account_market_data_feed",
+            ),
+        ),
+        migrations.CreateModel(
             name="MarketBar",
             fields=[
                 ("id", models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False)),
@@ -47,14 +73,19 @@ class Migration(migrations.Migration):
                     related_name="market_bars",
                     to="market.tradinginstrument",
                 )),
+                ("feed", models.ForeignKey(
+                    on_delete=django.db.models.deletion.CASCADE,
+                    related_name="bars",
+                    to="market.marketdatafeed",
+                )),
             ],
             options={"ordering": ("time",)},
         ),
         migrations.AddConstraint(
             model_name="marketbar",
             constraint=models.UniqueConstraint(
-                fields=("account", "instrument", "timeframe", "time"),
-                name="unique_account_market_bar",
+                fields=("account", "feed", "instrument", "timeframe", "time"),
+                name="unique_account_feed_market_bar",
             ),
         ),
         migrations.AddConstraint(
@@ -81,7 +112,7 @@ class Migration(migrations.Migration):
                     models.Q(("high__gte", models.F("open")))
                     & models.Q(("high__gte", models.F("close")))
                 ),
-                name="market_bar_high_lte_prices",
+                name="market_bar_high_gte_prices",
             ),
         ),
         migrations.AddConstraint(
@@ -113,13 +144,39 @@ class Migration(migrations.Migration):
                     related_name="market_bar_cache_states",
                     to="market.tradinginstrument",
                 )),
+                ("feed", models.ForeignKey(
+                    on_delete=django.db.models.deletion.CASCADE,
+                    related_name="cache_states",
+                    to="market.marketdatafeed",
+                )),
             ],
+            options={"ordering": ("-refreshed_at",)},
         ),
         migrations.AddConstraint(
             model_name="marketbarcachestate",
             constraint=models.UniqueConstraint(
-                fields=("account", "instrument", "timeframe"),
-                name="unique_market_bar_cache_state",
+                fields=(
+                    "account",
+                    "feed",
+                    "instrument",
+                    "timeframe",
+                    "coverage_start",
+                    "coverage_end",
+                ),
+                name="unique_market_bar_cache_range",
+            ),
+        ),
+        migrations.AddIndex(
+            model_name="marketbarcachestate",
+            index=models.Index(
+                fields=(
+                    "account",
+                    "instrument",
+                    "timeframe",
+                    "coverage_start",
+                    "coverage_end",
+                ),
+                name="market_bar_cache_range_idx",
             ),
         ),
         migrations.AddConstraint(

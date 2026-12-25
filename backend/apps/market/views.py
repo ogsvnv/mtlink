@@ -13,7 +13,11 @@ from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.serializers import MarketBarSerializer
-from apps.market.services import get_cached_market_bars, store_market_bars
+from apps.market.services import (
+    get_cached_market_bars,
+    get_market_data_feed,
+    store_market_bars,
+)
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     resolve_broker_instrument,
@@ -107,11 +111,13 @@ class MarketBarsView(APIView):
                 }
             )
 
+        feed = get_market_data_feed(account)
         cached = get_cached_market_bars(
             account=account,
             instrument=instrument,
+            feed=feed,
             timeframe=query["timeframe"],
-            start=start,
+            start=aligned_start,
             end=end,
             now=now,
         )
@@ -132,15 +138,16 @@ class MarketBarsView(APIView):
                     account=account,
                     instrument=instrument,
                     timeframe=query["timeframe"],
-                    start=start,
+                    start=aligned_start,
                     end=end,
                     limit=query["limit"],
                 )
                 cache_state = store_market_bars(
                     account=account,
                     instrument=instrument,
+                    feed=feed,
                     timeframe=query["timeframe"],
-                    start=start,
+                    start=aligned_start,
                     end=end,
                     bars=bars,
                     source=gateway.source,
@@ -167,6 +174,13 @@ class MarketBarsView(APIView):
                 "timeframe": query["timeframe"],
                 "source": source,
                 "synthetic": synthetic,
+                "feed_id": str(feed.pk),
+                "feed": {
+                    "broker": feed.broker_slug,
+                    "adapter": feed.adapter_key,
+                    "server": feed.server,
+                    "environment": feed.environment,
+                },
                 "cached": cache_hit,
                 "cache_updated_at": cache_updated_at,
                 "updated_at": now,

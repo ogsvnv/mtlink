@@ -192,6 +192,34 @@ class BrokerSymbolRule(UUIDTimeStampedModel):
         return f"{self.broker.slug}: {self.prefix}...{self.suffix}"
 
 
+class MarketDataFeed(UUIDTimeStampedModel):
+    account = models.ForeignKey(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="market_data_feeds",
+    )
+    identity = models.CharField(max_length=64)
+    broker_slug = models.CharField(max_length=64)
+    adapter_key = models.CharField(max_length=64)
+    server = models.CharField(max_length=128, blank=True)
+    environment = models.CharField(max_length=8)
+    server_config = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("account", "identity"),
+                name="unique_account_market_data_feed",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.broker_slug}:{self.server or 'default'} "
+            f"({self.environment})"
+        )
+
+
 class MarketBar(UUIDTimeStampedModel):
     class VolumeType(models.TextChoices):
         TICK = "tick", "Tick volume"
@@ -208,6 +236,11 @@ class MarketBar(UUIDTimeStampedModel):
         TradingInstrument,
         on_delete=models.CASCADE,
         related_name="market_bars",
+    )
+    feed = models.ForeignKey(
+        MarketDataFeed,
+        on_delete=models.CASCADE,
+        related_name="bars",
     )
     timeframe = models.CharField(max_length=4)
     time = models.DateTimeField()
@@ -229,8 +262,8 @@ class MarketBar(UUIDTimeStampedModel):
         ordering = ("time",)
         constraints = [
             models.UniqueConstraint(
-                fields=("account", "instrument", "timeframe", "time"),
-                name="unique_account_market_bar",
+                fields=("account", "feed", "instrument", "timeframe", "time"),
+                name="unique_account_feed_market_bar",
             ),
             models.CheckConstraint(
                 condition=Q(high__gte=F("low")),
@@ -242,7 +275,7 @@ class MarketBar(UUIDTimeStampedModel):
             ),
             models.CheckConstraint(
                 condition=Q(high__gte=F("open")) & Q(high__gte=F("close")),
-                name="market_bar_high_lte_prices",
+                name="market_bar_high_gte_prices",
             ),
             models.CheckConstraint(
                 condition=Q(volume__gte=0),
@@ -265,6 +298,11 @@ class MarketBarCacheState(UUIDTimeStampedModel):
         on_delete=models.CASCADE,
         related_name="market_bar_cache_states",
     )
+    feed = models.ForeignKey(
+        MarketDataFeed,
+        on_delete=models.CASCADE,
+        related_name="cache_states",
+    )
     timeframe = models.CharField(max_length=4)
     coverage_start = models.DateTimeField()
     coverage_end = models.DateTimeField()
@@ -273,10 +311,30 @@ class MarketBarCacheState(UUIDTimeStampedModel):
     synthetic = models.BooleanField(default=False)
 
     class Meta:
+        ordering = ("-refreshed_at",)
+        indexes = [
+            models.Index(
+                fields=(
+                    "account",
+                    "instrument",
+                    "timeframe",
+                    "coverage_start",
+                    "coverage_end",
+                ),
+                name="market_bar_cache_range_idx",
+            ),
+        ]
         constraints = [
             models.UniqueConstraint(
-                fields=("account", "instrument", "timeframe"),
-                name="unique_market_bar_cache_state",
+                fields=(
+                    "account",
+                    "feed",
+                    "instrument",
+                    "timeframe",
+                    "coverage_start",
+                    "coverage_end",
+                ),
+                name="unique_market_bar_cache_range",
             ),
             models.CheckConstraint(
                 condition=Q(coverage_end__gte=F("coverage_start")),
