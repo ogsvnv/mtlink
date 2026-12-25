@@ -310,7 +310,6 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-
 func quoteStreamSymbolSet(watchSymbols []string, positions []mtapi.Position) map[string]struct{} {
 	symbols := make(map[string]struct{}, len(watchSymbols)+len(positions))
 	for _, symbol := range watchSymbols {

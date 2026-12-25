@@ -69,7 +69,6 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 	}
 }
 
-
 func TestQuoteStreamKeepsMarketWatchAndOverflowPositionSymbols(t *testing.T) {
 	watchSymbols := make([]string, 100)
 	for index := range watchSymbols {
