@@ -258,6 +258,7 @@
   type AdvisorLibraryItem = {
     id: string;
     name: string;
+    version: string;
     sha256: string;
     size_bytes: number;
     created_at: string;
