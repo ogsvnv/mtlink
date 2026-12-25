@@ -1172,12 +1172,13 @@
   let terminalSyncError = $state("");
 
   let lastDealsSync = 0;
+  let lastDealsAccountId = "";
 
   async function syncTerminalState(accountId: string, isCurrent: () => boolean): Promise<void> {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     const options = { credentials: "same-origin" as const, signal: controller.signal };
-    const refreshDeals = Date.now() - lastDealsSync >= 60000;
+    const refreshDeals = lastDealsAccountId !== accountId || Date.now() - lastDealsSync >= 60000;
     try {
       const paths = refreshDeals ? ["orders", "risk", "deals"] : ["orders", "risk"];
       const responses = await Promise.all([
@@ -1202,6 +1203,7 @@
       if (dealPayload) {
         deals = dealPayload.results;
         lastDealsSync = Date.now();
+        lastDealsAccountId = accountId;
       }
       await loadPositions(accountId, controller.signal);
       if (isCurrent() && selectedAccountId === accountId && activePanel === "journal") {
