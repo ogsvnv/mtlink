@@ -499,7 +499,7 @@
     chartBarsMatchSelection ? bars.slice(-chartVisibleBarCount) : [],
   );
   const chartLivePrice = $derived.by(() => {
-    if (latestLiveQuote?.symbol !== selectedSymbol) return null;
+    if (marketStreamState !== "live" || latestLiveQuote?.symbol !== selectedSymbol) return null;
     const price = Number(latestLiveQuote.bid);
     return Number.isFinite(price) && price > 0 ? price : null;
   });
@@ -905,6 +905,7 @@
         let message: { type?: string; status?: string; data?: LiveQuote };
         try { message = JSON.parse(event.data); } catch { return; }
         if (message.type === "market.status") {
+          latestLiveQuote = null;
           if (message.status === "connected") {
             const recovering = marketStreamRetryAttempt > 0 || marketStreamNeedsSnapshot;
             marketStreamRetryAttempt = 0;
@@ -979,6 +980,7 @@
       socket.onclose = (event: CloseEvent) => {
         if (generation !== marketStreamGeneration) return;
         marketStreamSocket = null;
+        latestLiveQuote = null;
         if ([4401, 4404, 4406].includes(event.code)) { marketStreamState = "unavailable"; return; }
         marketStreamNeedsSnapshot = true;
         marketStreamState = "reconnecting";
