@@ -604,12 +604,12 @@ class MT5Gateway:
         normalizer = BrokerSymbolNormalizer(account.broker)
         positions = []
         for item in data.get("results", []):
-            instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
-            )
             side = item.get("side")
             if side not in (Position.Side.BUY, Position.Side.SELL):
                 raise GatewayUnavailable("MT5 returned an unknown position side.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments, normalizer
+            )
             position, _ = Position.objects.update_or_create(
                 account=account,
                 external_id=str(item["ticket"]),
@@ -693,12 +693,12 @@ class MT5Gateway:
             "sell_stop_limit": (Order.Side.SELL, Order.OrderType.STOP_LIMIT),
         }
         for item in data.get("results", []):
-            instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
-            )
             order_type = type_map.get(item.get("type"))
             if order_type is None:
                 raise GatewayUnavailable("MT5 returned an unknown pending order type.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments, normalizer
+            )
             side, kind = order_type
             order, _ = Order.objects.update_or_create(
                 account=account,
@@ -741,12 +741,12 @@ class MT5Gateway:
                 continue
 
             side = item.get("side")
-            instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
-            )
             entry_type = entry_map.get(item.get("entry"))
             if side not in (Deal.Side.BUY, Deal.Side.SELL) or entry_type is None:
                 raise GatewayUnavailable("MT5 returned an unknown deal side or type.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments, normalizer
+            )
             deal, _ = Deal.objects.update_or_create(
                 account=account,
                 external_id=str(item["ticket"]),
