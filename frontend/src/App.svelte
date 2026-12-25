@@ -21,6 +21,14 @@
   type ServiceStatus = "checking" | "online" | "error";
   type AccountStatus = "loading" | "ready" | "auth" | "error";
 
+  type BrokerServerOption = {
+    id: string;
+    name: string;
+    is_demo: boolean;
+    is_default: boolean;
+    tls_configured: boolean;
+  };
+
   type Broker = {
     id: string;
     slug: string;
@@ -28,6 +36,7 @@
     adapter_key: string;
     web_terminal_url: string;
     capabilities: Record<string, boolean>;
+    servers: BrokerServerOption[];
   };
 
   type Account = {
@@ -313,7 +322,12 @@
   let deleteAccountError = $state("");
   let creatingMT5 = $state(false);
   let connectingAccountId = $state("");
-  let mt5WebTerminalUrl = $state("");
+  let mt5Brokers = $state<Broker[]>([]);
+  let mt5BrokersLoading = $state(false);
+  let mt5BrokersLoaded = $state(false);
+  let mt5BrokersError = $state("");
+  let mt5BrokerInput = $state("");
+  let mt5ServerId = $state("");
   let mt5Login = $state("");
   let mt5Password = $state("");
   let accountMessage = $state("");
@@ -328,8 +342,28 @@
   let marketStreamNeedsSnapshot = false;
   let latestLiveQuote: LiveQuote | null = null;
 
+  function mt5BrokerOptionLabel(broker: Broker): string {
+    return `${broker.name} (${broker.slug})`;
+  }
+
   const availableBrokers = $derived(
     [...new Map(accounts.map((account) => [account.broker.slug, account.broker] as const)).values()],
+  );
+  const mt5BrokerOptions = $derived(
+    [...mt5Brokers.filter((broker) => broker.adapter_key === "mt5")].sort(
+      (left, right) => left.name.localeCompare(right.name, "ru")
+        || left.slug.localeCompare(right.slug, "ru"),
+    ),
+  );
+  const selectedMT5Broker = $derived(
+    mt5BrokerOptions.find(
+      (broker) => mt5BrokerOptionLabel(broker).toLocaleLowerCase("ru")
+        === mt5BrokerInput.trim().toLocaleLowerCase("ru"),
+    ),
+  );
+  const mt5ServerOptions = $derived(selectedMT5Broker?.servers ?? []);
+  const selectedMT5Server = $derived(
+    mt5ServerOptions.find((server) => server.id === mt5ServerId),
   );
   const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
   const selectedInstrument = $derived(
@@ -1726,10 +1760,38 @@
     }
   }
 
+  async function loadMT5Brokers(): Promise<void> {
+    if (mt5BrokersLoaded || mt5BrokersLoading) return;
+
+    mt5BrokersLoading = true;
+    mt5BrokersError = "";
+    try {
+      const response = await fetch("/api/v1/brokers/", {
+        credentials: "same-origin",
+      });
+      if (response.status === 401 || response.status === 403) {
+        accountStatus = "auth";
+        throw new Error("Сессия завершена. Войдите в платформу повторно.");
+      }
+      if (!response.ok) {
+        throw new Error(await describeFailedResponse(response, "списка брокеров"));
+      }
+      mt5Brokers = await response.json() as Broker[];
+      mt5BrokersLoaded = true;
+    } catch (error) {
+      mt5BrokersError = error instanceof Error
+        ? error.message
+        : "Не удалось загрузить список брокеров.";
+    } finally {
+      mt5BrokersLoading = false;
+    }
+  }
+
   function openMT5Form(): void {
     showMT5Form = !showMT5Form;
     accountError = "";
     accountMessage = "";
+    if (showMT5Form) void loadMT5Brokers();
   }
 
   function apiErrorMessage(payload: Record<string, unknown>, fallback: string): string {
@@ -1791,6 +1853,11 @@
   }
 
   async function createMT5Account(): Promise<void> {
+    if (!selectedMT5Broker || !selectedMT5Server?.tls_configured) {
+      accountError = "Выберите брокера и торговый сервер с настроенным TLS Server Name (SNI).";
+      return;
+    }
+
     creatingMT5 = true;
     accountError = "";
     accountMessage = "";
@@ -1808,7 +1875,8 @@
           "X-CSRFToken": csrfToken,
         },
         body: JSON.stringify({
-          web_terminal_url: mt5WebTerminalUrl.trim(),
+          broker_id: selectedMT5Broker.id,
+          server_id: selectedMT5Server.id,
           credentials: {
             login: mt5Login.trim(),
             password: mt5Password,
@@ -1829,7 +1897,8 @@
       showMT5Form = false;
       selectedAccountId = accountId;
       mt5Password = "";
-      mt5WebTerminalUrl = "";
+      mt5BrokerInput = "";
+      mt5ServerId = "";
       accountMessage = "Счёт сохранён. Проверяю подключение к торговому серверу MT5…";
       await testMT5Connection(accountId);
     } catch (error) {
@@ -2033,21 +2102,59 @@
           <div class="mt5-form-heading">
             <div>
               <strong>Подключение торгового счёта MT5</strong>
-              <p>Укажите адрес веб-терминала брокера и данные торгового счёта.</p>
+              <p>Выберите брокера и торговый сервер, затем укажите данные счёта.</p>
             </div>
           </div>
           <div class="mt5-form-grid">
-            <label class="filter-field mt5-server-field">
-              <span>Адрес веб-терминала</span>
-              <input
-                bind:value={mt5WebTerminalUrl}
-                type="url"
-                maxlength="500"
-                autocomplete="url"
-                placeholder="https://gerchik.co/ru/mt5web"
-                required
-              />
-            </label>
+            {#if mt5BrokersLoading}
+              <p class="form-note">Загрузка списка брокеров…</p>
+            {:else if mt5BrokersError}
+              <div class="mt5-server-field">
+                <p class="inline-error">{mt5BrokersError}</p>
+                <button class="secondary-button" type="button" onclick={() => void loadMT5Brokers()}>Повторить загрузку</button>
+              </div>
+            {:else if mt5BrokerOptions.length === 0}
+              <p class="inline-error mt5-server-field">Нет активных MT5-брокеров. Добавление и настройка брокеров выполняются администратором.</p>
+            {:else}
+              <label class="filter-field mt5-server-field">
+                <span>Брокер</span>
+                <input
+                  bind:value={mt5BrokerInput}
+                  list="mt5-broker-options"
+                  autocomplete="off"
+                  placeholder="Начните вводить название брокера"
+                  oninput={() => (mt5ServerId = "")}
+                  required
+                />
+                <datalist id="mt5-broker-options">
+                  {#each mt5BrokerOptions as broker (broker.id)}
+                    <option value={mt5BrokerOptionLabel(broker)}></option>
+                  {/each}
+                </datalist>
+              </label>
+              {#if selectedMT5Broker}
+                <label class="filter-field mt5-server-field">
+                  <span>Торговый сервер</span>
+                  <select bind:value={mt5ServerId} required>
+                    <option value="">Выберите сервер</option>
+                    {#each mt5ServerOptions as server (server.id)}
+                      <option value={server.id} disabled={!server.tls_configured}>
+                        {server.name} · {server.is_demo ? "Demo" : "Real"}{server.is_default ? " · по умолчанию" : ""}{server.tls_configured ? "" : " · SNI не настроен"}
+                      </option>
+                    {/each}
+                  </select>
+                </label>
+                {#if mt5ServerOptions.length === 0}
+                  <p class="inline-error mt5-server-field">У этого брокера нет активных торговых серверов. Обратитесь к администратору.</p>
+                {:else if !mt5ServerOptions.some((server) => server.tls_configured)}
+                  <p class="inline-error mt5-server-field">Для серверов этого брокера не настроен TLS Server Name (SNI). Администратор должен заполнить его в Django Admin → Brokers → Servers.</p>
+                {:else}
+                  <p class="form-note mt5-server-field">Серверы без настроенного SNI недоступны для выбора. Среда Demo/Real определяется настройкой сервера.</p>
+                {/if}
+              {:else if mt5BrokerInput.trim()}
+                <p class="form-note mt5-server-field">Выберите брокера из списка существующих MT5-интеграций.</p>
+              {/if}
+            {/if}
             <label class="filter-field">
               <span>Логин счёта MT5</span>
               <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="username" required />
@@ -2057,9 +2164,9 @@
               <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
             </label>
           </div>
-          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Адрес веб-терминала помогает определить брокера и торговый сервер; соединение устанавливается напрямую с MT5. Пароль шифруется сервером и не отображается повторно. Торговля включается отдельно после проверки соединения.</p>
+          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Пароль шифруется сервером и не отображается повторно. После проверки соединения торговля остаётся выключенной до отдельного разрешения.</p>
           <div class="button-row mt5-actions">
-            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5WebTerminalUrl.trim()}>
+            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !selectedMT5Broker || !selectedMT5Server?.tls_configured}>
               {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
             </button>
             <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
@@ -2133,21 +2240,59 @@
           <div class="mt5-form-heading">
             <div>
               <strong>Подключение торгового счёта MT5</strong>
-              <p>Укажите адрес веб-терминала брокера и данные торгового счёта.</p>
+              <p>Выберите брокера и торговый сервер, затем укажите данные счёта.</p>
             </div>
           </div>
           <div class="mt5-form-grid">
-            <label class="filter-field mt5-server-field">
-              <span>Адрес веб-терминала</span>
-              <input
-                bind:value={mt5WebTerminalUrl}
-                type="url"
-                maxlength="500"
-                autocomplete="url"
-                placeholder="https://gerchik.co/ru/mt5web"
-                required
-              />
-            </label>
+            {#if mt5BrokersLoading}
+              <p class="form-note">Загрузка списка брокеров…</p>
+            {:else if mt5BrokersError}
+              <div class="mt5-server-field">
+                <p class="inline-error">{mt5BrokersError}</p>
+                <button class="secondary-button" type="button" onclick={() => void loadMT5Brokers()}>Повторить загрузку</button>
+              </div>
+            {:else if mt5BrokerOptions.length === 0}
+              <p class="inline-error mt5-server-field">Нет активных MT5-брокеров. Добавление и настройка брокеров выполняются администратором.</p>
+            {:else}
+              <label class="filter-field mt5-server-field">
+                <span>Брокер</span>
+                <input
+                  bind:value={mt5BrokerInput}
+                  list="mt5-broker-options"
+                  autocomplete="off"
+                  placeholder="Начните вводить название брокера"
+                  oninput={() => (mt5ServerId = "")}
+                  required
+                />
+                <datalist id="mt5-broker-options">
+                  {#each mt5BrokerOptions as broker (broker.id)}
+                    <option value={mt5BrokerOptionLabel(broker)}></option>
+                  {/each}
+                </datalist>
+              </label>
+              {#if selectedMT5Broker}
+                <label class="filter-field mt5-server-field">
+                  <span>Торговый сервер</span>
+                  <select bind:value={mt5ServerId} required>
+                    <option value="">Выберите сервер</option>
+                    {#each mt5ServerOptions as server (server.id)}
+                      <option value={server.id} disabled={!server.tls_configured}>
+                        {server.name} · {server.is_demo ? "Demo" : "Real"}{server.is_default ? " · по умолчанию" : ""}{server.tls_configured ? "" : " · SNI не настроен"}
+                      </option>
+                    {/each}
+                  </select>
+                </label>
+                {#if mt5ServerOptions.length === 0}
+                  <p class="inline-error mt5-server-field">У этого брокера нет активных торговых серверов. Обратитесь к администратору.</p>
+                {:else if !mt5ServerOptions.some((server) => server.tls_configured)}
+                  <p class="inline-error mt5-server-field">Для серверов этого брокера не настроен TLS Server Name (SNI). Администратор должен заполнить его в Django Admin → Brokers → Servers.</p>
+                {:else}
+                  <p class="form-note mt5-server-field">Серверы без настроенного SNI недоступны для выбора. Среда Demo/Real определяется настройкой сервера.</p>
+                {/if}
+              {:else if mt5BrokerInput.trim()}
+                <p class="form-note mt5-server-field">Выберите брокера из списка существующих MT5-интеграций.</p>
+              {/if}
+            {/if}
             <label class="filter-field">
               <span>Логин счёта MT5</span>
               <input bind:value={mt5Login} inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="username" required />
@@ -2157,9 +2302,9 @@
               <input bind:value={mt5Password} type="password" maxlength="256" autocomplete="new-password" required />
             </label>
           </div>
-          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Адрес веб-терминала помогает определить брокера и торговый сервер; соединение устанавливается напрямую с MT5. Пароль шифруется сервером и не отображается повторно. Торговля включается отдельно после проверки соединения.</p>
+          <p class="form-note">Используется основной пароль MT5 с торговыми полномочиями. Пароль шифруется сервером и не отображается повторно. После проверки соединения торговля остаётся выключенной до отдельного разрешения.</p>
           <div class="button-row mt5-actions">
-            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !mt5WebTerminalUrl.trim()}>
+            <button class="primary-button" type="submit" disabled={creatingMT5 || !mt5Password || !mt5Login.trim() || !selectedMT5Broker || !selectedMT5Server?.tls_configured}>
               {creatingMT5 ? "Подключение…" : "Сохранить и проверить"}
             </button>
             <button class="secondary-button" type="button" onclick={() => (showMT5Form = false)} disabled={creatingMT5}>
