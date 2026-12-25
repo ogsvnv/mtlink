@@ -8,7 +8,7 @@ func TestPositionProfitsRevaluesMatchingPositionsFromStreamedQuote(t *testing.T)
 	client := &Client{
 		account:             Account{Currency: "USD"},
 		hasPositionSnapshot: true,
-		positionSnapshot:    map[int64]Position{
+		positionSnapshot: map[int64]Position{
 			1001: {Ticket: 1001, Symbol: "EURUSD", Type: TypeBuy, Volume: 0.1, Price: 1.1, Profit: 7},
 			1002: {Ticket: 1002, Symbol: "EURUSD", Type: TypeSell, Volume: 0.1, Price: 1.2, Profit: 8},
 			1003: {Ticket: 1003, Symbol: "USDJPY", Type: TypeBuy, Volume: 0.1, Price: 150, Profit: 9},
@@ -50,7 +50,7 @@ func TestPositionProfitsKeepsServerValueWhenCurrencyCannotBeConverted(t *testing
 	client := &Client{
 		account:             Account{Currency: "USD"},
 		hasPositionSnapshot: true,
-		positionSnapshot:    map[int64]Position{
+		positionSnapshot: map[int64]Position{
 			1001: {Ticket: 1001, Symbol: "USDJPY", Type: TypeBuy, Volume: 0.1, Price: 150, Profit: 12},
 		},
 		symbols: map[string]*Symbol{
