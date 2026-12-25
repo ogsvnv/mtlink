@@ -111,6 +111,10 @@ class MarketBarsView(APIView):
                 }
             )
 
+        aligned_end = datetime.fromtimestamp(
+            ceil(end.timestamp() / interval_seconds) * interval_seconds,
+            tz=datetime_timezone.utc,
+        )
         feed = get_market_data_feed(account)
         cached = get_cached_market_bars(
             account=account,
@@ -148,7 +152,7 @@ class MarketBarsView(APIView):
                     feed=feed,
                     timeframe=query["timeframe"],
                     start=aligned_start,
-                    end=end,
+                    end=aligned_end,
                     bars=bars,
                     source=gateway.source,
                     synthetic=gateway.capabilities.synthetic_data,

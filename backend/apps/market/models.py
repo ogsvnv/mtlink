@@ -316,6 +316,7 @@ class MarketBarCacheState(UUIDTimeStampedModel):
             models.Index(
                 fields=(
                     "account",
+                    "feed",
                     "instrument",
                     "timeframe",
                     "coverage_start",

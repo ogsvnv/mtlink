@@ -147,6 +147,17 @@ class MarketBarsApiTests(TestCase):
         self.assertEqual(first.data["results"], second.data["results"])
         self.assertTrue(second.data["cached"])
 
+    def test_moving_end_within_same_candle_reuses_cache(self):
+        first = self.get_bars(to=(self.start + timedelta(minutes=12)).isoformat())
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            second = self.get_bars(
+                to=(self.start + timedelta(minutes=13)).isoformat()
+            )
+
+        self.assertEqual(first.data["results"], second.data["results"])
+        self.assertTrue(second.data["cached"])
+        get_gateway.assert_not_called()
+
     def test_partial_candle_is_preserved_on_cache_hit(self):
         start = self.start + timedelta(minutes=1)
         end = self.start + timedelta(minutes=4)
