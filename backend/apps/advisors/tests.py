@@ -59,15 +59,12 @@ class AdvisorLibraryApiTests(TestCase):
         self.assertEqual(response.json()["version"], "1.2.0")
         self.assertEqual(script.size_bytes, len(script.code.encode("utf-8")))
 
-    def test_sdk_version_is_used_when_advisor_version_is_omitted(self):
-        source = VALID_ADVISOR_SOURCE.replace(
-            'VERSION = "1.2.0"\n',
-            "",
-        )
+    def test_rejects_missing_developer_version(self):
+        source = VALID_ADVISOR_SOURCE.replace('VERSION = "1.2.0"\n', "")
         response = self.create_script(code=source)
 
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()["version"], "0.1")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("VERSION", response.json()["code"][0])
 
     def test_identical_source_reuses_library_entry(self):
         first = self.create_script()
