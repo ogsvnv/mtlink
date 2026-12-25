@@ -305,6 +305,7 @@
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
+  let barsContext = $state<{ accountId: string; symbol: string; timeframe: string } | null>(null);
   let riskProfile = $state<RiskProfile | null>(null);
   let tradeVolume = $state("0.10");
   let tradeStopLoss = $state("");
@@ -488,7 +489,14 @@
       (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / (CHART_BASE_BAR_SPACING * chartScale),
     ),
   ));
-  const chartVisibleBars = $derived(bars.slice(-chartVisibleBarCount));
+  const chartBarsMatchSelection = $derived(
+    barsContext?.accountId === selectedAccountId
+    && barsContext.symbol === selectedSymbol
+    && barsContext.timeframe === timeframe,
+  );
+  const chartVisibleBars = $derived(
+    chartBarsMatchSelection ? bars.slice(-chartVisibleBarCount) : [],
+  );
   const chartLivePrice = $derived.by(() => {
     if (latestLiveQuote?.symbol !== selectedSymbol) return null;
     const price = Number(latestLiveQuote.bid);
@@ -538,7 +546,7 @@
   });
 
   const chartPriceTicks = $derived.by((): ChartPriceTick[] => {
-    if (!bars.length) return [];
+    if (!chartVisibleBars.length) return [];
 
     const { minimum, maximum, step, digits } = chartPriceScale;
     const ticks: ChartPriceTick[] = [];
@@ -755,6 +763,7 @@
     marketError = "";
     if (!symbol) {
       bars = [];
+      barsContext = null;
       barsSource = "";
       barsUpdatedAt = "";
       return;
@@ -782,13 +791,15 @@
       }
 
       bars = payload.results as Bar[];
+      barsContext = { accountId, symbol, timeframe: selectedTimeframe };
       barsSource = payload.source as string;
       barsSynthetic = Boolean(payload.synthetic);
       barsUpdatedAt = payload.updated_at as string;
-      if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
+      if (latestLiveQuote?.symbol === symbol) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
       if (!isCurrentRequest()) return;
       bars = [];
+      barsContext = null;
       barsSource = "";
       marketError = error instanceof Error
         ? error.message
@@ -814,7 +825,14 @@
   }
 
   function applyLiveQuoteToBars(quote: LiveQuote): void {
-    if (barsSynthetic || bars.length === 0 || endDate < new Date().toISOString().slice(0, 10)) {
+    if (
+      barsContext?.accountId !== selectedAccountId
+      || barsContext.symbol !== selectedSymbol
+      || barsContext.timeframe !== timeframe
+      || barsSynthetic
+      || bars.length === 0
+      || endDate < new Date().toISOString().slice(0, 10)
+    ) {
       return;
     }
 
@@ -1074,6 +1092,7 @@
           activeChartId = "";
           selectedSymbol = "";
           bars = [];
+          barsContext = null;
           barsSource = "";
           latestLiveQuote = null;
         }
@@ -1228,6 +1247,7 @@
       orders = [];
       deals = [];
       bars = [];
+      barsContext = null;
       riskProfile = null;
       quoteUpdatedAt = "";
       barsSource = "";
@@ -1563,6 +1583,7 @@
     orders = [];
     deals = [];
     bars = [];
+    barsContext = null;
     riskProfile = null;
     journalRequestVersion += 1;
     journalEvents = [];
@@ -1619,6 +1640,7 @@
         orders = [];
         deals = [];
         bars = [];
+        barsContext = null;
         riskProfile = null;
         selectedAccountId = "";
       }
