@@ -182,7 +182,7 @@ class MarketBarsApiTests(TestCase):
             instrument__symbol="EURUSD",
             timeframe="M5",
         )
-        state.refreshed_at = timezone.now() - timedelta(days=2)
+        state.refreshed_at = datetime.now(timezone.utc) - timedelta(days=2)
         state.save(update_fields=("refreshed_at", "updated_at"))
 
         response = self.get_bars()

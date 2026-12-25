@@ -242,7 +242,7 @@ class MarketBar(UUIDTimeStampedModel):
             ),
             models.CheckConstraint(
                 condition=Q(high__gte=F("open")) & Q(high__gte=F("close")),
-                name="market_bar_high_lte_prices",
+                name="market_bar_high_gte_prices",
             ),
             models.CheckConstraint(
                 condition=Q(volume__gte=0),

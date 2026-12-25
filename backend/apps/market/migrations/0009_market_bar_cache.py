@@ -81,7 +81,7 @@ class Migration(migrations.Migration):
                     models.Q(("high__gte", models.F("open")))
                     & models.Q(("high__gte", models.F("close")))
                 ),
-                name="market_bar_high_lte_prices",
+                name="market_bar_high_gte_prices",
             ),
         ),
         migrations.AddConstraint(
