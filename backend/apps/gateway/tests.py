@@ -454,6 +454,14 @@ class MT5GatewayTests(TestCase):
             self.account.deals.filter(external_id="3000").exists()
         )
 
+    def test_position_sync_logs_received_and_synchronized_counts(self):
+        with self.assertLogs("apps.gateway.mt5", level="INFO") as logs:
+            positions = self.gateway.list_positions(self.account)
+
+        self.assertTrue(positions)
+        self.assertTrue(any("MT5 positions received:" in line for line in logs.output))
+        self.assertTrue(any("MT5 positions synchronized:" in line for line in logs.output))
+
     def test_position_sync_creates_instrument_when_symbol_catalog_is_empty(self):
         def adapter_response_without_symbols(path, params=None):
             if path.endswith("/symbols"):
