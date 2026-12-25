@@ -14,7 +14,7 @@
   };
   const CHART_PLOT_LEFT = 16;
   const CHART_PLOT_RIGHT = 988;
-  const CHART_PLOT_TOP = 18;
+  const CHART_PLOT_TOP = 31;
   const CHART_PLOT_BOTTOM = 238;
   const CHART_BASE_BAR_SPACING = 6;
 
@@ -305,6 +305,7 @@
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
+  let barsContext = $state<{ accountId: string; symbol: string; timeframe: string } | null>(null);
   let riskProfile = $state<RiskProfile | null>(null);
   let tradeVolume = $state("0.10");
   let tradeStopLoss = $state("");
@@ -488,11 +489,31 @@
       (CHART_PLOT_RIGHT - CHART_PLOT_LEFT) / (CHART_BASE_BAR_SPACING * chartScale),
     ),
   ));
-  const chartVisibleBars = $derived(bars.slice(-chartVisibleBarCount));
+  const chartBarsMatchSelection = $derived(
+    barsContext !== null
+    && barsContext.accountId === selectedAccountId
+    && barsContext.symbol === selectedSymbol
+    && barsContext.timeframe === timeframe,
+  );
+  const chartVisibleBars = $derived(
+    chartBarsMatchSelection ? bars.slice(-chartVisibleBarCount) : [],
+  );
   const chartLivePrice = $derived.by(() => {
     if (latestLiveQuote?.symbol !== selectedSymbol) return null;
     const price = Number(latestLiveQuote.bid);
     return Number.isFinite(price) && price > 0 ? price : null;
+  });
+  const chartLastBar = $derived(
+    chartVisibleBars[chartVisibleBars.length - 1] ?? null,
+  );
+  const chartOHLC = $derived.by(() => {
+    if (!chartLastBar || chartLivePrice === null) return null;
+    return {
+      open: formatChartPrice(chartLastBar.open),
+      high: formatChartPrice(chartLastBar.high),
+      low: formatChartPrice(chartLastBar.low),
+      close: formatChartPrice(chartLastBar.close),
+    };
   });
 
   const chartPriceScale = $derived.by(() => {
@@ -526,7 +547,7 @@
   });
 
   const chartPriceTicks = $derived.by((): ChartPriceTick[] => {
-    if (!bars.length) return [];
+    if (!chartVisibleBars.length) return [];
 
     const { minimum, maximum, step, digits } = chartPriceScale;
     const ticks: ChartPriceTick[] = [];
@@ -625,6 +646,13 @@
       })
       .join(" "),
   );
+
+  function formatChartPrice(value: string): string {
+    const normalized = value.trim();
+    if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) return "—";
+    if (!normalized.includes(".")) return normalized;
+    return normalized.replace(/0+$/, "").replace(/\.$/, "");
+  }
 
   function getStatusClass(status: ServiceStatus): string {
     if (status === "online") return "online";
@@ -736,6 +764,7 @@
     marketError = "";
     if (!symbol) {
       bars = [];
+      barsContext = null;
       barsSource = "";
       barsUpdatedAt = "";
       return;
@@ -763,13 +792,15 @@
       }
 
       bars = payload.results as Bar[];
+      barsContext = { accountId, symbol, timeframe: selectedTimeframe };
       barsSource = payload.source as string;
       barsSynthetic = Boolean(payload.synthetic);
       barsUpdatedAt = payload.updated_at as string;
-      if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
+      if (latestLiveQuote?.symbol === symbol) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
       if (!isCurrentRequest()) return;
       bars = [];
+      barsContext = null;
       barsSource = "";
       marketError = error instanceof Error
         ? error.message
@@ -795,7 +826,15 @@
   }
 
   function applyLiveQuoteToBars(quote: LiveQuote): void {
-    if (barsSynthetic || bars.length === 0 || endDate < new Date().toISOString().slice(0, 10)) {
+    if (
+      barsContext === null
+      || barsContext.accountId !== selectedAccountId
+      || barsContext.symbol !== selectedSymbol
+      || barsContext.timeframe !== timeframe
+      || barsSynthetic
+      || bars.length === 0
+      || endDate < new Date().toISOString().slice(0, 10)
+    ) {
       return;
     }
 
@@ -1055,6 +1094,7 @@
           activeChartId = "";
           selectedSymbol = "";
           bars = [];
+          barsContext = null;
           barsSource = "";
           latestLiveQuote = null;
         }
@@ -1209,6 +1249,7 @@
       orders = [];
       deals = [];
       bars = [];
+      barsContext = null;
       riskProfile = null;
       quoteUpdatedAt = "";
       barsSource = "";
@@ -1544,6 +1585,7 @@
     orders = [];
     deals = [];
     bars = [];
+    barsContext = null;
     riskProfile = null;
     journalRequestVersion += 1;
     journalEvents = [];
@@ -1600,6 +1642,7 @@
         orders = [];
         deals = [];
         bars = [];
+        barsContext = null;
         riskProfile = null;
         selectedAccountId = "";
       }
@@ -3193,6 +3236,14 @@
               <div class="chart-empty">Нет данных для выбранного инструмента и периода.</div>
             {:else}
               <div class="chart-layout">
+                {#if chartOHLC}
+                  <div class="chart-ohlc-values" aria-label="OHLC последней свечи">
+                    <span><strong>O</strong> {chartOHLC.open}</span>
+                    <span><strong>H</strong> {chartOHLC.high}</span>
+                    <span><strong>L</strong> {chartOHLC.low}</span>
+                    <span><strong>C</strong> {chartOHLC.close}</span>
+                  </div>
+                {/if}
                 <div class="chart-scroll">
                   <svg class="candlestick-chart" style="width: 100%" viewBox="0 0 1000 300" preserveAspectRatio="none" role="img" aria-label={"График " + selectedSymbol + " " + timeframe}>
                     {#each chartPriceTicks as tick}
