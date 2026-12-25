@@ -585,7 +585,9 @@ class MT5Gateway:
             symbol = str(item.get("symbol") or "").strip()
             side = item.get("side")
             if not symbol or len(symbol) > 32:
-                raise GatewayUnavailable("MT5 returned a position with an invalid instrument symbol.")
+                raise GatewayUnavailable(
+                    "MT5 returned a position with an invalid instrument symbol."
+                )
             if side not in (Position.Side.BUY, Position.Side.SELL):
                 raise GatewayUnavailable("MT5 returned an unknown position side.")
 
