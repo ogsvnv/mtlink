@@ -449,6 +449,27 @@ class MT5GatewayTests(TestCase):
             self.account.deals.filter(external_id="3000").exists()
         )
 
+    def test_position_sync_creates_instrument_when_symbol_catalog_is_empty(self):
+        def adapter_response_without_symbols(path, params=None):
+            if path.endswith("/symbols"):
+                return {"results": []}
+            return self.adapter_response(path, params)
+
+        self.gateway.client.get.side_effect = adapter_response_without_symbols
+
+        positions = self.gateway.list_positions(self.account)
+
+        self.assertEqual(len(positions), 1)
+        self.assertEqual(positions[0].instrument.symbol, "EURUSD")
+        self.assertEqual(positions[0].status, Position.Status.OPEN)
+        self.assertTrue(
+            TradingInstrument.objects.filter(
+                broker=self.broker,
+                symbol="EURUSD",
+                display_name="EURUSD",
+            ).exists()
+        )
+
     def test_position_sync_keeps_missing_position_unconfirmed_without_exit_deal(self):
         instrument = TradingInstrument.objects.create(
             broker=self.broker,
