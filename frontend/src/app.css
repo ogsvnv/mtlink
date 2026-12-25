@@ -326,8 +326,11 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .data-table .symbol-cell { color: #78ddbf; font-weight: 700; }
 .table-empty { padding: 23px !important; color: #75869e !important; text-align: center; }
 .direction { font-size: 9px; font-weight: 650; }
-.direction.buy, .positive-value { color: #6bd6b5; }
-.direction.sell, .negative-value { color: #e58d92; }
+.direction.buy { color: #6bd6b5; }
+.direction.sell { color: #e58d92; }
+/* Селектор специфичнее .quote-table td, иначе базовый цвет таблицы перебивает цвет прибыли. */
+.quote-table td.positive-value { color: #6bd6b5; }
+.quote-table td.negative-value { color: #e58d92; }
 .positive-value, .negative-value { font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) {
   .filter-panel { grid-template-columns: repeat(2,minmax(0,1fr)); }
