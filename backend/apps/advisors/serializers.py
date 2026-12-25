@@ -37,14 +37,18 @@ class AdvisorScriptCreateSerializer(serializers.Serializer):
     def validate_code(self, value):
         encoded = value.encode("utf-8")
         if not encoded.strip():
-            raise serializers.ValidationError("Код советника не должен быть пустым.")
+            raise serializers.ValidationError(
+                "Код советника не должен быть пустым."
+            )
         if len(encoded) > MAX_ADVISOR_CODE_SIZE:
             raise serializers.ValidationError(
                 f"Размер кода не должен превышать "
                 f"{MAX_ADVISOR_CODE_SIZE // 1024} КиБ."
             )
         if "\x00" in value:
-            raise serializers.ValidationError("Код содержит недопустимый нулевой символ.")
+            raise serializers.ValidationError(
+                "Код содержит недопустимый нулевой символ."
+            )
         try:
             ast.parse(value, filename="<advisor>", mode="exec")
         except (SyntaxError, ValueError, RecursionError) as error:
