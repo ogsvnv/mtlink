@@ -205,7 +205,7 @@ class MarketBarsApiTests(TestCase):
             }
         )
         self.assertEqual(first_candle.status_code, 200)
-        self.assertFalse(first_candle.data["cached"])
+        self.assertTrue(first_candle.data["cached"])
         old_state.refresh_from_db()
         self.assertEqual(old_state.refreshed_at, expired_at)
 
@@ -286,25 +286,25 @@ class MarketBarsApiTests(TestCase):
         self.assertTrue(second.data["cached"])
         get_gateway.assert_not_called()
 
-    def test_expired_historical_cache_is_refreshed(self):
+    def test_historical_cache_does_not_expire(self):
         self.get_bars()
         state = MarketBarCacheState.objects.get(
             account=self.account,
             instrument__symbol="EURUSD",
             timeframe="M5",
         )
-        state.refreshed_at = datetime.now(timezone.utc) - timedelta(days=2)
+        expired_at = datetime.now(timezone.utc) - timedelta(days=2)
+        state.refreshed_at = expired_at
         state.save(update_fields=("refreshed_at", "updated_at"))
 
-        response = self.get_bars()
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            response = self.get_bars()
 
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(response.data["cached"])
+        self.assertTrue(response.data["cached"])
         state.refresh_from_db()
-        self.assertGreater(
-            state.refreshed_at,
-            datetime.now(timezone.utc) - timedelta(minutes=1),
-        )
+        self.assertEqual(state.refreshed_at, expired_at)
+        get_gateway.assert_not_called()
 
     def test_user_cannot_read_bars_for_another_users_account(self):
         other_account, _ = create_demo_account(self.other_user)

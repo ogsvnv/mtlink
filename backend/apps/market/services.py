@@ -11,7 +11,6 @@ from apps.market.models import MarketBar, MarketBarCacheState, MarketDataFeed
 
 
 LIVE_BAR_CACHE_TTL = timedelta(seconds=15)
-HISTORICAL_BAR_CACHE_TTL = timedelta(days=1)
 
 
 def get_market_data_feed(account):
@@ -77,21 +76,17 @@ def get_cached_market_bars(
         tz=datetime_timezone.utc,
     )
     includes_current_bar = start <= current_bucket < end
-    ttl = (
-        LIVE_BAR_CACHE_TTL
-        if includes_current_bar
-        else HISTORICAL_BAR_CACHE_TTL
-    )
-
-    state = MarketBarCacheState.objects.filter(
+    states = MarketBarCacheState.objects.filter(
         account=account,
         instrument=instrument,
         feed=feed,
         timeframe=timeframe,
         coverage_start__lte=start,
         coverage_end__gte=end,
-        refreshed_at__gte=now - ttl,
-    ).order_by("-refreshed_at").first()
+    )
+    if includes_current_bar:
+        states = states.filter(refreshed_at__gte=now - LIVE_BAR_CACHE_TTL)
+    state = states.order_by("-refreshed_at").first()
     if state is None:
         return None
 
