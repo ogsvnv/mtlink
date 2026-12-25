@@ -1560,6 +1560,11 @@
       input.value = "";
       return;
     }
+    if (file.size > 256 * 1024) {
+      advisorLibraryError = "Размер кода не должен превышать 256 КиБ.";
+      input.value = "";
+      return;
+    }
 
     advisorLibrarySaving = true;
     try {
