@@ -278,6 +278,7 @@
   });
   let settingsLoading = $state(false);
   let settingsSaving = $state(false);
+  let marketWatchVisibilitySaving = $state(false);
   let settingsError = $state("");
   let settingsMessage = $state("");
   let authUsername = $state("");
@@ -1410,6 +1411,52 @@
       settingsError = "Не удалось загрузить настройки. Повторите попытку.";
     } finally {
       settingsLoading = false;
+    }
+  }
+
+  async function toggleMarketWatchVisibility(): Promise<void> {
+    if (marketWatchVisibilitySaving) return;
+
+    const previousVisibility = showMarketWatch;
+    const nextVisibility = !previousVisibility;
+    marketWatchVisibilitySaving = true;
+    showMarketWatch = nextVisibility;
+    userPreferences = { ...userPreferences, show_market_watch: nextVisibility };
+    persistTerminalPreferences();
+
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch("/api/v1/auth/preferences/", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({ show_market_watch: nextVisibility }),
+      });
+      if (response.status === 401) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      userPreferences = (await response.json()) as UserPreferences;
+      showMarketWatch = userPreferences.show_market_watch;
+      persistTerminalPreferences();
+      terminalSyncError = "";
+    } catch {
+      showMarketWatch = previousVisibility;
+      userPreferences = {
+        ...userPreferences,
+        show_market_watch: previousVisibility,
+      };
+      persistTerminalPreferences();
+      terminalSyncError = "Не удалось сохранить видимость Market Watch.";
+    } finally {
+      marketWatchVisibilitySaving = false;
     }
   }
 
@@ -3287,7 +3334,13 @@
           <button class:active={activePanel === "history"} onclick={() => setActivePanel("history")}>History</button>
           <button class:active={activePanel === "journal"} onclick={() => setActivePanel("journal")}>Journal</button>
           <button class:active={activePanel === "advisor"} onclick={() => setActivePanel("advisor")}>Advisor</button>
-          <button class="dock-market-toggle" onclick={() => { showMarketWatch = !showMarketWatch; persistTerminalPreferences(); }}>{showMarketWatch ? "Скрыть Market Watch" : "Показать Market Watch"}</button>
+          <button
+            class="dock-market-toggle"
+            onclick={toggleMarketWatchVisibility}
+            disabled={marketWatchVisibilitySaving}
+          >
+            {marketWatchVisibilitySaving ? "Сохранение…" : showMarketWatch ? "Скрыть Market Watch" : "Показать Market Watch"}
+          </button>
         </nav>
         <div class="terminal-dock-content">
           {#if activePanel === "trade"}
