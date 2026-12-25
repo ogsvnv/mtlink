@@ -608,6 +608,16 @@
     return `${label}: HTTP ${response.status}${detail ? ` — ${detail}` : ""}`;
   }
 
+  function formatDecimal(value: string | null | undefined, maximumFractionDigits: number): string {
+    if (value === null || value === undefined || value === "") return "—";
+    const number = Number(value);
+    if (!Number.isFinite(number)) return value;
+    return new Intl.NumberFormat("ru-RU", {
+      useGrouping: false,
+      maximumFractionDigits,
+    }).format(number);
+  }
+
   function formatMoney(value: string | null | undefined, currency = "USD"): string {
     if (value === null || value === undefined) return "—";
     return new Intl.NumberFormat("ru-RU", {
@@ -2975,15 +2985,16 @@
         <div class="quote-table-wrap">
           <table class="quote-table data-table">
             <thead>
-              <tr><th>Инструмент</th><th>Направление</th><th>Объём</th><th>Цена входа</th><th>Stop Loss</th><th>Take Profit</th><th>Прибыль</th><th>Открыта</th><th>Действие</th></tr>
+              <tr><th>Ticket</th><th>Инструмент</th><th>Направление</th><th>Лот</th><th>Цена входа</th><th>Stop Loss</th><th>Take Profit</th><th>Прибыль</th><th>Открыта</th><th>Действие</th></tr>
             </thead>
             <tbody>
               {#each filteredPositions as position (position.id)}
                 <tr class:position-unconfirmed={position.status === "unknown"}>
+                  <td class="numeric-cell">{position.external_id}</td>
                   <td class="symbol-cell">{position.symbol}</td>
                   <td><span class={position.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(position.side)}</span></td>
-                  <td>{position.volume}</td>
-                  <td>{position.open_price}</td>
+                  <td class="numeric-cell">{formatDecimal(position.volume, 8)}</td>
+                  <td class="numeric-cell">{formatDecimal(position.open_price, 10)}</td>
                   <td>{position.stop_loss ?? "—"}</td>
                   <td>{position.take_profit ?? "—"}</td>
                   <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
@@ -3010,7 +3021,7 @@
                   </td>
                 </tr>
               {:else}
-                <tr><td colspan="9" class="table-empty">Открытых позиций нет</td></tr>
+                <tr><td colspan="10" class="table-empty">Открытых позиций нет</td></tr>
               {/each}
             </tbody>
           </table>
