@@ -543,6 +543,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .chart-zoom span { min-width: 38px; color: #7f90a8; font-size: 9px; text-align: center; }
 .advisor-soon { min-height: 32px; font-size: 9px; white-space: nowrap; }
 .terminal-chart-card { display: flex; min-height: 300px; flex: 1 1 auto; margin: 5px -17px -12px; padding: 0; border: 0; background: #0d1728; }
+.terminal-chart-card .chart-empty { flex: 1; min-height: 300px; }
 .terminal-chart-card .chart-layout { height: 100%; }
 .terminal-chart-card .chart-scroll { min-height: 300px; }
 .terminal-chart-card .candlestick-chart { max-width: none; }
