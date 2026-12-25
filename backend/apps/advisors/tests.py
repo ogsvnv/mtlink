@@ -147,6 +147,26 @@ class AdvisorLibraryApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("SDK_VERSION", response.json()["code"][0])
 
+    def test_rejects_invalid_unicode_in_advisor_name(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            'NAME = "SMA crossover"',
+            r'NAME = "\\ud800"',
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("NAME", response.json()["code"][0])
+
+    def test_rejects_invalid_unicode_in_developer_version(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            'VERSION = "1.2.0"',
+            r'VERSION = "\\ud800"',
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("VERSION", response.json()["code"][0])
+
     def test_rejects_unsupported_sdk_version(self):
         source = VALID_ADVISOR_SOURCE.replace(
             'SDK_VERSION = "0.1"',
