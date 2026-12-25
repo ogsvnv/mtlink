@@ -490,7 +490,8 @@
     ),
   ));
   const chartBarsMatchSelection = $derived(
-    barsContext?.accountId === selectedAccountId
+    barsContext !== null
+    && barsContext.accountId === selectedAccountId
     && barsContext.symbol === selectedSymbol
     && barsContext.timeframe === timeframe,
   );
@@ -826,7 +827,8 @@
 
   function applyLiveQuoteToBars(quote: LiveQuote): void {
     if (
-      barsContext?.accountId !== selectedAccountId
+      barsContext === null
+      || barsContext.accountId !== selectedAccountId
       || barsContext.symbol !== selectedSymbol
       || barsContext.timeframe !== timeframe
       || barsSynthetic
