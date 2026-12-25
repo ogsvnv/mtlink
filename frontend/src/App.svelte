@@ -1514,6 +1514,14 @@
     if (page === "advisors") void loadAdvisorLibrary();
   }
 
+  function syncPageFromHistory(): void {
+    const requestedPage = new URLSearchParams(window.location.search).get("page");
+    activePage = requestedPage === "profile" || requestedPage === "advisors"
+      ? requestedPage
+      : "terminal";
+    if (activePage === "advisors") void loadAdvisorLibrary();
+  }
+
   function openAdvisorAddDialog(): void {
     advisorLibraryError = "";
     advisorAddOpen = true;
@@ -2815,6 +2823,11 @@
       creatingDemo = false;
     }
   }
+
+  onMount(() => {
+    window.addEventListener("popstate", syncPageFromHistory);
+    return () => window.removeEventListener("popstate", syncPageFromHistory);
+  });
 
   onMount(async () => {
     restoreTerminalPreferences();
