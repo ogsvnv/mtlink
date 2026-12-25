@@ -36,7 +36,7 @@
     show_market_watch: boolean;
   };
 
-  type AppPage = "terminal" | "profile";
+  type AppPage = "terminal" | "profile" | "advisors";
 
   type BrokerServerOption = {
     id: string;
@@ -349,12 +349,14 @@
   let chartTabs = $state<TerminalChartTab[]>([]);
   let activeChartId = $state("");
   let advisorScripts = $state<AdvisorLibraryItem[]>([]);
-  let advisorLibraryOpen = $state(false);
+  let advisorAssignmentOpen = $state(false);
+  let advisorAddOpen = $state(false);
   let advisorLibraryLoading = $state(false);
   let advisorLibrarySaving = $state(false);
   let advisorLibraryError = $state("");
   let advisorSelectedId = $state("");
   let advisorFileInput = $state<HTMLInputElement | null>(null);
+  let deletingAdvisorId = $state("");
   let activePanel = $state<TerminalPanel>("trade");
   let journalEvents = $state<JournalEvent[]>([]);
   let journalNext = $state<string | null>(null);
@@ -1499,9 +1501,27 @@
     }
   }
 
-  async function openAdvisorLibrary(): Promise<void> {
+  function navigateToPage(page: AppPage): void {
+    activePage = page;
+    const url = new URL(window.location.href);
+    if (page === "terminal") {
+      url.searchParams.delete("page");
+    } else {
+      url.searchParams.set("page", page);
+    }
+    window.history.pushState({ page }, "", url);
+    if (page === "advisors") void loadAdvisorLibrary();
+  }
+
+  function openAdvisorAddDialog(): void {
     advisorLibraryError = "";
-    advisorLibraryOpen = true;
+    advisorAddOpen = true;
+  }
+
+  async function openAdvisorAssignment(): Promise<void> {
+    advisorLibraryError = "";
+    advisorSelectedId = activeChartTab?.advisorId ?? "";
+    advisorAssignmentOpen = true;
     await loadAdvisorLibrary();
     advisorSelectedId = activeChartTab?.advisorId ?? "";
   }
@@ -1516,7 +1536,7 @@
       ? { ...tab, advisorId: advisorId || null, autoEnabled: false }
       : tab);
     persistTerminalPreferences();
-    advisorLibraryOpen = false;
+    advisorAssignmentOpen = false;
     advisorLibraryError = "";
   }
 
@@ -1534,9 +1554,8 @@
     if (!file) return;
 
     advisorLibraryError = "";
-    const extension = file.name.toLowerCase().split(".").pop();
-    if (extension !== "py" && extension !== "adv") {
-      advisorLibraryError = "Выберите файл Python с расширением .py или .adv.";
+    if (!file.name.toLowerCase().endsWith(".adv")) {
+      advisorLibraryError = "Допускаются файлы советников с расширением .adv.";
       input.value = "";
       return;
     }
@@ -1561,18 +1580,20 @@
           "Content-Type": "application/json",
           "X-CSRFToken": csrfToken,
         },
-        body: JSON.stringify({
-          name: file.name.replace(/\.(py|adv)$/i, ""),
-          code,
-        }),
+        body: JSON.stringify({ code }),
       });
       const payload = await response.json().catch(() => null) as
         | AdvisorLibraryItem
         | Record<string, unknown>
         | null;
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
       if (!response.ok) {
         const errors = payload && typeof payload === "object"
-          ? Object.values(payload).flat().filter((value) => typeof value === "string").join(" ")
+          ? Object.values(payload).flatMap((value) => Array.isArray(value) ? value : [value])
+            .filter((value) => typeof value === "string").join(" ")
           : "";
         throw new Error(errors || `Не удалось сохранить советник: HTTP ${response.status}`);
       }
@@ -1581,7 +1602,8 @@
         advisor,
         ...advisorScripts.filter((item) => item.id !== advisor.id),
       ];
-      assignAdvisorToActiveChart(advisor.id);
+      advisorAddOpen = false;
+      advisorLibraryError = "";
     } catch (error) {
       advisorLibraryError = error instanceof Error
         ? error.message
@@ -1589,6 +1611,43 @@
     } finally {
       advisorLibrarySaving = false;
       input.value = "";
+    }
+  }
+
+  async function deleteAdvisor(advisor: AdvisorLibraryItem): Promise<void> {
+    if (deletingAdvisorId) return;
+    if (!window.confirm(`Удалить советник «${advisor.name}» версии ${advisor.version}?`)) {
+      return;
+    }
+
+    deletingAdvisorId = advisor.id;
+    advisorLibraryError = "";
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch(`/api/v1/advisors/library/${advisor.id}/`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "X-CSRFToken": csrfToken },
+      });
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`Не удалось удалить советник: HTTP ${response.status}`);
+      }
+
+      advisorScripts = advisorScripts.filter((item) => item.id !== advisor.id);
+      chartTabs = chartTabs.map((tab) => tab.advisorId === advisor.id
+        ? { ...tab, advisorId: null, autoEnabled: false }
+        : tab);
+      persistTerminalPreferences();
+    } catch (error) {
+      advisorLibraryError = error instanceof Error
+        ? error.message
+        : "Не удалось удалить советник.";
+    } finally {
+      deletingAdvisorId = "";
     }
   }
 
@@ -1749,7 +1808,8 @@
   function expireSession(): void {
     clearAccountData();
     advisorScripts = [];
-    advisorLibraryOpen = false;
+    advisorAssignmentOpen = false;
+    advisorAddOpen = false;
     advisorLibraryError = "";
     currentUser = null;
     userPreferences = {
@@ -2763,8 +2823,9 @@
       databaseStatus = "error";
     }
 
-    activePage = new URLSearchParams(window.location.search).get("page") === "profile"
-      ? "profile"
+    const requestedPage = new URLSearchParams(window.location.search).get("page");
+    activePage = requestedPage === "profile" || requestedPage === "advisors"
+      ? requestedPage
       : "terminal";
 
     const authenticated = await restoreSession();
@@ -2903,6 +2964,12 @@
       <span class="brand-mark">M</span>
       <span><strong>MT Link</strong><small>WEB TRADING TERMINAL</small></span>
     </a>
+    <button
+      class:active={activePage === "advisors"}
+      class="advisor-nav-button"
+      type="button"
+      onclick={() => navigateToPage("advisors")}
+    >Советники</button>
     <div class="terminal-context">
       <label class="terminal-select">
         <span>Брокер</span>
@@ -2949,7 +3016,80 @@
   </header>
 
   <main class="terminal-main">
-    {#if activePage === "profile"}
+    {#if activePage === "advisors"}
+      <section class="advisor-library-page">
+        <div class="advisor-library-heading">
+          <div>
+            <span class="eyebrow">MT LINK · STRATEGIES</span>
+            <h1>Библиотека советников</h1>
+            <p>Ваши советники, прошедшие проверку контракта MT Link SDK.</p>
+          </div>
+          <div class="advisor-library-heading-actions">
+            <button class="secondary-button" type="button" onclick={() => navigateToPage("terminal")}>
+              ← Вернуться в терминал
+            </button>
+            <button class="primary-button" type="button" onclick={openAdvisorAddDialog}>
+              Добавить
+            </button>
+          </div>
+        </div>
+
+        {#if advisorLibraryError && !advisorAddOpen}
+          <p class="inline-error advisor-library-page-error" role="alert">{advisorLibraryError}</p>
+        {/if}
+        {#if advisorLibraryLoading}
+          <div class="advisor-library-loading"><span class="terminal-spinner"></span><span>Загрузка библиотеки…</span></div>
+        {:else}
+          <section class="advisor-library-table-card">
+            <div class="advisor-library-table-heading">
+              <strong>Советники</strong>
+              <span>{advisorScripts.length}</span>
+            </div>
+            <div class="quote-table-wrap">
+              <table class="quote-table advisor-library-table">
+                <thead>
+                  <tr>
+                    <th>Название советника</th>
+                    <th>Версия</th>
+                    <th>Дата добавления</th>
+                    <th aria-label="Действия"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each advisorScripts as advisor (advisor.id)}
+                    <tr>
+                      <td class="advisor-library-name">{advisor.name}</td>
+                      <td><span class="advisor-version-badge">{advisor.version}</span></td>
+                      <td>{new Date(advisor.created_at).toLocaleString("ru-RU")}</td>
+                      <td class="advisor-library-actions">
+                        <button
+                          class="advisor-delete-button"
+                          type="button"
+                          aria-label={"Удалить советник " + advisor.name}
+                          title="Удалить советник"
+                          onclick={() => void deleteAdvisor(advisor)}
+                          disabled={deletingAdvisorId !== "" || advisorLibrarySaving}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5" />
+                          </svg>
+                        </button>
+                      </td>
+                    </tr>
+                  {:else}
+                    <tr>
+                      <td class="table-empty advisor-library-empty" colspan="4">
+                        Библиотека пуста. Нажмите «Добавить», чтобы загрузить советник.
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {/if}
+      </section>
+    {:else if activePage === "profile"}
       <section class="user-profile-page">
         <div class="user-profile-heading">
           <div>
@@ -3336,54 +3476,42 @@
               <span>{Math.round(chartScale * 100)}%</span>
               <button aria-label="Увеличить масштаб" onclick={() => zoomChart(0.2)} disabled={chartScale >= 2.4}>+</button>
             </div>
-            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => void openAdvisorLibrary()}>
+            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => void openAdvisorAssignment()}>
               {activeAdvisor ? activeAdvisor.name : "Добавить советник"}
             </button>
           </div>
-          {#if advisorLibraryOpen}
+          {#if advisorAssignmentOpen}
             <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
-              if (event.target === event.currentTarget && !advisorLibrarySaving) advisorLibraryOpen = false;
+              if (event.target === event.currentTarget) advisorAssignmentOpen = false;
             }}>
-              <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-library-title">
+              <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-assignment-title">
                 <header class="account-modal-header">
                   <div>
-                    <strong id="advisor-library-title">Библиотека советников</strong>
-                    <span>График {selectedSymbol} · один советник на вкладку</span>
+                    <strong id="advisor-assignment-title">Советник для {selectedSymbol}</strong>
+                    <span>На вкладке может быть назначен один советник.</span>
                   </div>
-                  <button type="button" aria-label="Закрыть библиотеку" onclick={() => (advisorLibraryOpen = false)} disabled={advisorLibrarySaving}>×</button>
+                  <button type="button" aria-label="Закрыть окно" onclick={() => (advisorAssignmentOpen = false)}>×</button>
                 </header>
-                <label class="filter-field advisor-library-select">
-                  <span>Назначенный советник</span>
-                  <select bind:value={advisorSelectedId} disabled={advisorLibraryLoading || advisorLibrarySaving}>
-                    <option value="">Без советника</option>
-                    {#each advisorScripts as advisor (advisor.id)}
-                      <option value={advisor.id}>{advisor.name}</option>
-                    {/each}
-                  </select>
-                </label>
                 {#if advisorLibraryLoading}
                   <p class="form-note">Загрузка библиотеки…</p>
                 {:else if advisorScripts.length === 0}
-                  <p class="form-note">Библиотека пуста. Загрузите Python-файл — код будет сохранён в вашей библиотеке и доступен на других графиках.</p>
+                  <p class="form-note">Библиотека пуста. Откройте раздел «Советники» и добавьте файл .adv.</p>
+                {:else}
+                  <label class="filter-field advisor-library-select">
+                    <span>Назначенный советник</span>
+                    <select bind:value={advisorSelectedId}>
+                      <option value="">Без советника</option>
+                      {#each advisorScripts as advisor (advisor.id)}
+                        <option value={advisor.id}>{advisor.name} · {advisor.version}</option>
+                      {/each}
+                    </select>
+                  </label>
                 {/if}
-                <div class="advisor-library-upload">
-                  <input
-                    bind:this={advisorFileInput}
-                    type="file"
-                    accept=".py,.adv,text/x-python,text/plain"
-                    hidden
-                    onchange={uploadAdvisorSource}
-                  />
-                  <button class="secondary-button" type="button" onclick={() => advisorFileInput?.click()} disabled={advisorLibrarySaving}>
-                    {advisorLibrarySaving ? "Сохранение…" : "Добавить файл в библиотеку"}
-                  </button>
-                  <span>Python · UTF-8 · до 256 КиБ</span>
-                </div>
                 {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
-                <p class="account-modal-note">Auto — индивидуальный переключатель этой вкладки. Пока Strategy Runner не введён, включение Auto сохраняет состояние, но не запускает код и не отправляет сделки.</p>
+                <div class="account-modal-note">Auto выключен по умолчанию. До появления Strategy Runner переключатель сохраняет только состояние интерфейса.</div>
                 <div class="account-modal-actions">
-                  <button class="secondary-button" type="button" onclick={() => (advisorLibraryOpen = false)} disabled={advisorLibrarySaving}>Отмена</button>
-                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorLibrarySaving}>Назначить</button>
+                  <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
+                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorScripts.length === 0}>Назначить</button>
                 </div>
               </section>
             </div>
@@ -4044,6 +4172,46 @@
       </section>
     {/if}
   </main>
+
+  {#if advisorAddOpen}
+    <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+      if (event.target === event.currentTarget && !advisorLibrarySaving) advisorAddOpen = false;
+    }}>
+      <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-add-title">
+        <header class="account-modal-header">
+          <div>
+            <strong id="advisor-add-title">Добавить советник</strong>
+            <span>Поддерживается формат MT Link Advisor SDK 0.1.</span>
+          </div>
+          <button type="button" aria-label="Закрыть окно" onclick={() => (advisorAddOpen = false)} disabled={advisorLibrarySaving}>×</button>
+        </header>
+        <div class="advisor-file-dropzone">
+          <input
+            bind:this={advisorFileInput}
+            type="file"
+            accept=".adv,text/plain"
+            hidden
+            onchange={uploadAdvisorSource}
+            disabled={advisorLibrarySaving}
+          />
+          <span class="advisor-file-icon">⇧</span>
+          <strong>Выберите файл советника</strong>
+          <span>Формат .adv · UTF-8 · до 256 КиБ</span>
+          <button
+            class="secondary-button"
+            type="button"
+            onclick={() => advisorFileInput?.click()}
+            disabled={advisorLibrarySaving}
+          >{advisorLibrarySaving ? "Проверка и сохранение…" : "Выбрать файл"}</button>
+        </div>
+        <p class="account-modal-note">При добавлении проверяются SDK_VERSION, NAME, PARAMETER_SCHEMA, класс Advisor и метод on_bar. Код сохраняется в PostgreSQL, но не исполняется.</p>
+        {#if advisorLibraryError}<p class="inline-error" role="alert">{advisorLibraryError}</p>{/if}
+        <div class="account-modal-actions">
+          <button class="secondary-button" type="button" onclick={() => (advisorAddOpen = false)} disabled={advisorLibrarySaving}>Закрыть</button>
+        </div>
+      </section>
+    </div>
+  {/if}
 
   {#if showAccountSettings && activeAccount}
     <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
