@@ -308,12 +308,15 @@ class AccountApiTests(TestCase):
 
     def test_broker_list_exposes_active_server_names_only(self):
         broker = Broker.objects.get(slug="alfa-forex")
-        BrokerServer.objects.update_or_create(
+        server, _ = BrokerServer.objects.update_or_create(
             broker=broker,
             name="AlfaForexRU-Real",
             defaults={
                 "ws_host": "trade.alfaforex.ru",
                 "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": False,
+                "is_default": True,
+                "is_active": True,
             },
         )
         BrokerServer.objects.create(
@@ -326,8 +329,114 @@ class AccountApiTests(TestCase):
         response = self.client.get("/api/v1/brokers/")
 
         alfa = next(item for item in response.data if item["slug"] == "alfa-forex")
-        self.assertEqual(alfa["servers"], [{"name": "AlfaForexRU-Real"}])
+        self.assertEqual(
+            alfa["servers"],
+            [
+                {
+                    "id": str(server.pk),
+                    "name": "AlfaForexRU-Real",
+                    "is_demo": False,
+                    "is_default": True,
+                    "tls_configured": True,
+                }
+            ],
+        )
         self.assertNotIn("ws_host", alfa["servers"][0])
+        self.assertNotIn("tls_server_name", alfa["servers"][0])
+
+    @override_settings(
+        MT5_CREDENTIAL_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii")
+    )
+    def test_create_mt5_account_uses_selected_broker_server(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        server, _ = BrokerServer.objects.update_or_create(
+            broker=broker,
+            name="AlfaForexRU-Real",
+            defaults={
+                "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": False,
+                "is_active": True,
+            },
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "broker_id": str(broker.pk),
+                "server_id": str(server.pk),
+                "credentials": {
+                    "login": "2000095620",
+                    "password": "broker-secret",
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        account = TradingAccount.objects.get(pk=response.data["id"])
+        self.assertEqual(account.broker, broker)
+        self.assertEqual(account.server, server.name)
+        self.assertEqual(account.environment, TradingAccount.Environment.REAL)
+        self.assertEqual(account.name, "Alfa Forex 2000095620")
+        self.assertTrue(response.data["credentials_configured"])
+        self.assertNotIn("password", response.data)
+        self.assertTrue(response.data["broker"]["servers"][0]["tls_configured"])
+
+    def test_create_mt5_account_rejects_server_without_tls_sni(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        server, _ = BrokerServer.objects.update_or_create(
+            broker=broker,
+            name="AlfaForexRU-Real",
+            defaults={"tls_server_name": "", "is_demo": False, "is_active": True},
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "broker_id": str(broker.pk),
+                "server_id": str(server.pk),
+                "credentials": {"login": "2000095621", "password": "secret"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("server_id", response.data)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
+        self.assertEqual(AccountCredential.objects.count(), 0)
+
+    def test_create_mt5_account_rejects_server_from_another_broker(self):
+        broker = Broker.objects.get(slug="alfa-forex")
+        other_broker = Broker.objects.create(
+            slug="other-mt5-broker",
+            name="Other Broker",
+            adapter_key="mt5",
+            capabilities={},
+            is_active=True,
+        )
+        other_server = BrokerServer.objects.create(
+            broker=other_broker,
+            name="Other-Real",
+            tls_server_name="trade.other.example",
+            is_demo=False,
+        )
+        self.client.force_authenticate(self.user)
+
+        response = self.client.post(
+            "/api/v1/accounts/",
+            {
+                "broker_id": str(broker.pk),
+                "server_id": str(other_server.pk),
+                "credentials": {"login": "2000095622", "password": "secret"},
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("server_id", response.data)
+        self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
 
     def test_create_mt5_account_encrypts_password_and_never_returns_it(self):
         from apps.accounts.credentials import decrypt_password

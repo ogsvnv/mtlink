@@ -11,10 +11,15 @@ from apps.accounts.models import (
 )
 
 
-class BrokerServerNameSerializer(serializers.ModelSerializer):
+class BrokerServerSerializer(serializers.ModelSerializer):
+    tls_configured = serializers.SerializerMethodField()
+
+    def get_tls_configured(self, obj):
+        return bool(obj.tls_server_name.strip())
+
     class Meta:
         model = BrokerServer
-        fields = ("name",)
+        fields = ("id", "name", "is_demo", "is_default", "tls_configured")
         read_only_fields = fields
 
 
@@ -22,8 +27,8 @@ class BrokerSerializer(serializers.ModelSerializer):
     servers = serializers.SerializerMethodField()
 
     def get_servers(self, obj):
-        servers = obj.servers.filter(is_active=True)
-        return BrokerServerNameSerializer(servers, many=True).data
+        servers = obj.servers.filter(is_active=True).order_by("-is_default", "name")
+        return BrokerServerSerializer(servers, many=True).data
 
     class Meta:
         model = Broker
@@ -79,11 +84,73 @@ class TradingAccountCreateSerializer(serializers.Serializer):
         required=False,
     )
     server = serializers.CharField(max_length=128, required=False)
+    server_id = serializers.PrimaryKeyRelatedField(
+        queryset=BrokerServer.objects.filter(is_active=True),
+        required=False,
+        write_only=True,
+    )
     credentials = MT5CredentialsSerializer()
 
     def validate(self, attrs):
         web_terminal_url = attrs.pop("web_terminal_url", "").strip()
+        server_profile = attrs.pop("server_id", None)
         user = self.context["request"].user
+
+        if server_profile is not None:
+            if web_terminal_url:
+                raise serializers.ValidationError(
+                    "Use either the web-terminal URL or the selected broker server."
+                )
+            if any(key in attrs for key in ("name", "environment", "server")):
+                raise serializers.ValidationError(
+                    "When server_id is supplied, name and environment are derived from it."
+                )
+            broker = attrs.get("broker")
+            if broker is None:
+                raise serializers.ValidationError(
+                    {"broker_id": "This field is required when selecting a server."}
+                )
+            if broker.adapter_key != "mt5":
+                raise serializers.ValidationError(
+                    {"broker_id": "This endpoint currently supports MT5 brokers only."}
+                )
+            if server_profile.broker_id != broker.pk:
+                raise serializers.ValidationError(
+                    {"server_id": "The selected server does not belong to this broker."}
+                )
+            if not server_profile.tls_server_name.strip():
+                raise serializers.ValidationError(
+                    {
+                        "server_id": (
+                            "Администратор должен указать точное TLS Server Name (SNI) "
+                            "для этого MT5-сервера в Django Admin → Brokers → Servers."
+                        )
+                    }
+                )
+
+            environment = (
+                TradingAccount.Environment.DEMO
+                if server_profile.is_demo
+                else TradingAccount.Environment.REAL
+            )
+            login = attrs["credentials"]["login"]
+            attrs.update(
+                {
+                    "server": server_profile.name,
+                    "environment": environment,
+                    "name": f"{broker.name} {login}"[:120],
+                }
+            )
+            if TradingAccount.objects.filter(
+                user=user,
+                broker=broker,
+                environment=environment,
+                external_id=login,
+            ).exists():
+                raise serializers.ValidationError(
+                    {"credentials": {"login": "This MT5 account is already connected."}}
+                )
+            return attrs
 
         if web_terminal_url:
             if any(key in attrs for key in ("broker", "name", "environment", "server")):
