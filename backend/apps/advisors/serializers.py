@@ -32,6 +32,16 @@ class AdvisorScriptCreateSerializer(serializers.Serializer):
         value = value.strip()
         if not value:
             raise serializers.ValidationError("Укажите название советника.")
+        if "\\x00" in value:
+            raise serializers.ValidationError(
+                "Название содержит недопустимый нулевой символ."
+            )
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise serializers.ValidationError(
+                "Название должно содержать корректный Unicode-текст."
+            ) from None
         return value
 
     def validate_code(self, value):
