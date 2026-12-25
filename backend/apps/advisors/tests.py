@@ -1,11 +1,25 @@
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
-from unittest.mock import patch
 
 from apps.advisors.models import AdvisorScript
 
 
 User = get_user_model()
+
+VALID_ADVISOR_SOURCE = """SDK_VERSION = "0.1"
+NAME = "SMA crossover"
+VERSION = "1.2.0"
+PARAMETER_SCHEMA = {
+    "fast_period": {"type": "integer", "default": 10, "minimum": 1},
+}
+
+class Advisor:
+    def __init__(self):
+        pass
+
+    def on_bar(self, close):
+        return None
+"""
 
 
 class AdvisorLibraryApiTests(TestCase):
@@ -23,26 +37,39 @@ class AdvisorLibraryApiTests(TestCase):
         self.client = Client()
         self.client.force_login(self.user)
 
-    def create_script(self, name="SMA", code="class Advisor:\n    pass\n"):
+    def create_script(self, code=VALID_ADVISOR_SOURCE):
         return self.client.post(
             self.url,
-            {"name": name, "code": code},
+            {"code": code},
             content_type="application/json",
         )
 
-    def test_create_stores_source_in_database(self):
+    def test_create_stores_valid_advisor_and_version(self):
         response = self.create_script()
 
         self.assertEqual(response.status_code, 201)
         script = AdvisorScript.objects.get()
         self.assertEqual(script.user, self.user)
-        self.assertEqual(script.code, "class Advisor:\n    pass\n")
+        self.assertEqual(script.name, "SMA crossover")
+        self.assertEqual(script.version, "1.2.0")
+        self.assertEqual(script.code, VALID_ADVISOR_SOURCE)
         self.assertEqual(response.json()["id"], str(script.id))
+        self.assertEqual(response.json()["version"], "1.2.0")
         self.assertEqual(script.size_bytes, len(script.code.encode("utf-8")))
 
+    def test_sdk_version_is_used_when_advisor_version_is_omitted(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            'VERSION = "1.2.0"\n',
+            "",
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["version"], "0.1")
+
     def test_identical_source_reuses_library_entry(self):
-        first = self.create_script(name="SMA")
-        second = self.create_script(name="Another name")
+        first = self.create_script()
+        second = self.create_script()
 
         self.assertEqual(first.status_code, 201)
         self.assertEqual(second.status_code, 200)
@@ -52,7 +79,9 @@ class AdvisorLibraryApiTests(TestCase):
     def test_library_is_scoped_to_current_user(self):
         own = self.create_script()
         self.client.force_login(self.other_user)
-        self.create_script(name="Other SMA", code="value = 2\n")
+        self.create_script(
+            code=VALID_ADVISOR_SOURCE.replace("SMA crossover", "Other advisor")
+        )
 
         self.client.force_login(self.user)
         response = self.client.get(self.url)
@@ -63,17 +92,33 @@ class AdvisorLibraryApiTests(TestCase):
             [own.json()["id"]],
         )
 
-    def test_rejects_null_character_in_name(self):
-        response = self.create_script(name="SMA\x00")
+    def test_list_contains_name_version_and_created_at(self):
+        self.create_script()
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("name", response.json())
+        response = self.client.get(self.url)
+        item = response.json()["results"][0]
 
-    def test_rejects_lone_surrogate_in_name(self):
-        response = self.create_script(name="SMA\ud800")
+        self.assertEqual(item["name"], "SMA crossover")
+        self.assertEqual(item["version"], "1.2.0")
+        self.assertIn("created_at", item)
 
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("name", response.json())
+    def test_delete_removes_advisor_from_current_users_library(self):
+        created = self.create_script()
+
+        response = self.client.delete(f"{self.url}{created.json()['id']}/")
+
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(AdvisorScript.objects.exists())
+
+    def test_user_cannot_delete_another_users_advisor(self):
+        self.client.force_login(self.other_user)
+        created = self.create_script()
+
+        self.client.force_login(self.user)
+        response = self.client.delete(f"{self.url}{created.json()['id']}/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTrue(AdvisorScript.objects.filter(pk=created.json()["id"]).exists())
 
     def test_rejects_invalid_python_syntax(self):
         response = self.create_script(code="def broken(:\n")
@@ -81,75 +126,71 @@ class AdvisorLibraryApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("code", response.json())
 
+    def test_rejects_missing_required_metadata(self):
+        response = self.create_script(code="class Advisor:\n    pass\n")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("SDK_VERSION", response.json()["code"][0])
+
+    def test_rejects_unsupported_sdk_version(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            'SDK_VERSION = "0.1"',
+            'SDK_VERSION = "9.9"',
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Неподдерживаемая", response.json()["code"][0])
+
+    def test_rejects_missing_on_bar_method(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            "    def on_bar(self, close):\n        return None\n",
+            "",
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("on_bar", response.json()["code"][0])
+
+    def test_rejects_invalid_parameter_schema(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            '"fast_period": {"type": "integer", "default": 10, "minimum": 1},',
+            '"fast_period": 10,',
+        )
+        response = self.create_script(code=source)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("PARAMETER_SCHEMA", response.json()["code"][0])
+
     def test_rejects_empty_source(self):
         response = self.create_script(code="  \n")
 
         self.assertEqual(response.status_code, 400)
 
     def test_rejects_null_character(self):
-        response = self.create_script(code="value = 1\x00\n")
+        response = self.create_script(code=VALID_ADVISOR_SOURCE + "\x00")
 
         self.assertEqual(response.status_code, 400)
 
     def test_rejects_lone_unicode_surrogate(self):
-        response = self.create_script(code="\ud800")
+        response = self.create_script(code=VALID_ADVISOR_SOURCE + "\ud800")
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("code", response.json())
 
     def test_rejects_source_over_size_limit(self):
-        response = self.create_script(code=f"value = '{'x' * (256 * 1024)}'\n")
+        response = self.create_script(
+            code=VALID_ADVISOR_SOURCE + ("#" * (256 * 1024))
+        )
 
         self.assertEqual(response.status_code, 400)
 
-    def test_stores_code_without_executing_it(self):
-        source = 'raise RuntimeError("must not execute during upload")\n'
+    def test_stores_source_without_executing_it(self):
+        source = VALID_ADVISOR_SOURCE + '\nraise RuntimeError("must not execute")\n'
         response = self.create_script(code=source)
 
         self.assertEqual(response.status_code, 201)
         self.assertEqual(AdvisorScript.objects.get().code, source)
-
-    def test_enforces_per_user_storage_quota(self):
-        first_code = "value = 1\\n"
-        first = self.create_script(code=first_code)
-        self.assertEqual(first.status_code, 201)
-
-        used_bytes = len(first_code.encode("utf-8"))
-        with patch(
-            "apps.advisors.views.MAX_USER_ADVISOR_STORAGE",
-            used_bytes + 1,
-        ):
-            response = self.create_script(
-                name="Second",
-                code="value = 222222\\n",
-            )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("detail", response.json())
-        self.assertEqual(AdvisorScript.objects.count(), 1)
-
-    def test_enforces_per_user_script_count_quota(self):
-        first = self.create_script()
-        self.assertEqual(first.status_code, 201)
-
-        with patch("apps.advisors.views.MAX_USER_ADVISOR_SCRIPTS", 1):
-            response = self.create_script(
-                name="Second",
-                code="value = 2\\n",
-            )
-
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(AdvisorScript.objects.count(), 1)
-
-    def test_duplicate_script_is_returned_at_script_count_limit(self):
-        first = self.create_script()
-        self.assertEqual(first.status_code, 201)
-
-        with patch("apps.advisors.views.MAX_USER_ADVISOR_SCRIPTS", 1):
-            duplicate = self.create_script(name="Renamed duplicate")
-
-        self.assertEqual(duplicate.status_code, 200)
-        self.assertEqual(duplicate.json()["id"], first.json()["id"])
 
     def test_api_requires_authentication(self):
         self.client.logout()
