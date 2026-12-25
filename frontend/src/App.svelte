@@ -1604,6 +1604,10 @@
     journalEvents = [];
     journalNext = null;
     journalError = "";
+    positionsRequestVersion += 1;
+    positions = [];
+    positionsError = "";
+    positionsUpdatedAt = "";
     selectedAccountId = accountId;
     persistTerminalPreferences();
     void loadAccountData(accountId);
