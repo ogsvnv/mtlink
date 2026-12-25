@@ -1,26 +1,19 @@
-from pathlib import Path
+import ast
 
 from rest_framework import serializers
 
-from apps.advisors.models import AdvisorFile
+from apps.advisors.models import AdvisorScript
 
 
-MAX_ADVISOR_FILE_SIZE = 256 * 1024
-ALLOWED_ADVISOR_EXTENSIONS = {".py", ".adv"}
+MAX_ADVISOR_CODE_SIZE = 256 * 1024
 
 
-class AdvisorFileSerializer(serializers.ModelSerializer):
-    filename = serializers.SerializerMethodField()
-
-    def get_filename(self, obj):
-        return Path(obj.file.name).name
-
+class AdvisorScriptSerializer(serializers.ModelSerializer):
     class Meta:
-        model = AdvisorFile
+        model = AdvisorScript
         fields = (
             "id",
             "name",
-            "filename",
             "sha256",
             "size_bytes",
             "created_at",
@@ -28,31 +21,34 @@ class AdvisorFileSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class AdvisorFileUploadSerializer(serializers.Serializer):
-    file = serializers.FileField()
-    name = serializers.CharField(max_length=120, required=False, allow_blank=True)
+class AdvisorScriptCreateSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120)
+    code = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=False,
+    )
 
-    def validate_file(self, value):
-        if value.size == 0:
-            raise serializers.ValidationError("Файл не должен быть пустым.")
-        if value.size > MAX_ADVISOR_FILE_SIZE:
-            raise serializers.ValidationError(
-                f"Размер файла не должен превышать "
-                f"{MAX_ADVISOR_FILE_SIZE // 1024} КиБ."
-            )
-        if Path(value.name).suffix.lower() not in ALLOWED_ADVISOR_EXTENSIONS:
-            raise serializers.ValidationError(
-                "Допускаются только файлы .py и .adv."
-            )
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError("Укажите название советника.")
+        return value
 
-        content = value.read()
+    def validate_code(self, value):
+        encoded = value.encode("utf-8")
+        if not encoded.strip():
+            raise serializers.ValidationError("Код советника не должен быть пустым.")
+        if len(encoded) > MAX_ADVISOR_CODE_SIZE:
+            raise serializers.ValidationError(
+                f"Размер кода не должен превышать "
+                f"{MAX_ADVISOR_CODE_SIZE // 1024} КиБ."
+            )
+        if "\x00" in value:
+            raise serializers.ValidationError("Код содержит недопустимый нулевой символ.")
         try:
-            source = content.decode("utf-8")
-        except UnicodeDecodeError:
+            ast.parse(value, filename="<advisor>", mode="exec")
+        except (SyntaxError, ValueError, RecursionError) as error:
             raise serializers.ValidationError(
-                "Файл должен быть текстом в кодировке UTF-8."
+                f"Синтаксическая ошибка Python: {error}"
             ) from None
-        if "\x00" in source:
-            raise serializers.ValidationError("Файл содержит недопустимые данные.")
-        value.seek(0)
         return value
