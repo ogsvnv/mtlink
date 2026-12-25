@@ -401,11 +401,11 @@
   );
   const activeSymbols = $derived(activeSymbolsByAccount[selectedAccountId] ?? []);
   const liveStreamSymbols = $derived.by(() => {
-    const symbols = new Set(
-      positions.filter((position) => position.status === "open").map((position) => position.symbol),
-    );
-    for (const symbol of activeSymbols) symbols.add(symbol);
-    return [...symbols].slice(0, 100).join(",");
+    const positionSymbols = positions
+      .filter((position) => position.status === "open")
+      .map((position) => position.symbol);
+    const requestedSymbols = activeSymbols.length > 0 ? activeSymbols : positionSymbols;
+    return [...new Set(requestedSymbols)].slice(0, 100);
   });
   const activeWatchRows = $derived(activeSymbols.map((symbol) => ({
     symbol,
@@ -772,7 +772,12 @@
     ].slice(-500);
   }
 
-  function startMarketStream(accountId: string, symbols: string[], adapterKey: string): void {
+  function startMarketStream(
+    accountId: string,
+    symbols: string[],
+    watchSymbols: string[],
+    adapterKey: string,
+  ): void {
     stopMarketStream();
     const generation = marketStreamGeneration;
     if (!accountId || symbols.length === 0) return;
@@ -808,11 +813,14 @@
         const quote = message.data;
         const bid = Number(quote.bid);
         const ask = Number(quote.ask);
-        if (!symbols.includes(quote.symbol) || !Number.isFinite(bid) || !Number.isFinite(ask)
+        const isWatchSymbol = watchSymbols.includes(quote.symbol);
+        const positionUpdates = Array.isArray(quote.positions) ? quote.positions : [];
+        if ((!isWatchSymbol && positionUpdates.length === 0)
+          || !Number.isFinite(bid) || !Number.isFinite(ask)
           || bid <= 0 || ask <= 0 || ask < bid) return;
-        if (Array.isArray(quote.positions) && quote.positions.length > 0) {
+        if (positionUpdates.length > 0) {
           const profitByTicket = new Map(
-            quote.positions
+            positionUpdates
               .filter((item) => Number.isFinite(item.ticket) && Number.isFinite(item.profit))
               .map((item) => [String(item.ticket), String(item.profit)] as const),
           );
@@ -822,6 +830,10 @@
               return profit === undefined ? position : { ...position, profit };
             });
           }
+        }
+        if (!isWatchSymbol) {
+          marketStreamState = "live";
+          return;
         }
         if (quote.symbol === selectedSymbol) latestLiveQuote = quote;
         const previousQuote = quotes.find((item) => item.symbol === quote.symbol);
@@ -2186,13 +2198,14 @@
 
   $effect(() => {
     const accountId = selectedAccountId;
-    const symbols = liveStreamSymbols ? liveStreamSymbols.split(",") : [];
+    const symbols = liveStreamSymbols;
+    const watchSymbols = activeSymbols;
     const adapterKey = activeAccount?.broker.adapter_key ?? "";
     if (!accountId || symbols.length === 0) {
       stopMarketStream();
       return;
     }
-    startMarketStream(accountId, symbols, adapterKey);
+    startMarketStream(accountId, symbols, watchSymbols, adapterKey);
     return stopMarketStream;
   });
 </script>

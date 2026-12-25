@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -65,6 +66,33 @@ func TestQuoteStreamHubFiltersSymbolsAndRemovesSubscribers(t *testing.T) {
 	hub.remove(subscriber)
 	if subscriber.client != nil {
 		t.Fatal("subscriber should be detached after removal")
+	}
+}
+
+func TestQuoteStreamKeepsMarketWatchAndOverflowPositionSymbols(t *testing.T) {
+	watchSymbols := make([]string, 100)
+	for index := range watchSymbols {
+		watchSymbols[index] = fmt.Sprintf("WATCH%03d", index)
+	}
+	positions := []mtapi.Position{
+		{Symbol: "POSITION_ONLY_A"},
+		{Symbol: "POSITION_ONLY_B"},
+		{Symbol: "WATCH000"},
+	}
+
+	symbols := quoteStreamSymbolSet(watchSymbols, positions)
+	if len(symbols) != 102 {
+		t.Fatalf("subscription symbol count = %d, want 102", len(symbols))
+	}
+	for _, symbol := range watchSymbols {
+		if _, exists := symbols[symbol]; !exists {
+			t.Errorf("Market Watch symbol %q was omitted", symbol)
+		}
+	}
+	for _, symbol := range []string{"POSITION_ONLY_A", "POSITION_ONLY_B"} {
+		if _, exists := symbols[symbol]; !exists {
+			t.Errorf("open-position symbol %q was omitted", symbol)
+		}
 	}
 }
 
