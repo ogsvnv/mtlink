@@ -611,7 +611,7 @@
   function formatDecimal(value: string | null | undefined): string {
     if (value === null || value === undefined || value === "") return "—";
     const normalized = value.trim();
-    const match = /^(-?\\d+)(?:\\.(\\d+))?$/.exec(normalized);
+    const match = /^(-?\d+)(?:\.(\d+))?$/.exec(normalized);
     if (!match) {
       const number = Number(normalized);
       if (!Number.isFinite(number)) return normalized;
@@ -3006,8 +3006,8 @@
                   <td><span class={position.side === "buy" ? "direction buy" : "direction sell"}>{formatSide(position.side)}</span></td>
                   <td class="numeric-cell">{formatDecimal(position.volume)}</td>
                   <td class="numeric-cell">{formatDecimal(position.open_price)}</td>
-                  <td>{formatDecimal(position.stop_loss)}</td>
-                  <td>{formatDecimal(position.take_profit)}</td>
+                  <td class="numeric-cell">{formatDecimal(position.stop_loss)}</td>
+                  <td class="numeric-cell">{formatDecimal(position.take_profit)}</td>
                   <td class={Number(position.profit) >= 0 ? "positive-value" : "negative-value"}>{formatMoney(position.profit, accounts.find((item) => item.id === selectedAccountId)?.currency)}</td>
                   <td>{formatDateTime(position.opened_at)}</td>
                   <td class="order-actions">
