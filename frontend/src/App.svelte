@@ -252,6 +252,7 @@
   let authError = $state("");
   let authMessage = $state("");
   let authSubmitting = $state(false);
+  let logoutError = $state("");
   let accounts = $state<Account[]>([]);
   let quotes = $state<Quote[]>([]);
   let quoteDirectionsBySymbol = $state<Record<string, QuotePriceDirections>>({});
@@ -1173,15 +1174,23 @@
   }
 
   async function logout(): Promise<void> {
+    logoutError = "";
     try {
       const csrfToken = await fetchCsrfToken();
-      await fetch("/api/v1/auth/logout/", {
+      const response = await fetch("/api/v1/auth/logout/", {
         method: "POST",
         credentials: "same-origin",
         headers: { "X-CSRFToken": csrfToken },
       });
+      if (!response.ok) {
+        // Сессия на сервере ещё может быть действующей; не сбрасываем
+        // локальное состояние и сообщаем пользователю о повторе.
+        logoutError = `Не удалось завершить сессию: HTTP ${response.status}. Повторите попытку.`;
+        return;
+      }
     } catch {
-      // Даже если запрос не прошёл, локальное состояние сессии сбрасываем.
+      logoutError = "Не удалось завершить сессию. Проверьте соединение и повторите попытку.";
+      return;
     }
     expireSession();
   }
@@ -1212,6 +1221,7 @@
     authUsername = "";
     authPassword = "";
     authPasswordConfirm = "";
+    logoutError = "";
   }
 
   async function loadAccounts(): Promise<void> {
@@ -2214,6 +2224,9 @@
       {#if currentUser}
         <span class="terminal-user" title="Текущий пользователь">{currentUser.username}</span>
         <button class="terminal-logout-button" type="button" title="Выйти из учётной записи" onclick={logout}>Выйти</button>
+        {#if logoutError}
+          <span class="inline-error terminal-logout-error" role="alert" title={logoutError}>{logoutError}</span>
+        {/if}
       {/if}
       {#if currentUser?.is_staff}
         <a class="terminal-admin-link" href="/admin/" aria-label="Администрирование">⚙</a>

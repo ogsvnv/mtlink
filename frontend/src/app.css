@@ -912,3 +912,11 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   font-size: 10px;
 }
 .terminal-logout-button:hover { border-color: rgba(84,212,178,.4); color: #dce5f0; }
+.terminal-logout-error {
+  max-width: 220px;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
