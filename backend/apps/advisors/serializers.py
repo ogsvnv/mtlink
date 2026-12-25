@@ -87,6 +87,13 @@ def validate_advisor_source(code):
     if "\x00" in name:
         raise serializers.ValidationError("NAME содержит недопустимый символ.")
 
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise serializers.ValidationError(
+            "NAME должен содержать корректный Unicode-текст."
+        ) from None
+
     parameter_schema = metadata["PARAMETER_SCHEMA"]
     if not isinstance(parameter_schema, dict) or any(
         not isinstance(key, str) or not isinstance(value, dict)
@@ -101,6 +108,15 @@ def validate_advisor_source(code):
         raise serializers.ValidationError(
             "VERSION должен быть непустой строкой длиной до 32 символов."
         )
+
+    if "\x00" in version:
+        raise serializers.ValidationError("VERSION содержит недопустимый символ.")
+    try:
+        version.encode("utf-8")
+    except UnicodeEncodeError:
+        raise serializers.ValidationError(
+            "VERSION должен содержать корректный Unicode-текст."
+        ) from None
 
     advisor_classes = [
         node for node in tree.body
