@@ -111,8 +111,14 @@ class MarketBarsView(APIView):
                 }
             )
 
+        end_timestamp = int(end.timestamp())
+        if end.microsecond:
+            end_timestamp += 1
+        aligned_end_timestamp = (
+            (end_timestamp + interval_seconds - 1) // interval_seconds
+        ) * interval_seconds
         aligned_end = datetime.fromtimestamp(
-            ceil(end.timestamp() / interval_seconds) * interval_seconds,
+            aligned_end_timestamp,
             tz=datetime_timezone.utc,
         )
         feed = get_market_data_feed(account)
