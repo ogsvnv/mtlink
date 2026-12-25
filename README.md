@@ -39,14 +39,19 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ~~~bash
 docker compose up --build
+~~~
+
+Откройте http://localhost:5173/ и зарегистрируйтесь или войдите через экраны MT Link.
+
+В интерфейсе есть экраны входа и регистрации, использующие API платформы (`/api/v1/auth/register/`, `/api/v1/auth/login/`, `/api/v1/auth/logout/`, `/api/v1/auth/me/`). После входа dashboard показывает только данные текущего пользователя; в верхней панели отображаются имя пользователя и кнопка выхода. Обычная регистрация никогда не выдаёт прав staff/superuser; администраторы создаются только через Django Admin, а ссылка на админ-панель показывается пользователям с `is_staff`. Подробности — в [API-документации](docs/API.md).
+
+При необходимости администратор создаётся командой:
+
+~~~bash
 docker compose exec backend python manage.py createsuperuser
 ~~~
 
-После создания администратора войдите через:
-
-http://localhost:5173/admin/login/?next=/
-
-Backend уже поддерживает пользовательскую регистрацию и вход через API (`/api/v1/auth/register/`, `/api/v1/auth/login/`, `/api/v1/auth/logout/`, `/api/v1/auth/me/`); отдельный вход через Django Admin остаётся временным решением до появления экранов регистрации и входа в интерфейсе. Обычная регистрация никогда не выдаёт прав staff/superuser; администраторы создаются только через Django Admin. Подробности — в [API-документации](docs/API.md).
+Django Admin доступен по адресу http://localhost:8000/admin/ только сотрудникам с правами staff/superuser.
 
 В dashboard нажмите «Создать демо-счёт». Для каждого пользователя создаётся собственный демо-счёт; повторный запрос не создаёт дубликат.
 
