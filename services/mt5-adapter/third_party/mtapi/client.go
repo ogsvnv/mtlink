@@ -115,25 +115,24 @@ type Client struct {
 	tradeMu     sync.Mutex // serializes trade operations
 	tradeEvents chan TradeEvent
 
-	stateMu     sync.RWMutex
-	account     Account
-	hasAccount  bool
-	symbols     map[string]*Symbol
-	symbolByID  map[int64]string
-	quotes      map[string]Quote
-	posCache           map[int64]Position
-	positionSnapshot   map[int64]Position
+	stateMu             sync.RWMutex
+	account             Account
+	hasAccount          bool
+	symbols             map[string]*Symbol
+	symbolByID          map[int64]string
+	quotes              map[string]Quote
+	posCache            map[int64]Position
+	positionSnapshot    map[int64]Position
 	hasPositionSnapshot bool
-	orderCache         map[int64]Order
-	execLearned map[string]uint32    // symbol -> learned market trade action
-	subscribed  map[string]bool      // symbol names with a live subscription
-	specTried   map[string]time.Time // last command-18 spec fetch attempt per symbol
-	specData    map[int64][]byte
-	onQuote     func(Quote)
-	onTrade     func(TradeEvent)
-	onSpec      func(SymbolSpec)
-	onReconnect func()
-
+	orderCache          map[int64]Order
+	execLearned         map[string]uint32    // symbol -> learned market trade action
+	subscribed          map[string]bool      // symbol names with a live subscription
+	specTried           map[string]time.Time // last command-18 spec fetch attempt per symbol
+	specData            map[int64][]byte
+	onQuote             func(Quote)
+	onTrade             func(TradeEvent)
+	onSpec              func(SymbolSpec)
+	onReconnect         func()
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -165,23 +164,23 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}
 
 	c := &Client{
-		cfg:         cfg,
-		sessChanged: make(chan struct{}),
-		kick:        make(chan struct{}, 1),
-		slots:       make(map[uint16]chan struct{}),
-		pending:     make(map[uint16]chan *wire.Response),
-		tradeEvents: make(chan TradeEvent, 64),
-		symbols:     make(map[string]*Symbol),
-		symbolByID:  make(map[int64]string),
-		quotes:      make(map[string]Quote),
+		cfg:              cfg,
+		sessChanged:      make(chan struct{}),
+		kick:             make(chan struct{}, 1),
+		slots:            make(map[uint16]chan struct{}),
+		pending:          make(map[uint16]chan *wire.Response),
+		tradeEvents:      make(chan TradeEvent, 64),
+		symbols:          make(map[string]*Symbol),
+		symbolByID:       make(map[int64]string),
+		quotes:           make(map[string]Quote),
 		posCache:         make(map[int64]Position),
 		positionSnapshot: make(map[int64]Position),
-		specTried:   make(map[string]time.Time),
-		orderCache:  make(map[int64]Order),
-		execLearned: make(map[string]uint32),
-		subscribed:  make(map[string]bool),
-		specData:    make(map[int64][]byte),
-		done:        make(chan struct{}),
+		specTried:        make(map[string]time.Time),
+		orderCache:       make(map[int64]Order),
+		execLearned:      make(map[string]uint32),
+		subscribed:       make(map[string]bool),
+		specData:         make(map[int64][]byte),
+		done:             make(chan struct{}),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 

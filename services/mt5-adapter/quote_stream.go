@@ -37,7 +37,7 @@ type positionProfitResponse struct {
 
 type quoteStreamResponse struct {
 	quoteResponse
-	ServerTimeOffsetSeconds int64                   `json:"server_time_offset_seconds"`
+	ServerTimeOffsetSeconds int64                    `json:"server_time_offset_seconds"`
 	Positions               []positionProfitResponse `json:"positions,omitempty"`
 }
 

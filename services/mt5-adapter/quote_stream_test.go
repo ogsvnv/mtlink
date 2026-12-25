@@ -75,7 +75,7 @@ func TestQuoteStreamResponseIncludesPositionProfitUpdates(t *testing.T) {
 			Bid:    1.1,
 			Ask:    1.2,
 		},
-		Positions: []positionProfitResponse{
+		Positions:     []positionProfitResponse{
 			{Ticket: 12345, Profit: 12.5},
 		},
 	}

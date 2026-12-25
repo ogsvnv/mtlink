@@ -6,14 +6,14 @@ import (
 
 func TestPositionProfitsRevaluesMatchingPositionsFromStreamedQuote(t *testing.T) {
 	client := &Client{
-		account: Account{Currency: "USD"},
-		hasPositionSnapshot: true,
-		positionSnapshot: map[int64]Position{
+		account:              Account{Currency: "USD"},
+		hasPositionSnapshot:  true,
+		positionSnapshot:     map[int64]Position{
 			1001: {Ticket: 1001, Symbol: "EURUSD", Type: TypeBuy, Volume: 0.1, Price: 1.1, Profit: 7},
 			1002: {Ticket: 1002, Symbol: "EURUSD", Type: TypeSell, Volume: 0.1, Price: 1.2, Profit: 8},
 			1003: {Ticket: 1003, Symbol: "USDJPY", Type: TypeBuy, Volume: 0.1, Price: 150, Profit: 9},
 		},
-		symbols: map[string]*Symbol{
+		symbols:             map[string]*Symbol{
 			"EURUSD": {Name: "EURUSD", ContractSize: 100000},
 			"USDJPY": {Name: "USDJPY", ContractSize: 100000},
 		},
@@ -48,12 +48,12 @@ func TestPositionProfitsRevaluesMatchingPositionsFromStreamedQuote(t *testing.T)
 
 func TestPositionProfitsKeepsServerValueWhenCurrencyCannotBeConverted(t *testing.T) {
 	client := &Client{
-		account: Account{Currency: "USD"},
-		hasPositionSnapshot: true,
-		positionSnapshot: map[int64]Position{
+		account:              Account{Currency: "USD"},
+		hasPositionSnapshot:  true,
+		positionSnapshot:     map[int64]Position{
 			1001: {Ticket: 1001, Symbol: "USDJPY", Type: TypeBuy, Volume: 0.1, Price: 150, Profit: 12},
 		},
-		symbols: map[string]*Symbol{
+		symbols:             map[string]*Symbol{
 			"USDJPY": {Name: "USDJPY", ContractSize: 100000},
 		},
 	}
