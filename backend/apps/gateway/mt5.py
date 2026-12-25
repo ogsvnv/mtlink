@@ -560,6 +560,7 @@ class MT5Gateway:
                         low=_decimal(item.get("low")),
                         close=_decimal(item.get("close")),
                         volume=_decimal(item.get("tick_volume")),
+                        volume_type="tick",
                     )
                 )
         return result[:limit]

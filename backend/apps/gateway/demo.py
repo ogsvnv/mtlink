@@ -141,6 +141,7 @@ class DemoGateway:
                     ),
                     close=close_price,
                     volume=Decimal(100 + (index * 11 + seed) % 900),
+                    volume_type="synthetic",
                 )
             )
             cursor += interval

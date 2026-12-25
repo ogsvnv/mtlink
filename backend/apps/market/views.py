@@ -12,11 +12,12 @@ from apps.accounts.models import TradingAccount
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
+from apps.market.serializers import MarketBarSerializer
+from apps.market.services import get_cached_market_bars, store_market_bars
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     resolve_broker_instrument,
 )
-from apps.market.serializers import MarketBarSerializer
 
 
 class MarketBarsQuerySerializer(serializers.Serializer):
@@ -106,33 +107,69 @@ class MarketBarsView(APIView):
                 }
             )
 
-        try:
-            gateway = get_gateway(account)
-            if not gateway.capabilities.historical_data:
-                raise GatewayUnavailable(
-                    "Historical market data is not supported by this gateway."
+        cached = get_cached_market_bars(
+            account=account,
+            instrument=instrument,
+            timeframe=query["timeframe"],
+            start=start,
+            end=end,
+            now=now,
+        )
+        cache_hit = cached is not None
+        if cache_hit:
+            cache_state, bars = cached
+            source = cache_state.source
+            synthetic = cache_state.synthetic
+            cache_updated_at = cache_state.refreshed_at
+        else:
+            try:
+                gateway = get_gateway(account)
+                if not gateway.capabilities.historical_data:
+                    raise GatewayUnavailable(
+                        "Historical market data is not supported by this gateway."
+                    )
+                bars = gateway.list_bars(
+                    account=account,
+                    instrument=instrument,
+                    timeframe=query["timeframe"],
+                    start=start,
+                    end=end,
+                    limit=query["limit"],
                 )
-            bars = gateway.list_bars(
-                account=account,
-                instrument=instrument,
-                timeframe=query["timeframe"],
-                start=start,
-                end=end,
-                limit=query["limit"],
-            )
-        except GatewayUnavailable as error:
-            return Response(
-                {"detail": str(error) or "Gateway is not available for this account."},
-                status=status.HTTP_503_SERVICE_UNAVAILABLE,
-            )
+                cache_state = store_market_bars(
+                    account=account,
+                    instrument=instrument,
+                    timeframe=query["timeframe"],
+                    start=start,
+                    end=end,
+                    bars=bars,
+                    source=gateway.source,
+                    synthetic=gateway.capabilities.synthetic_data,
+                    now=now,
+                )
+                source = gateway.source
+                synthetic = gateway.capabilities.synthetic_data
+                cache_updated_at = cache_state.refreshed_at
+            except GatewayUnavailable as error:
+                return Response(
+                    {
+                        "detail": (
+                            str(error)
+                            or "Gateway is not available for this account."
+                        )
+                    },
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
         return Response(
             {
                 "symbol": instrument.symbol,
                 "timeframe": query["timeframe"],
-                "source": gateway.source,
-                "synthetic": gateway.capabilities.synthetic_data,
-                "updated_at": timezone.now(),
-                "results": MarketBarSerializer(bars, many=True).data,
+                "source": source,
+                "synthetic": synthetic,
+                "cached": cache_hit,
+                "cache_updated_at": cache_updated_at,
+                "updated_at": now,
+                "results": MarketBarSerializer(bars[: query["limit"]], many=True).data,
             }
         )

@@ -190,3 +190,99 @@ class BrokerSymbolRule(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.broker.slug}: {self.prefix}...{self.suffix}"
+
+
+class MarketBar(UUIDTimeStampedModel):
+    class VolumeType(models.TextChoices):
+        TICK = "tick", "Tick volume"
+        REAL = "real", "Real volume"
+        SYNTHETIC = "synthetic", "Synthetic volume"
+        UNKNOWN = "unknown", "Unknown"
+
+    account = models.ForeignKey(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="market_bars",
+    )
+    instrument = models.ForeignKey(
+        TradingInstrument,
+        on_delete=models.CASCADE,
+        related_name="market_bars",
+    )
+    timeframe = models.CharField(max_length=4)
+    time = models.DateTimeField()
+    open = models.DecimalField(max_digits=24, decimal_places=10)
+    high = models.DecimalField(max_digits=24, decimal_places=10)
+    low = models.DecimalField(max_digits=24, decimal_places=10)
+    close = models.DecimalField(max_digits=24, decimal_places=10)
+    volume = models.DecimalField(max_digits=24, decimal_places=8)
+    volume_type = models.CharField(
+        max_length=16,
+        choices=VolumeType.choices,
+        default=VolumeType.UNKNOWN,
+    )
+    source = models.CharField(max_length=64)
+    synthetic = models.BooleanField(default=False)
+    is_complete = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("time",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("account", "instrument", "timeframe", "time"),
+                name="unique_account_market_bar",
+            ),
+            models.CheckConstraint(
+                condition=Q(high__gte=F("low")),
+                name="market_bar_high_gte_low",
+            ),
+            models.CheckConstraint(
+                condition=Q(low__lte=F("open")) & Q(low__lte=F("close")),
+                name="market_bar_low_lte_prices",
+            ),
+            models.CheckConstraint(
+                condition=Q(high__gte=F("open")) & Q(high__gte=F("close")),
+                name="market_bar_high_lte_prices",
+            ),
+            models.CheckConstraint(
+                condition=Q(volume__gte=0),
+                name="market_bar_volume_nonnegative",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.instrument.symbol} {self.timeframe} @ {self.time}"
+
+
+class MarketBarCacheState(UUIDTimeStampedModel):
+    account = models.ForeignKey(
+        TradingAccount,
+        on_delete=models.CASCADE,
+        related_name="market_bar_cache_states",
+    )
+    instrument = models.ForeignKey(
+        TradingInstrument,
+        on_delete=models.CASCADE,
+        related_name="market_bar_cache_states",
+    )
+    timeframe = models.CharField(max_length=4)
+    coverage_start = models.DateTimeField()
+    coverage_end = models.DateTimeField()
+    refreshed_at = models.DateTimeField()
+    source = models.CharField(max_length=64)
+    synthetic = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("account", "instrument", "timeframe"),
+                name="unique_market_bar_cache_state",
+            ),
+            models.CheckConstraint(
+                condition=Q(coverage_end__gte=F("coverage_start")),
+                name="market_bar_cache_valid_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.instrument.symbol} {self.timeframe} cache"

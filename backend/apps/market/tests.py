@@ -19,6 +19,8 @@ from apps.market.consumers import (
 from apps.market.models import (
     BrokerSymbolMapping,
     BrokerSymbolRule,
+    MarketBar,
+    MarketBarCacheState,
     TradingInstrument,
 )
 from apps.market.symbols import (
@@ -141,6 +143,54 @@ class MarketBarsApiTests(TestCase):
         second = self.get_bars()
 
         self.assertEqual(first.data["results"], second.data["results"])
+        self.assertTrue(second.data["cached"])
+
+    def test_bars_are_persisted_and_reused_from_postgresql_cache(self):
+        first = self.get_bars()
+
+        self.assertEqual(first.status_code, 200)
+        self.assertFalse(first.data["cached"])
+        self.assertEqual(
+            MarketBar.objects.filter(
+                account=self.account,
+                instrument__symbol="EURUSD",
+                timeframe="M5",
+            ).count(),
+            3,
+        )
+        self.assertTrue(
+            MarketBar.objects.filter(
+                account=self.account,
+                instrument__symbol="EURUSD",
+                timeframe="M5",
+                volume_type=MarketBar.VolumeType.SYNTHETIC,
+                synthetic=True,
+            ).exists()
+        )
+
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            second = self.get_bars()
+
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.data["cached"])
+        get_gateway.assert_not_called()
+
+    def test_expired_historical_cache_is_refreshed(self):
+        self.get_bars()
+        state = MarketBarCacheState.objects.get(
+            account=self.account,
+            instrument__symbol="EURUSD",
+            timeframe="M5",
+        )
+        state.refreshed_at = timezone.now() - timedelta(days=2)
+        state.save(update_fields=("refreshed_at", "updated_at"))
+
+        response = self.get_bars()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["cached"])
+        state.refresh_from_db()
+        self.assertGreater(state.refreshed_at, timezone.now() - timedelta(minutes=1))
 
     def test_user_cannot_read_bars_for_another_users_account(self):
         other_account, _ = create_demo_account(self.other_user)
