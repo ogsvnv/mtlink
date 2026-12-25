@@ -4,9 +4,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.users.authentication import CsrfEnforcingSessionAuthentication
+from apps.users.models import UserPreference
 from apps.users.serializers import (
     LoginSerializer,
     RegistrationSerializer,
+    UserPreferencesSerializer,
     UserSerializer,
 )
 from apps.users.throttling import AuthAttemptThrottle
@@ -68,3 +70,20 @@ class LogoutView(APIView):
 class CurrentUserView(APIView):
     def get(self, request):
         return Response(UserSerializer(request.user).data)
+
+
+class UserPreferencesView(APIView):
+    def get(self, request):
+        preferences, _ = UserPreference.objects.get_or_create(user=request.user)
+        return Response(UserPreferencesSerializer(preferences).data)
+
+    def patch(self, request):
+        preferences, _ = UserPreference.objects.get_or_create(user=request.user)
+        serializer = UserPreferencesSerializer(
+            preferences,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
