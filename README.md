@@ -46,6 +46,8 @@ docker compose exec backend python manage.py createsuperuser
 
 http://localhost:5173/admin/login/?next=/
 
+Backend уже поддерживает пользовательскую регистрацию и вход через API (`/api/v1/auth/register/`, `/api/v1/auth/login/`, `/api/v1/auth/logout/`, `/api/v1/auth/me/`); отдельный вход через Django Admin остаётся временным решением до появления экранов регистрации и входа в интерфейсе. Обычная регистрация никогда не выдаёт прав staff/superuser; администраторы создаются только через Django Admin. Подробности — в [API-документации](docs/API.md).
+
 В dashboard нажмите «Создать демо-счёт». Для каждого пользователя создаётся собственный демо-счёт; повторный запрос не создаёт дубликат.
 
 Frontend: http://localhost:5173  
