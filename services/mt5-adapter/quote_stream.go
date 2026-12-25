@@ -191,14 +191,8 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	subscriber := &quoteStreamSubscriber{
-		symbols: make(map[string]struct{}, len(symbols)+len(positions)),
+		symbols: quoteStreamSymbolSet(symbols, positions),
 		events:  make(chan mtapi.Quote, 64),
-	}
-	for _, symbol := range symbols {
-		subscriber.symbols[symbol] = struct{}{}
-	}
-	for _, position := range positions {
-		subscriber.symbols[position.Symbol] = struct{}{}
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
@@ -314,6 +308,22 @@ func (s *apiServer) quoteStream(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+
+func quoteStreamSymbolSet(watchSymbols []string, positions []mtapi.Position) map[string]struct{} {
+	symbols := make(map[string]struct{}, len(watchSymbols)+len(positions))
+	for _, symbol := range watchSymbols {
+		if symbol != "" {
+			symbols[symbol] = struct{}{}
+		}
+	}
+	for _, position := range positions {
+		if position.Symbol != "" {
+			symbols[position.Symbol] = struct{}{}
+		}
+	}
+	return symbols
 }
 
 func parseQuoteStreamSymbols(w http.ResponseWriter, r *http.Request) ([]string, bool) {
