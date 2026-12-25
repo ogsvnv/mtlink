@@ -569,6 +569,29 @@ class MT5Gateway:
         ).aggregate(total=Sum("volume"))["total"]
         return total or Decimal("0")
 
+    @staticmethod
+    def _instrument_for_symbol(account, symbol, instruments):
+        symbol = str(symbol or "").strip()
+        if not symbol or len(symbol) > 32:
+            raise GatewayUnavailable(
+                "MT5 returned a record with an invalid instrument symbol."
+            )
+
+        instrument = instruments.get(symbol)
+        if instrument is None:
+            instrument, _ = TradingInstrument.objects.get_or_create(
+                broker=account.broker,
+                symbol=symbol,
+                defaults={
+                    # An incomplete catalog cannot establish a safe canonical alias.
+                    "canonical_symbol": "",
+                    "display_name": symbol,
+                    "asset_class": TradingInstrument.AssetClass.OTHER,
+                },
+            )
+            instruments[symbol] = instrument
+        return instrument
+
     def list_positions(self, account, *, reconcile_missing=True):
         login, params = self._ensure_session(account)
         data = self._fetch(
@@ -581,10 +604,12 @@ class MT5Gateway:
         }
         positions = []
         for item in data.get("results", []):
-            instrument = instruments.get(item.get("symbol"))
             side = item.get("side")
-            if instrument is None or side not in (Position.Side.BUY, Position.Side.SELL):
-                raise GatewayUnavailable("MT5 returned an unknown position instrument or side.")
+            if side not in (Position.Side.BUY, Position.Side.SELL):
+                raise GatewayUnavailable("MT5 returned an unknown position side.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments
+            )
             position, _ = Position.objects.update_or_create(
                 account=account,
                 external_id=str(item["ticket"]),
@@ -667,10 +692,12 @@ class MT5Gateway:
             "sell_stop_limit": (Order.Side.SELL, Order.OrderType.STOP_LIMIT),
         }
         for item in data.get("results", []):
-            instrument = instruments.get(item.get("symbol"))
             order_type = type_map.get(item.get("type"))
-            if instrument is None or order_type is None:
-                raise GatewayUnavailable("MT5 returned an unknown pending order type or instrument.")
+            if order_type is None:
+                raise GatewayUnavailable("MT5 returned an unknown pending order type.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments
+            )
             side, kind = order_type
             order, _ = Order.objects.update_or_create(
                 account=account,
@@ -712,14 +739,12 @@ class MT5Gateway:
                 continue
 
             side = item.get("side")
-            instrument = instruments.get(item.get("symbol"))
             entry_type = entry_map.get(item.get("entry"))
-            if (
-                instrument is None
-                or side not in (Deal.Side.BUY, Deal.Side.SELL)
-                or entry_type is None
-            ):
-                raise GatewayUnavailable("MT5 returned an unknown deal instrument or type.")
+            if side not in (Deal.Side.BUY, Deal.Side.SELL) or entry_type is None:
+                raise GatewayUnavailable("MT5 returned an unknown deal side or type.")
+            instrument = self._instrument_for_symbol(
+                account, item.get("symbol"), instruments
+            )
             deal, _ = Deal.objects.update_or_create(
                 account=account,
                 external_id=str(item["ticket"]),

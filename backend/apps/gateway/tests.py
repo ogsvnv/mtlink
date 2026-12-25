@@ -16,7 +16,12 @@ from apps.accounts.models import (
 )
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.mt5 import AdapterRequestError, MT5ConnectionError, MT5Gateway
-from apps.market.models import Quote, TradingInstrument
+from apps.market.models import (
+    BrokerSymbolRule,
+    Quote,
+    TradingInstrument,
+)
+from apps.market.symbols import resolve_broker_instrument
 from apps.trading.models import Deal, Position
 
 
@@ -447,6 +452,102 @@ class MT5GatewayTests(TestCase):
         self.assertEqual(deals[0].entry_type, "inout")
         self.assertFalse(
             self.account.deals.filter(external_id="3000").exists()
+        )
+
+    def test_position_sync_creates_instrument_when_symbol_catalog_is_empty(self):
+        def adapter_response_without_symbols(path, params=None):
+            if path.endswith("/symbols"):
+                return {"results": []}
+            return self.adapter_response(path, params)
+
+        self.gateway.client.get.side_effect = adapter_response_without_symbols
+
+        positions = self.gateway.list_positions(self.account)
+
+        self.assertEqual(len(positions), 1)
+        self.assertEqual(positions[0].instrument.symbol, "EURUSD")
+        self.assertEqual(positions[0].status, Position.Status.OPEN)
+        self.assertTrue(
+            TradingInstrument.objects.filter(
+                broker=self.broker,
+                symbol="EURUSD",
+                display_name="EURUSD",
+            ).exists()
+        )
+
+    def test_missing_position_symbol_does_not_create_canonical_alias_collision(self):
+        BrokerSymbolRule.objects.update_or_create(
+            broker=self.broker,
+            prefix="",
+            suffix="rfd",
+            defaults={"priority": 100, "is_active": True},
+        )
+        self.position_results = [
+            {**self.position_results[0], "symbol": "EURUSDrfd"}
+        ]
+
+        positions = self.gateway.list_positions(self.account)
+
+        catalog_instrument = TradingInstrument.objects.get(
+            broker=self.broker,
+            symbol="EURUSD",
+        )
+        fallback_instrument = positions[0].instrument
+        self.assertEqual(fallback_instrument.symbol, "EURUSDrfd")
+        self.assertEqual(fallback_instrument.canonical_symbol, "")
+        self.assertEqual(
+            resolve_broker_instrument(self.broker, "EURUSD"),
+            catalog_instrument,
+        )
+        self.assertEqual(
+            resolve_broker_instrument(self.broker, "EURUSDrfd"),
+            fallback_instrument,
+        )
+        self.assertEqual(
+            TradingInstrument.objects.filter(
+                broker=self.broker,
+                canonical_symbol="EURUSD",
+                is_active=True,
+            ).count(),
+            1,
+        )
+
+    def test_order_sync_creates_instrument_when_symbol_catalog_is_empty(self):
+        def adapter_response_without_symbols(path, params=None):
+            if path.endswith("/symbols"):
+                return {"results": []}
+            return self.adapter_response(path, params)
+
+        self.gateway.client.get.side_effect = adapter_response_without_symbols
+
+        orders = self.gateway.list_orders(self.account)
+
+        self.assertEqual(len(orders), 1)
+        self.assertEqual(orders[0].instrument.symbol, "EURUSD")
+        self.assertTrue(
+            TradingInstrument.objects.filter(
+                broker=self.broker,
+                symbol="EURUSD",
+            ).exists()
+        )
+
+    def test_deal_sync_creates_instrument_when_symbol_catalog_is_empty(self):
+        def adapter_response_without_symbols(path, params=None):
+            if path.endswith("/symbols"):
+                return {"results": []}
+            return self.adapter_response(path, params)
+
+        self.gateway.client.get.side_effect = adapter_response_without_symbols
+
+        deals = self.gateway.list_deals(self.account)
+
+        self.assertEqual(len(deals), 1)
+        self.assertEqual(deals[0].instrument.symbol, "EURUSD")
+        self.assertTrue(
+            TradingInstrument.objects.filter(
+                broker=self.broker,
+                symbol="EURUSD",
+            ).exists()
         )
 
     def test_position_sync_keeps_missing_position_unconfirmed_without_exit_deal(self):
