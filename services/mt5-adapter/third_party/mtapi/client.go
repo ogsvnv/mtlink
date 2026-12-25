@@ -133,8 +133,8 @@ type Client struct {
 	onTrade             func(TradeEvent)
 	onSpec              func(SymbolSpec)
 	onReconnect         func()
-	done      chan struct{}
-	closeOnce sync.Once
+	done                chan struct{}
+	closeOnce           sync.Once
 }
 
 // session is one established transport: a connection, its session

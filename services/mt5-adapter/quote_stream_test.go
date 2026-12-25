@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bytes"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -75,17 +75,17 @@ func TestQuoteStreamResponseIncludesPositionProfitUpdates(t *testing.T) {
 			Bid:    1.1,
 			Ask:    1.2,
 		},
-		Positions:     []positionProfitResponse{
+		Positions: []positionProfitResponse{
 			{Ticket: 12345, Profit: 12.5},
 		},
 	}
 
-	var body bytes.Buffer
-	if err := writeQuoteStreamEvent(&body, "quote", response); err != nil {
+	result := httptest.NewRecorder()
+	if err := writeQuoteStreamEvent(result, "quote", response); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body.String(), `"positions":[{"ticket":12345,"profit":12.5}]`) {
-		t.Fatalf("event does not include position P&L: %s", body.String())
+	if !strings.Contains(result.Body.String(), `"positions":[{"ticket":12345,"profit":12.5}]`) {
+		t.Fatalf("event does not include position P&L: %s", result.Body.String())
 	}
 }
 
