@@ -4,6 +4,8 @@ from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
+from apps.users.models import UserPreference
+
 
 User = get_user_model()
 
@@ -57,3 +59,13 @@ class LoginSerializer(serializers.Serializer):
         trim_whitespace=False,
         write_only=True,
     )
+
+
+class UserPreferencesSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UserPreference
+        fields = (
+            "default_timeframe",
+            "default_chart_type",
+            "show_market_watch",
+        )

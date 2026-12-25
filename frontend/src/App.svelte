@@ -26,8 +26,17 @@
   type CurrentUser = {
     id: string;
     username: string;
+    date_joined: string;
     is_staff: boolean;
   };
+
+  type UserPreferences = {
+    default_timeframe: string;
+    default_chart_type: ChartType;
+    show_market_watch: boolean;
+  };
+
+  type AppPage = "terminal" | "profile";
 
   type BrokerServerOption = {
     id: string;
@@ -261,6 +270,17 @@
   let authState = $state<AuthState>("checking");
   let authMode = $state<AuthMode>("login");
   let currentUser = $state<CurrentUser | null>(null);
+  let activePage = $state<AppPage>("terminal");
+  let userPreferences = $state<UserPreferences>({
+    default_timeframe: "M5",
+    default_chart_type: "candles",
+    show_market_watch: true,
+  });
+  let settingsLoading = $state(false);
+  let settingsSaving = $state(false);
+  let marketWatchVisibilitySaving = $state(false);
+  let settingsError = $state("");
+  let settingsMessage = $state("");
   let authUsername = $state("");
   let authPassword = $state("");
   let authPasswordConfirm = $state("");
@@ -1339,6 +1359,7 @@
       authPassword = "";
       authPasswordConfirm = "";
       authMessage = "";
+      await loadUserPreferences();
       await loadAccounts();
     } catch (error) {
       authError = error instanceof Error ? error.message : "Ошибка аутентификации.";
@@ -1361,6 +1382,121 @@
     currentUser = null;
     authState = "anonymous";
     return false;
+  }
+
+  async function loadUserPreferences(): Promise<void> {
+    settingsLoading = true;
+    settingsError = "";
+    settingsMessage = "";
+
+    try {
+      const response = await fetch("/api/v1/auth/preferences/", {
+        credentials: "same-origin",
+      });
+      if (response.status === 401) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      userPreferences = (await response.json()) as UserPreferences;
+      showMarketWatch = userPreferences.show_market_watch;
+      if (chartTabs.length === 0) {
+        timeframe = userPreferences.default_timeframe;
+        chartType = userPreferences.default_chart_type;
+      }
+    } catch {
+      settingsError = "Не удалось загрузить настройки. Повторите попытку.";
+    } finally {
+      settingsLoading = false;
+    }
+  }
+
+  async function toggleMarketWatchVisibility(): Promise<void> {
+    if (marketWatchVisibilitySaving) return;
+
+    const previousVisibility = showMarketWatch;
+    const nextVisibility = !previousVisibility;
+    marketWatchVisibilitySaving = true;
+    showMarketWatch = nextVisibility;
+    userPreferences = { ...userPreferences, show_market_watch: nextVisibility };
+    persistTerminalPreferences();
+
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch("/api/v1/auth/preferences/", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({ show_market_watch: nextVisibility }),
+      });
+      if (response.status === 401) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      userPreferences = (await response.json()) as UserPreferences;
+      showMarketWatch = userPreferences.show_market_watch;
+      persistTerminalPreferences();
+      terminalSyncError = "";
+    } catch {
+      showMarketWatch = previousVisibility;
+      userPreferences = {
+        ...userPreferences,
+        show_market_watch: previousVisibility,
+      };
+      persistTerminalPreferences();
+      terminalSyncError = "Не удалось сохранить видимость Market Watch.";
+    } finally {
+      marketWatchVisibilitySaving = false;
+    }
+  }
+
+  async function saveUserPreferences(): Promise<void> {
+    settingsSaving = true;
+    settingsError = "";
+    settingsMessage = "";
+
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch("/api/v1/auth/preferences/", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify(userPreferences),
+      });
+      if (response.status === 401) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      userPreferences = (await response.json()) as UserPreferences;
+      showMarketWatch = userPreferences.show_market_watch;
+      if (chartTabs.length === 0) {
+        timeframe = userPreferences.default_timeframe;
+        chartType = userPreferences.default_chart_type;
+      }
+      persistTerminalPreferences();
+      settingsMessage = "Настройки сохранены.";
+    } catch {
+      settingsError = "Не удалось сохранить настройки. Проверьте соединение и повторите попытку.";
+    } finally {
+      settingsSaving = false;
+    }
   }
 
   async function logout(): Promise<void> {
@@ -1404,6 +1540,11 @@
   function expireSession(): void {
     clearAccountData();
     currentUser = null;
+    userPreferences = {
+      default_timeframe: "M5",
+      default_chart_type: "candles",
+      show_market_watch: true,
+    };
     authState = "anonymous";
     authMode = "login";
     authError = "";
@@ -1556,7 +1697,13 @@
       selectChartTab(existing.id);
       return;
     }
-    const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol, timeframe: "M5", chartType: "candles", scale: 1 };
+    const tab: TerminalChartTab = {
+      id: crypto.randomUUID(),
+      symbol,
+      timeframe: userPreferences.default_timeframe,
+      chartType: userPreferences.default_chart_type,
+      scale: 1,
+    };
     chartTabs = [...chartTabs, tab];
     activeChartId = tab.id;
     selectedSymbol = tab.symbol;
@@ -2328,8 +2475,13 @@
       databaseStatus = "error";
     }
 
+    activePage = new URLSearchParams(window.location.search).get("page") === "profile"
+      ? "profile"
+      : "terminal";
+
     const authenticated = await restoreSession();
     if (authenticated) {
+      await loadUserPreferences();
       await loadAccounts();
     }
   });
@@ -2494,7 +2646,7 @@
       <span class={"status-pill " + getStatusClass(databaseStatus)}>DB {databaseStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(gatewayStatus)}>GW {gatewayStatus === "online" ? "●" : "○"}</span>
       {#if currentUser}
-        <span class="terminal-user" title="Текущий пользователь">{currentUser.username}</span>
+        <a class="terminal-user" href="/?page=profile" title="Открыть профиль и настройки">{currentUser.username}</a>
         <button class="terminal-logout-button" type="button" title="Выйти из учётной записи" onclick={logout}>Выйти</button>
         {#if logoutError}
           <span class="inline-error terminal-logout-error" role="alert" title={logoutError}>{logoutError}</span>
@@ -2507,7 +2659,100 @@
   </header>
 
   <main class="terminal-main">
-    {#if accountStatus === "loading"}
+    {#if activePage === "profile"}
+      <section class="user-profile-page">
+        <div class="user-profile-heading">
+          <div>
+            <span class="eyebrow">MT LINK · ACCOUNT</span>
+            <h1>Профиль и настройки</h1>
+            <p>Управляйте параметрами рабочего пространства.</p>
+          </div>
+          <a class="secondary-button" href="/">← Вернуться в терминал</a>
+        </div>
+
+        <div class="user-profile-grid">
+          <section class="user-profile-card">
+            <div class="user-profile-identity">
+              <span class="user-profile-avatar">{currentUser?.username.slice(0, 1).toUpperCase()}</span>
+              <div>
+                <span class="user-profile-label">УЧЁТНАЯ ЗАПИСЬ</span>
+                <h2>{currentUser?.username}</h2>
+                <p>{currentUser?.is_staff ? "Администратор MT Link" : "Пользователь MT Link"}</p>
+              </div>
+            </div>
+            <dl class="user-profile-details">
+              <div><dt>Имя пользователя</dt><dd>@{currentUser?.username}</dd></div>
+              <div>
+                <dt>Дата регистрации</dt>
+                <dd>{currentUser?.date_joined ? new Date(currentUser.date_joined).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }) : "—"}</dd>
+              </div>
+              <div><dt>Права доступа</dt><dd>{currentUser?.is_staff ? "Администратор" : "Стандартный доступ"}</dd></div>
+            </dl>
+          </section>
+
+          <section class="user-settings-card">
+            <div class="user-settings-heading">
+              <div>
+                <span class="user-profile-label">РАБОЧЕЕ ПРОСТРАНСТВО</span>
+                <h2>Настройки терминала</h2>
+                <p>Параметры по умолчанию для графиков и рыночной панели.</p>
+              </div>
+            </div>
+
+            {#if settingsLoading}
+              <div class="user-settings-loading"><span class="terminal-spinner"></span><span>Загрузка настроек…</span></div>
+            {:else}
+              <form class="user-settings-form" onsubmit={(event) => { event.preventDefault(); void saveUserPreferences(); }}>
+                <label class="user-setting-row">
+                  <span>
+                    <strong>Таймфрейм по умолчанию</strong>
+                    <small>Используется при открытии нового графика.</small>
+                  </span>
+                  <select class="user-setting-select" bind:value={userPreferences.default_timeframe}>
+                    <option value="M1">M1</option>
+                    <option value="M5">M5</option>
+                    <option value="M15">M15</option>
+                    <option value="M30">M30</option>
+                    <option value="H1">H1</option>
+                    <option value="H4">H4</option>
+                    <option value="D1">D1</option>
+                  </select>
+                </label>
+                <label class="user-setting-row">
+                  <span>
+                    <strong>Тип графика по умолчанию</strong>
+                    <small>Стиль новых графиков.</small>
+                  </span>
+                  <select class="user-setting-select" bind:value={userPreferences.default_chart_type}>
+                    <option value="candles">Свечи</option>
+                    <option value="line">Линия</option>
+                    <option value="bars">Бары</option>
+                  </select>
+                </label>
+                <label class="user-setting-row user-setting-toggle">
+                  <span>
+                    <strong>Показывать Market Watch</strong>
+                    <small>Рыночная панель со списком инструментов.</small>
+                  </span>
+                  <input type="checkbox" bind:checked={userPreferences.show_market_watch} />
+                </label>
+
+                {#if settingsError}<p class="inline-error" role="alert">{settingsError}</p>{/if}
+                {#if settingsMessage}<p class="inline-success" role="status">{settingsMessage}</p>{/if}
+                <div class="user-settings-actions">
+                  <button class="primary-button" type="submit" disabled={settingsSaving}>
+                    {settingsSaving ? "Сохранение…" : "Сохранить настройки"}
+                  </button>
+                  <button class="secondary-button" type="button" onclick={() => void loadUserPreferences()} disabled={settingsSaving}>
+                    Сбросить несохранённые изменения
+                  </button>
+                </div>
+              </form>
+            {/if}
+          </section>
+        </div>
+      </section>
+    {:else if accountStatus === "loading"}
       <div class="terminal-state"><span class="terminal-spinner"></span><strong>Подключение к MT Link…</strong><p>Загружаем торговые счета и состояние шлюза.</p></div>
     {:else if accountStatus === "error"}
       <div class="terminal-state error-state">
@@ -3089,7 +3334,13 @@
           <button class:active={activePanel === "history"} onclick={() => setActivePanel("history")}>History</button>
           <button class:active={activePanel === "journal"} onclick={() => setActivePanel("journal")}>Journal</button>
           <button class:active={activePanel === "advisor"} onclick={() => setActivePanel("advisor")}>Advisor</button>
-          <button class="dock-market-toggle" onclick={() => { showMarketWatch = !showMarketWatch; persistTerminalPreferences(); }}>{showMarketWatch ? "Скрыть Market Watch" : "Показать Market Watch"}</button>
+          <button
+            class="dock-market-toggle"
+            onclick={toggleMarketWatchVisibility}
+            disabled={marketWatchVisibilitySaving}
+          >
+            {marketWatchVisibilitySaving ? "Сохранение…" : showMarketWatch ? "Скрыть Market Watch" : "Показать Market Watch"}
+          </button>
         </nav>
         <div class="terminal-dock-content">
           {#if activePanel === "trade"}
