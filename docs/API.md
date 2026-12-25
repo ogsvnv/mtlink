@@ -594,7 +594,7 @@ Demo Gateway использует фиксированный набор инст
 
 ~~~json
 {
-  "code": "SDK_VERSION = \"0.1\"\\nNAME = \"SMA crossover\"\\nVERSION = \"1.2.0\"\\nPARAMETER_SCHEMA = {}\\n\\nclass Advisor:\\n    def __init__(self):\\n        pass\\n    def on_bar(self, close):\\n        return None\\n"
+  "code": "SDK_VERSION = \"0.1\"\nNAME = \"SMA crossover\"\nVERSION = \"1.2.0\"\nPARAMETER_SCHEMA = {}\n\nclass Advisor:\n    def __init__(self):\n        pass\n    def on_bar(self, close):\n        return None\n"
 }
 ~~~
 
