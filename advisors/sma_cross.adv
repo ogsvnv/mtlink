@@ -5,6 +5,7 @@ The returned signal is an observation, not an executable trade request.
 """
 from collections import deque
 from decimal import Decimal
+from fractions import Fraction
 from typing import Literal
 
 SDK_VERSION = "0.1"
@@ -41,9 +42,10 @@ class Advisor:
             return None
 
         values = list(self.closes)
-        # Compare averages by cross multiplication, avoiding division rounding.
-        fast_sum = sum(values[-self.fast_period:], Decimal(0))
-        slow_sum = sum(values, Decimal(0))
+        # Fractions preserve exact Decimal values regardless of context precision.
+        exact = [Fraction(value) for value in values]
+        fast_sum = sum(exact[-self.fast_period:], Fraction(0))
+        slow_sum = sum(exact, Fraction(0))
         difference = fast_sum * self.slow_period - slow_sum * self.fast_period
         direction = (difference > 0) - (difference < 0)
         if not direction:
