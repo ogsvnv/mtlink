@@ -595,7 +595,7 @@ Demo Gateway использует фиксированный набор инст
 ~~~json
 {
   "name": "SMA crossover",
-  "code": "class Advisor:\\n    pass\\n"
+  "code": "value = 42"
 }
 ~~~
 
