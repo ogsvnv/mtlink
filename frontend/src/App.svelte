@@ -1432,6 +1432,7 @@
 
       currentUser = (await loginResponse.json()) as CurrentUser;
       authState = "authenticated";
+      restoreAdvisorTabPreferences();
       authUsername = "";
       authPassword = "";
       authPasswordConfirm = "";
@@ -1809,14 +1810,71 @@
   }
 
 
+  function advisorTabPreferencesKey(): string {
+    return currentUser
+      ? `mtlink.terminal.advisors.v1.${currentUser.id}`
+      : "";
+  }
+
+  function persistAdvisorTabPreferences(): void {
+    const key = advisorTabPreferencesKey();
+    if (!key) return;
+    try {
+      const preferences = Object.fromEntries(
+        chartTabs
+          .filter((tab) => tab.advisorId !== null)
+          .map((tab) => [tab.id, {
+            advisorId: tab.advisorId,
+            autoEnabled: tab.autoEnabled,
+          }]),
+      );
+      window.localStorage.setItem(key, JSON.stringify(preferences));
+    } catch {
+      // Advisor preferences are optional; library and chart features remain available.
+    }
+  }
+
+  function restoreAdvisorTabPreferences(): void {
+    const key = advisorTabPreferencesKey();
+    if (!key) return;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as Record<string, unknown>;
+      chartTabs = chartTabs.map((tab) => {
+        const item = saved[tab.id];
+        if (!item || typeof item !== "object") return tab;
+        const preference = item as Record<string, unknown>;
+        const advisorId = typeof preference.advisorId === "string"
+          ? preference.advisorId
+          : null;
+        return {
+          ...tab,
+          advisorId,
+          autoEnabled: advisorId !== null && preference.autoEnabled === true,
+        };
+      });
+    } catch {
+      // Invalid or old per-user advisor preferences are ignored.
+    }
+  }
+
   function persistTerminalPreferences(): void {
     try {
       window.localStorage.setItem("mtlink.terminal.preferences.v1", JSON.stringify({
-        selectedAccountId, chartTabs, activeChartId, activePanel, showMarketWatch, activeSymbolsByAccount,
+        selectedAccountId,
+        chartTabs: chartTabs.map(({ id, symbol, timeframe, chartType, scale }) => ({
+          id, symbol, timeframe, chartType, scale,
+        })),
+        activeChartId,
+        activePanel,
+        showMarketWatch,
+        activeSymbolsByAccount,
       }));
     } catch {
       // Preferences are optional; terminal functionality must remain available.
     }
+    persistAdvisorTabPreferences();
   }
 
   function restoreTerminalPreferences(): void {
@@ -1847,15 +1905,14 @@
           const savedScale = typeof tab.scale === "number" && Number.isFinite(tab.scale)
             ? Math.min(2.4, Math.max(0.6, tab.scale))
             : 1;
-          const advisorId = typeof tab.advisorId === "string" ? tab.advisorId : null;
           return [{
             id: tab.id,
             symbol: tab.symbol,
             timeframe: tab.timeframe,
             chartType: savedChartType,
             scale: savedScale,
-            advisorId,
-            autoEnabled: advisorId !== null && tab.autoEnabled === true,
+            advisorId: null,
+            autoEnabled: false,
           }];
         });
       }
@@ -2712,6 +2769,7 @@
 
     const authenticated = await restoreSession();
     if (authenticated) {
+      restoreAdvisorTabPreferences();
       await loadUserPreferences();
       await loadAdvisorLibrary();
       await loadAccounts();
