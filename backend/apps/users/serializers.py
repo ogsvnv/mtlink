@@ -11,7 +11,9 @@ User = get_user_model()
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
-        fields = ("id", "username", "date_joined")
+        # is_staff нужен frontend, чтобы показывать ссылку на Django Admin
+        # только администраторам; выдать права через этот API нельзя.
+        fields = ("id", "username", "date_joined", "is_staff")
         read_only_fields = fields
 
 

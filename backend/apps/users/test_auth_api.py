@@ -48,6 +48,7 @@ class RegistrationTests(AuthApiTestCase):
         self.assertFalse(user.is_staff)
         self.assertFalse(user.is_superuser)
         self.assertEqual(response.json()["username"], "new-user")
+        self.assertFalse(response.json()["is_staff"])
         self.assertNotIn("password", response.json())
 
     def test_register_ignores_admin_flags(self):
