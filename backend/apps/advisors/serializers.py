@@ -9,7 +9,7 @@ MAX_ADVISOR_CODE_SIZE = 256 * 1024
 MAX_USER_ADVISOR_STORAGE = 10 * 1024 * 1024
 MAX_USER_ADVISOR_SCRIPTS = 100
 SUPPORTED_SDK_VERSION = "0.1"
-REQUIRED_METADATA = {"SDK_VERSION", "NAME", "PARAMETER_SCHEMA"}
+REQUIRED_METADATA = {"SDK_VERSION", "NAME", "VERSION", "PARAMETER_SCHEMA"}
 
 
 def _assignment_name(node):
@@ -96,7 +96,7 @@ def validate_advisor_source(code):
             "PARAMETER_SCHEMA должен быть словарём описаний параметров."
         )
 
-    version = metadata.get("VERSION", sdk_version)
+    version = metadata["VERSION"]
     if not isinstance(version, str) or not version.strip() or len(version) > 32:
         raise serializers.ValidationError(
             "VERSION должен быть непустой строкой длиной до 32 символов."
