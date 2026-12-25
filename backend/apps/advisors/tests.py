@@ -204,7 +204,7 @@ class AdvisorLibraryApiTests(TestCase):
             used_bytes + 1,
         ):
             response = self.create_script(
-                code=VALID_ADVISOR_SOURCE + "# additional source\\n"
+                code=VALID_ADVISOR_SOURCE + "# additional source\n"
             )
 
         self.assertEqual(response.status_code, 400)
