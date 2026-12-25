@@ -32,7 +32,7 @@ class AdvisorScriptCreateSerializer(serializers.Serializer):
         value = value.strip()
         if not value:
             raise serializers.ValidationError("Укажите название советника.")
-        if "\\x00" in value:
+        if "\x00" in value:
             raise serializers.ValidationError(
                 "Название содержит недопустимый нулевой символ."
             )
