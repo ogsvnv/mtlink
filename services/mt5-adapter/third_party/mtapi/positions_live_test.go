@@ -1,6 +1,7 @@
 package mtapi
 
 import (
+	"math"
 	"testing"
 )
 
@@ -32,13 +33,13 @@ func TestPositionProfitsRevaluesMatchingPositionsFromStreamedQuote(t *testing.T)
 	for _, update := range updates {
 		profits[update.Ticket] = update.Profit
 	}
-	if profits[1001] != 100 {
+	if math.Abs(profits[1001]-100) > 1e-8 {
 		t.Fatalf("buy profit = %v, want 100", profits[1001])
 	}
-	if profits[1002] != 800 {
+	if math.Abs(profits[1002]-800) > 1e-8 {
 		t.Fatalf("sell profit = %v, want 800", profits[1002])
 	}
-	if got := client.positionSnapshot[1001].Profit; got != 100 {
+	if got := client.positionSnapshot[1001].Profit; math.Abs(got-100) > 1e-8 {
 		t.Fatalf("cached buy profit = %v, want 100", got)
 	}
 	if got := client.positionSnapshot[1003].Profit; got != 9 {
