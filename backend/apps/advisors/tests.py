@@ -78,6 +78,12 @@ class AdvisorLibraryApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_rejects_lone_unicode_surrogate(self):
+        response = self.create_script(code="\\ud800")
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("code", response.json())
+
     def test_rejects_source_over_size_limit(self):
         response = self.create_script(code=f"value = '{'x' * (256 * 1024)}'\n")
 
