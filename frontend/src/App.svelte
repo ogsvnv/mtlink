@@ -1168,6 +1168,34 @@
     }
   }
 
+  let terminalSyncError = $state("");
+
+  async function syncTerminalState(accountId: string, isCurrent: () => boolean): Promise<void> {
+    const paths = ["orders", "deals", "risk"] as const;
+    const responses = await Promise.all([
+      ...paths.map((path) => fetch(`/api/v1/accounts/${accountId}/${path}/`, {
+        credentials: "same-origin",
+      })),
+      fetch("/api/v1/accounts/", { credentials: "same-origin" }),
+    ]);
+    if (responses.some((response) => !response.ok)) {
+      throw new Error("Не удалось синхронизировать состояние терминала.");
+    }
+    const [orderPayload, dealPayload, riskPayload, accountPayload] = await Promise.all(
+      responses.map((response) => response.json()),
+    ) as [ListPayload<Order>, ListPayload<Deal>, RiskProfile, Account[]];
+    if (!isCurrent() || selectedAccountId !== accountId) return;
+    if (!Array.isArray(orderPayload.results) || !Array.isArray(dealPayload.results)
+      || !Array.isArray(accountPayload)) {
+      throw new Error("Некорректный ответ при синхронизации терминала.");
+    }
+    orders = orderPayload.results;
+    deals = dealPayload.results;
+    riskProfile = riskPayload;
+    accounts = accountPayload;
+    await loadPositions(accountId);
+  }
+
   async function fetchCsrfToken(): Promise<string> {
     await fetch("/api/v1/csrf/", { credentials: "same-origin" });
     const token = readCookie("csrftoken");
@@ -2251,6 +2279,31 @@
 
   $effect(() => {
     const accountId = selectedAccountId;
+    const ready = !monitorLoading && authState === "authenticated";
+    if (!accountId || !ready) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const sync = async (): Promise<void> => {
+      try {
+        await syncTerminalState(accountId, () => !cancelled);
+        if (!cancelled) terminalSyncError = "";
+      } catch (error) {
+        if (!cancelled) terminalSyncError = error instanceof Error
+          ? error.message : "Ошибка синхронизации терминала.";
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void sync(), 5000);
+      }
+    };
+    terminalSyncError = "";
+    timer = window.setTimeout(() => void sync(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    const accountId = selectedAccountId;
     const symbols = liveStreamSymbols;
     const watchSymbols = activeSymbols;
     const adapterKey = activeAccount?.broker.adapter_key ?? "";
@@ -2379,10 +2432,10 @@
       {:else}
         <span class="connection-badge">Нет подключённого счёта</span>
       {/if}
+      {#if terminalSyncError}<span class="inline-error" role="alert">{terminalSyncError}</span>{/if}
       <span class={"status-pill " + getStatusClass(apiStatus)}>API {apiStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(databaseStatus)}>DB {databaseStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(gatewayStatus)}>GW {gatewayStatus === "online" ? "●" : "○"}</span>
-      <button class="terminal-icon-button" aria-label="Обновить данные" title="Обновить данные" onclick={() => selectedAccountId && loadAccountData(selectedAccountId)} disabled={!selectedAccountId || monitorLoading}>↻</button>
       {#if currentUser}
         <span class="terminal-user" title="Текущий пользователь">{currentUser.username}</span>
         <button class="terminal-logout-button" type="button" title="Выйти из учётной записи" onclick={logout}>Выйти</button>
