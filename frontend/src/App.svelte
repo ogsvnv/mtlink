@@ -255,12 +255,21 @@
   type MarketStreamState = "idle" | "connecting" | "live" | "reconnecting" | "unavailable" | "error";
   type ChartType = "candles" | "line" | "bars";
   type TerminalPanel = "trade" | "history" | "journal" | "advisor";
+  type AdvisorLibraryItem = {
+    id: string;
+    name: string;
+    sha256: string;
+    size_bytes: number;
+    created_at: string;
+  };
   type TerminalChartTab = {
     id: string;
     symbol: string;
     timeframe: string;
     chartType: ChartType;
     scale: number;
+    advisorId: string | null;
+    autoEnabled: boolean;
   };
 
   let apiStatus = $state<ServiceStatus>("checking");
@@ -339,6 +348,13 @@
   let chartScale = $state(1);
   let chartTabs = $state<TerminalChartTab[]>([]);
   let activeChartId = $state("");
+  let advisorScripts = $state<AdvisorLibraryItem[]>([]);
+  let advisorLibraryOpen = $state(false);
+  let advisorLibraryLoading = $state(false);
+  let advisorLibrarySaving = $state(false);
+  let advisorLibraryError = $state("");
+  let advisorSelectedId = $state("");
+  let advisorFileInput = $state<HTMLInputElement | null>(null);
   let activePanel = $state<TerminalPanel>("trade");
   let journalEvents = $state<JournalEvent[]>([]);
   let journalNext = $state<string | null>(null);
@@ -410,6 +426,10 @@
     mt5ServerOptions.find((server) => server.id === mt5ServerId),
   );
   const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
+  const activeChartTab = $derived(chartTabs.find((tab) => tab.id === activeChartId) ?? null);
+  const activeAdvisor = $derived(
+    advisorScripts.find((advisor) => advisor.id === activeChartTab?.advisorId) ?? null,
+  );
   const selectedInstrument = $derived(
     instruments.find((item) => item.symbol === selectedSymbol),
   );
@@ -1417,6 +1437,7 @@
       authPasswordConfirm = "";
       authMessage = "";
       await loadUserPreferences();
+      await loadAdvisorLibrary();
       await loadAccounts();
     } catch (error) {
       authError = error instanceof Error ? error.message : "Ошибка аутентификации.";
@@ -1439,6 +1460,135 @@
     currentUser = null;
     authState = "anonymous";
     return false;
+  }
+
+  async function loadAdvisorLibrary(): Promise<void> {
+    advisorLibraryLoading = true;
+    advisorLibraryError = "";
+    try {
+      const response = await fetch("/api/v1/advisors/library/", {
+        credentials: "same-origin",
+      });
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json() as { results?: AdvisorLibraryItem[] };
+      if (!Array.isArray(payload.results)) {
+        throw new Error("Некорректный ответ библиотеки советников.");
+      }
+      advisorScripts = payload.results;
+      const availableIds = new Set(advisorScripts.map((advisor) => advisor.id));
+      let assignmentsChanged = false;
+      chartTabs = chartTabs.map((tab) => {
+        if (tab.advisorId && !availableIds.has(tab.advisorId)) {
+          assignmentsChanged = true;
+          return { ...tab, advisorId: null, autoEnabled: false };
+        }
+        return tab;
+      });
+      if (assignmentsChanged) persistTerminalPreferences();
+    } catch (error) {
+      advisorLibraryError = error instanceof Error
+        ? error.message
+        : "Не удалось загрузить библиотеку советников.";
+    } finally {
+      advisorLibraryLoading = false;
+    }
+  }
+
+  async function openAdvisorLibrary(): Promise<void> {
+    advisorLibraryError = "";
+    advisorSelectedId = activeChartTab?.advisorId ?? "";
+    advisorLibraryOpen = true;
+    await loadAdvisorLibrary();
+  }
+
+  function assignAdvisorToActiveChart(advisorId: string): void {
+    if (!activeChartId) return;
+    if (advisorId && !advisorScripts.some((advisor) => advisor.id === advisorId)) {
+      advisorLibraryError = "Выбранный советник отсутствует в вашей библиотеке.";
+      return;
+    }
+    chartTabs = chartTabs.map((tab) => tab.id === activeChartId
+      ? { ...tab, advisorId: advisorId || null, autoEnabled: false }
+      : tab);
+    persistTerminalPreferences();
+    advisorLibraryOpen = false;
+    advisorLibraryError = "";
+  }
+
+  function toggleActiveAdvisorAuto(): void {
+    if (!activeChartTab?.advisorId) return;
+    chartTabs = chartTabs.map((tab) => tab.id === activeChartId
+      ? { ...tab, autoEnabled: !tab.autoEnabled }
+      : tab);
+    persistTerminalPreferences();
+  }
+
+  async function uploadAdvisorSource(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    advisorLibraryError = "";
+    const extension = file.name.toLowerCase().split(".").pop();
+    if (extension !== "py" && extension !== "adv") {
+      advisorLibraryError = "Выберите файл Python с расширением .py или .adv.";
+      input.value = "";
+      return;
+    }
+
+    advisorLibrarySaving = true;
+    try {
+      let code: string;
+      try {
+        code = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      } catch {
+        throw new Error("Файл должен содержать текст в кодировке UTF-8.");
+      }
+      if (new TextEncoder().encode(code).length > 256 * 1024) {
+        throw new Error("Размер кода не должен превышать 256 КиБ.");
+      }
+
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch("/api/v1/advisors/library/", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": csrfToken,
+        },
+        body: JSON.stringify({
+          name: file.name.replace(/\.(py|adv)$/i, ""),
+          code,
+        }),
+      });
+      const payload = await response.json().catch(() => null) as
+        | AdvisorLibraryItem
+        | Record<string, unknown>
+        | null;
+      if (!response.ok) {
+        const errors = payload && typeof payload === "object"
+          ? Object.values(payload).flat().filter((value) => typeof value === "string").join(" ")
+          : "";
+        throw new Error(errors || `Не удалось сохранить советник: HTTP ${response.status}`);
+      }
+      const advisor = payload as AdvisorLibraryItem;
+      advisorScripts = [
+        advisor,
+        ...advisorScripts.filter((item) => item.id !== advisor.id),
+      ];
+      assignAdvisorToActiveChart(advisor.id);
+    } catch (error) {
+      advisorLibraryError = error instanceof Error
+        ? error.message
+        : "Не удалось загрузить код советника.";
+    } finally {
+      advisorLibrarySaving = false;
+      input.value = "";
+    }
   }
 
   async function loadUserPreferences(): Promise<void> {
@@ -1597,6 +1747,9 @@
 
   function expireSession(): void {
     clearAccountData();
+    advisorScripts = [];
+    advisorLibraryOpen = false;
+    advisorLibraryError = "";
     currentUser = null;
     userPreferences = {
       default_timeframe: "M5",
@@ -1694,7 +1847,16 @@
           const savedScale = typeof tab.scale === "number" && Number.isFinite(tab.scale)
             ? Math.min(2.4, Math.max(0.6, tab.scale))
             : 1;
-          return [{ id: tab.id, symbol: tab.symbol, timeframe: tab.timeframe, chartType: savedChartType, scale: savedScale }];
+          const advisorId = typeof tab.advisorId === "string" ? tab.advisorId : null;
+          return [{
+            id: tab.id,
+            symbol: tab.symbol,
+            timeframe: tab.timeframe,
+            chartType: savedChartType,
+            scale: savedScale,
+            advisorId,
+            autoEnabled: advisorId !== null && tab.autoEnabled === true,
+          }];
         });
       }
       const activeTab = chartTabs.find((tab) => tab.id === activeChartId) ?? chartTabs[0];
@@ -1723,7 +1885,15 @@
     chartTabs = chartTabs.filter((tab) => symbols.has(tab.symbol));
     if (!symbols.has(selectedSymbol)) selectedSymbol = activeSymbols[0] ?? "";
     if (chartTabs.length === 0 && selectedSymbol) {
-      const tab: TerminalChartTab = { id: crypto.randomUUID(), symbol: selectedSymbol, timeframe, chartType, scale: chartScale };
+      const tab: TerminalChartTab = {
+        id: crypto.randomUUID(),
+        symbol: selectedSymbol,
+        timeframe,
+        chartType,
+        scale: chartScale,
+        advisorId: null,
+        autoEnabled: false,
+      };
       chartTabs = [tab];
       activeChartId = tab.id;
     }
@@ -1762,6 +1932,8 @@
       timeframe: userPreferences.default_timeframe,
       chartType: userPreferences.default_chart_type,
       scale: 1,
+      advisorId: null,
+      autoEnabled: false,
     };
     chartTabs = [...chartTabs, tab];
     activeChartId = tab.id;
@@ -2541,6 +2713,7 @@
     const authenticated = await restoreSession();
     if (authenticated) {
       await loadUserPreferences();
+      await loadAdvisorLibrary();
       await loadAccounts();
     }
   });
@@ -3089,14 +3262,74 @@
               disabled={!selectedSymbol || !selectedQuote}
               onclick={openNewOrder}
             >New Order</button>
+            {#if activeChartTab?.advisorId}
+              <button
+                class:active={activeChartTab.autoEnabled}
+                class="auto-mode-toggle"
+                type="button"
+                aria-pressed={activeChartTab.autoEnabled}
+                title="Режим Auto сохраняется для этой вкладки. Исполнение появится после запуска изолированного Strategy Runner."
+                onclick={toggleActiveAdvisorAuto}
+              >Auto</button>
+            {/if}
             {#if barsSynthetic}<span class="synthetic-badge chart-synthetic-indicator">DEMO · SYNTHETIC</span>{/if}
             <div class="chart-zoom">
               <button aria-label="Уменьшить масштаб" onclick={() => zoomChart(-0.2)} disabled={chartScale <= 0.6}>−</button>
               <span>{Math.round(chartScale * 100)}%</span>
               <button aria-label="Увеличить масштаб" onclick={() => zoomChart(0.2)} disabled={chartScale >= 2.4}>+</button>
             </div>
-            <button class="secondary-button advisor-soon" disabled title="Каталог советников появится после реализации Strategy API">Советники · скоро</button>
+            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => void openAdvisorLibrary()}>
+              {activeAdvisor ? activeAdvisor.name : "Добавить советник"}
+            </button>
           </div>
+          {#if advisorLibraryOpen}
+            <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+              if (event.target === event.currentTarget && !advisorLibrarySaving) advisorLibraryOpen = false;
+            }}>
+              <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-library-title">
+                <header class="account-modal-header">
+                  <div>
+                    <strong id="advisor-library-title">Библиотека советников</strong>
+                    <span>График {selectedSymbol} · один советник на вкладку</span>
+                  </div>
+                  <button type="button" aria-label="Закрыть библиотеку" onclick={() => (advisorLibraryOpen = false)} disabled={advisorLibrarySaving}>×</button>
+                </header>
+                <label class="filter-field advisor-library-select">
+                  <span>Назначенный советник</span>
+                  <select bind:value={advisorSelectedId} disabled={advisorLibraryLoading || advisorLibrarySaving}>
+                    <option value="">Без советника</option>
+                    {#each advisorScripts as advisor (advisor.id)}
+                      <option value={advisor.id}>{advisor.name}</option>
+                    {/each}
+                  </select>
+                </label>
+                {#if advisorLibraryLoading}
+                  <p class="form-note">Загрузка библиотеки…</p>
+                {:else if advisorScripts.length === 0}
+                  <p class="form-note">Библиотека пуста. Загрузите Python-файл — код будет сохранён в вашей библиотеке и доступен на других графиках.</p>
+                {/if}
+                <div class="advisor-library-upload">
+                  <input
+                    bind:this={advisorFileInput}
+                    type="file"
+                    accept=".py,.adv,text/x-python,text/plain"
+                    hidden
+                    onchange={uploadAdvisorSource}
+                  />
+                  <button class="secondary-button" type="button" onclick={() => advisorFileInput?.click()} disabled={advisorLibrarySaving}>
+                    {advisorLibrarySaving ? "Сохранение…" : "Добавить файл в библиотеку"}
+                  </button>
+                  <span>Python · UTF-8 · до 256 КиБ</span>
+                </div>
+                {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
+                <p class="account-modal-note">Auto — индивидуальный переключатель этой вкладки. Пока Strategy Runner не введён, включение Auto сохраняет состояние, но не запускает код и не отправляет сделки.</p>
+                <div class="account-modal-actions">
+                  <button class="secondary-button" type="button" onclick={() => (advisorLibraryOpen = false)} disabled={advisorLibrarySaving}>Отмена</button>
+                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorLibrarySaving}>Назначить</button>
+                </div>
+              </section>
+            </div>
+          {/if}
           {#if newOrderOpen}
             <button
               class="new-order-scrim"
