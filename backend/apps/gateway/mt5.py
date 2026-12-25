@@ -579,12 +579,28 @@ class MT5Gateway:
             item.symbol: item
             for item in self.list_instruments(account)
         }
+        normalizer = BrokerSymbolNormalizer(account.broker)
         positions = []
         for item in data.get("results", []):
-            instrument = instruments.get(item.get("symbol"))
+            symbol = str(item.get("symbol") or "").strip()
             side = item.get("side")
-            if instrument is None or side not in (Position.Side.BUY, Position.Side.SELL):
-                raise GatewayUnavailable("MT5 returned an unknown position instrument or side.")
+            if not symbol or len(symbol) > 32:
+                raise GatewayUnavailable("MT5 returned a position with an invalid instrument symbol.")
+            if side not in (Position.Side.BUY, Position.Side.SELL):
+                raise GatewayUnavailable("MT5 returned an unknown position side.")
+
+            instrument = instruments.get(symbol)
+            if instrument is None:
+                instrument, _ = TradingInstrument.objects.get_or_create(
+                    broker=account.broker,
+                    symbol=symbol,
+                    defaults={
+                        "canonical_symbol": normalizer.normalize(symbol),
+                        "display_name": symbol,
+                        "asset_class": TradingInstrument.AssetClass.OTHER,
+                    },
+                )
+                instruments[symbol] = instrument
             position, _ = Position.objects.update_or_create(
                 account=account,
                 external_id=str(item["ticket"]),
