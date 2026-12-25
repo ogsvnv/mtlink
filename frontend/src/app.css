@@ -1146,3 +1146,56 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
     flex-direction: column;
   }
 }
+
+
+.advisor-picker-trigger {
+  min-height: 32px;
+  max-width: 220px;
+  overflow: hidden;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auto-mode-toggle {
+  min-height: 32px;
+  padding: 0 13px;
+  border: 1px solid rgba(133,155,184,.2);
+  border-radius: 6px;
+  background: rgba(120,139,164,.07);
+  color: #788aa2;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .4px;
+  transition: background .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.auto-mode-toggle:hover {
+  border-color: rgba(133,155,184,.42);
+  color: #b7c5d7;
+}
+.auto-mode-toggle.active {
+  border-color: rgba(84,212,178,.72);
+  background: rgba(84,212,178,.16);
+  color: #83e6ca;
+  box-shadow: 0 0 12px rgba(84,212,178,.22), inset 0 0 8px rgba(84,212,178,.08);
+}
+.advisor-library-modal { width: min(520px, 100%); }
+.advisor-library-select { margin-bottom: 14px; }
+.advisor-library-upload {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 15px;
+  padding: 12px;
+  border: 1px dashed rgba(133,155,184,.28);
+  border-radius: 7px;
+  background: rgba(7,14,25,.25);
+}
+.advisor-library-upload span {
+  color: #8292a9;
+  font-size: 9px;
+}
+@media (max-width: 680px) {
+  .advisor-picker-trigger { max-width: 100%; margin-left: auto; }
+  .advisor-library-upload { align-items: flex-start; flex-direction: column; }
+}
