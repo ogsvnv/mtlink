@@ -4205,7 +4205,7 @@
             disabled={advisorLibrarySaving}
           >{advisorLibrarySaving ? "Проверка и сохранение…" : "Выбрать файл"}</button>
         </div>
-        <p class="account-modal-note">При добавлении проверяются SDK_VERSION, NAME, PARAMETER_SCHEMA, класс Advisor и метод on_bar. Код сохраняется в PostgreSQL, но не исполняется.</p>
+        <p class="account-modal-note">При добавлении проверяются SDK_VERSION, NAME, VERSION, PARAMETER_SCHEMA, класс Advisor и метод on_bar. Код сохраняется в PostgreSQL, но не исполняется.</p>
         {#if advisorLibraryError}<p class="inline-error" role="alert">{advisorLibraryError}</p>{/if}
         <div class="account-modal-actions">
           <button class="secondary-button" type="button" onclick={() => (advisorAddOpen = false)} disabled={advisorLibrarySaving}>Закрыть</button>
