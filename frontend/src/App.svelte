@@ -328,6 +328,7 @@
   let journalFromDate = $state("");
   let journalToDate = $state("");
   let journalRequestVersion = 0;
+  let journalExpanded = false;
   let showMarketWatch = $state(true);
   let startDate = $state(new Date().toISOString().slice(0, 10));
   let endDate = $state(new Date().toISOString().slice(0, 10));
@@ -1030,11 +1031,11 @@
     symbolSearchOpen = false;
     symbolSearch = "";
   }
-  async function loadPositions(accountId: string): Promise<void> {
+  async function loadPositions(accountId: string, signal?: AbortSignal): Promise<void> {
     const version = ++positionsRequestVersion;
     try {
       const response = await fetch(`/api/v1/accounts/${accountId}/positions/`, {
-        credentials: "same-origin",
+        credentials: "same-origin", signal,
       });
       if (!response.ok) throw new Error(await describeFailedResponse(response, "позиции"));
       const payload = await response.json() as ListPayload<Position>;
@@ -1165,6 +1166,52 @@
     } finally {
       await positionsRequest;
       monitorLoading = false;
+    }
+  }
+
+  let terminalSyncError = $state("");
+
+  let lastDealsSync = 0;
+  let lastDealsAccountId = "";
+
+  async function syncTerminalState(accountId: string, isCurrent: () => boolean): Promise<void> {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const options = { credentials: "same-origin" as const, signal: controller.signal };
+    const refreshDeals = lastDealsAccountId !== accountId || Date.now() - lastDealsSync >= 60000;
+    try {
+      const paths = refreshDeals ? ["orders", "risk", "deals"] : ["orders", "risk"];
+      const responses = await Promise.all([
+        ...paths.map((path) => fetch(`/api/v1/accounts/${accountId}/${path}/`, options)),
+        fetch("/api/v1/accounts/", options),
+      ]);
+      if (responses.some((response) => !response.ok)) {
+        throw new Error("Не удалось синхронизировать состояние терминала.");
+      }
+      const payloads = await Promise.all(responses.map((response) => response.json()));
+      if (!isCurrent() || selectedAccountId !== accountId) return;
+      const [orderPayload, riskPayload] = payloads as [ListPayload<Order>, RiskProfile];
+      const accountPayload = payloads[payloads.length - 1] as Account[];
+      const dealPayload = refreshDeals ? payloads[2] as ListPayload<Deal> : null;
+      if (!Array.isArray(orderPayload.results) || !Array.isArray(accountPayload)
+        || (dealPayload && !Array.isArray(dealPayload.results))) {
+        throw new Error("Некорректный ответ при синхронизации терминала.");
+      }
+      orders = orderPayload.results;
+      riskProfile = riskPayload;
+      accounts = accountPayload;
+      if (dealPayload) {
+        deals = dealPayload.results;
+        lastDealsSync = Date.now();
+        lastDealsAccountId = accountId;
+      }
+      await loadPositions(accountId, controller.signal);
+      if (isCurrent() && selectedAccountId === accountId && activePanel === "journal") {
+        await loadJournal(accountId, false, true, controller.signal);
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      controller.abort();
     }
   }
 
@@ -1545,18 +1592,20 @@
     return labels[level] ?? level;
   }
 
-  async function loadJournal(accountId: string, append = false): Promise<void> {
-    if (!accountId || (append && (!journalNext || journalLoadingMore))) return;
+  async function loadJournal(accountId: string, append = false, silent = false, signal?: AbortSignal): Promise<void> {
+    if (!accountId || (append && (!journalNext || journalLoadingMore))
+      || (silent && (journalLoading || journalLoadingMore))) return;
 
     const requestVersion = ++journalRequestVersion;
     if (append) {
       journalLoadingMore = true;
-    } else {
+    } else if (!silent) {
       journalLoading = true;
       journalLoadingMore = false;
       journalError = "";
       journalEvents = [];
       journalNext = null;
+      journalExpanded = false;
     }
 
     try {
@@ -1584,17 +1633,24 @@
         requestUrl = url.toString();
       }
 
-      const response = await fetch(requestUrl, { credentials: "same-origin" });
+      const response = await fetch(requestUrl, { credentials: "same-origin", signal });
       if (!response.ok) {
         throw new Error(await describeFailedResponse(response, "журнал событий"));
       }
       const payload = await response.json() as JournalListPayload;
       if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
 
-      journalEvents = append
-        ? [...journalEvents, ...payload.results]
-        : payload.results;
-      journalNext = payload.next;
+      if (silent && journalExpanded) {
+        const freshIds = new Set(payload.results.map((event) => event.id));
+        journalEvents = [...payload.results, ...journalEvents.filter((event) => !freshIds.has(event.id))];
+      } else {
+        journalEvents = append
+          ? [...journalEvents, ...payload.results.filter((event) => !journalEvents.some((old) => old.id === event.id))]
+          : payload.results;
+        journalNext = payload.next;
+      }
+      if (append) journalExpanded = true;
+      journalError = "";
     } catch (error) {
       if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
       journalError = error instanceof Error
@@ -2251,6 +2307,31 @@
 
   $effect(() => {
     const accountId = selectedAccountId;
+    const ready = !monitorLoading && authState === "authenticated";
+    if (!accountId || !ready) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const sync = async (): Promise<void> => {
+      try {
+        await syncTerminalState(accountId, () => !cancelled);
+        if (!cancelled) terminalSyncError = "";
+      } catch (error) {
+        if (!cancelled) terminalSyncError = error instanceof Error
+          ? error.message : "Ошибка синхронизации терминала.";
+      } finally {
+        if (!cancelled) timer = window.setTimeout(() => void sync(), 5000);
+      }
+    };
+    terminalSyncError = "";
+    timer = window.setTimeout(() => void sync(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    const accountId = selectedAccountId;
     const symbols = liveStreamSymbols;
     const watchSymbols = activeSymbols;
     const adapterKey = activeAccount?.broker.adapter_key ?? "";
@@ -2379,10 +2460,10 @@
       {:else}
         <span class="connection-badge">Нет подключённого счёта</span>
       {/if}
+      {#if terminalSyncError}<span class="inline-error" role="alert">{terminalSyncError}</span>{/if}
       <span class={"status-pill " + getStatusClass(apiStatus)}>API {apiStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(databaseStatus)}>DB {databaseStatus === "online" ? "●" : "○"}</span>
       <span class={"status-pill " + getStatusClass(gatewayStatus)}>GW {gatewayStatus === "online" ? "●" : "○"}</span>
-      <button class="terminal-icon-button" aria-label="Обновить данные" title="Обновить данные" onclick={() => selectedAccountId && loadAccountData(selectedAccountId)} disabled={!selectedAccountId || monitorLoading}>↻</button>
       {#if currentUser}
         <span class="terminal-user" title="Текущий пользователь">{currentUser.username}</span>
         <button class="terminal-logout-button" type="button" title="Выйти из учётной записи" onclick={logout}>Выйти</button>
@@ -3244,11 +3325,6 @@
                 <label class="filter-field"><span>С</span><input type="date" bind:value={journalFromDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
                 <label class="filter-field"><span>По</span><input type="date" bind:value={journalToDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
               </div>
-              <button
-                class="secondary-button"
-                onclick={() => void loadJournal(selectedAccountId)}
-                disabled={journalLoading}
-              >Обновить</button>
             </div>
             {#if journalError}
               <p class="inline-error">{journalError}</p>
