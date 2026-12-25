@@ -551,7 +551,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .chart-synthetic-indicator { flex: 0 0 auto; }
 .chart-line { fill: none; stroke: #70d8bd; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .market-watch-panel { display: flex; flex-direction: column; overflow: hidden; }
-.market-watch-symbol-search { position: relative; margin: 0 12px 12px; }
+.market-watch-symbol-search { position: relative; margin: 4px 12px 12px; }
 .market-watch-search-field { position: relative; }
 .market-watch-symbol-search input { box-sizing: border-box; width: 100%; min-height: 34px; padding: 0 34px 0 10px; border: 1px solid #2a3a51; border-radius: 6px; outline: 0; background: #111d30; color: #dce5f0; font: inherit; font-size: 10px; }
 .market-watch-symbol-search input:focus { border-color: rgba(84,212,178,.65); }
