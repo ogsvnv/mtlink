@@ -119,19 +119,17 @@ def store_market_bars(
                 unique_fields=("account", "instrument", "timeframe", "time"),
             )
 
-        state, created = (
-            MarketBarCacheState.objects.select_for_update().get_or_create(
-                account=account,
-                instrument=instrument,
-                timeframe=timeframe,
-                defaults={
-                    "coverage_start": start,
-                    "coverage_end": end,
-                    "refreshed_at": now,
-                    "source": source,
-                    "synthetic": synthetic,
-                },
-            )
+        state, created = MarketBarCacheState.objects.select_for_update().get_or_create(
+            account=account,
+            instrument=instrument,
+            timeframe=timeframe,
+            defaults={
+                "coverage_start": start,
+                "coverage_end": end,
+                "refreshed_at": now,
+                "source": source,
+                "synthetic": synthetic,
+            },
         )
         if not created:
             overlaps_existing_range = (

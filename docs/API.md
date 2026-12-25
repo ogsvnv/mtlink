@@ -195,8 +195,7 @@ GET /api/v1/market/bars/?account_id=<uuid>&symbol=EURUSD&timeframe=M5&from=2026-
       "high": "1.05120",
       "low": "1.04980",
       "close": "1.05090",
-      "volume": "125",
-      "volume_type": "synthetic"
+      "volume": "125"
     }
   ]
 }

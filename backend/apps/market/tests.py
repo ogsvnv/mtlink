@@ -190,7 +190,10 @@ class MarketBarsApiTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data["cached"])
         state.refresh_from_db()
-        self.assertGreater(state.refreshed_at, timezone.now() - timedelta(minutes=1))
+        self.assertGreater(
+            state.refreshed_at,
+            datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
 
     def test_user_cannot_read_bars_for_another_users_account(self):
         other_account, _ = create_demo_account(self.other_user)

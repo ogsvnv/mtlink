@@ -170,8 +170,6 @@ class MarketBarsView(APIView):
                 "cached": cache_hit,
                 "cache_updated_at": cache_updated_at,
                 "updated_at": now,
-                "results": MarketBarSerializer(
-                    bars[: query["limit"]], many=True
-                ).data,
+                "results": MarketBarSerializer(bars[: query["limit"]], many=True).data,
             }
         )
