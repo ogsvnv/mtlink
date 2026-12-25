@@ -383,7 +383,7 @@
   let marketStreamGeneration = 0;
   let marketStreamRetryAttempt = 0;
   let marketStreamNeedsSnapshot = false;
-  let latestLiveQuote: LiveQuote | null = null;
+  let latestLiveQuote = $state<LiveQuote | null>(null);
 
   function mt5BrokerOptionLabel(broker: Broker): string {
     return `${broker.name} (${broker.slug})`;
@@ -489,6 +489,11 @@
     ),
   ));
   const chartVisibleBars = $derived(bars.slice(-chartVisibleBarCount));
+  const chartLivePrice = $derived.by(() => {
+    if (latestLiveQuote?.symbol !== selectedSymbol) return null;
+    const price = Number(latestLiveQuote.bid);
+    return Number.isFinite(price) && price > 0 ? price : null;
+  });
 
   const chartPriceScale = $derived.by(() => {
     if (!chartVisibleBars.length) return { minimum: 0, maximum: 1, step: 1, digits: 5 };
@@ -499,6 +504,7 @@
       Number(bar.open),
       Number(bar.close),
     ]);
+    if (chartLivePrice !== null) values.push(chartLivePrice);
     const rawMinimum = Math.min(...values);
     const rawMaximum = Math.max(...values);
     const digits = Math.max(
@@ -533,6 +539,14 @@
     }
 
     return ticks;
+  });
+
+  const chartLivePriceY = $derived.by(() => {
+    if (chartLivePrice === null || !chartVisibleBars.length) return null;
+    const { minimum, maximum } = chartPriceScale;
+    return CHART_PLOT_BOTTOM
+      - ((chartLivePrice - minimum) / (maximum - minimum))
+      * (CHART_PLOT_BOTTOM - CHART_PLOT_TOP);
   });
 
   const chartCandles = $derived.by((): CandleShape[] => {
@@ -3201,6 +3215,15 @@
                     {:else}
                       <polyline points={chartLinePoints} class="chart-line" />
                     {/if}
+                    {#if chartLivePriceY !== null}
+                      <line
+                        x1={CHART_PLOT_LEFT}
+                        x2={CHART_PLOT_RIGHT}
+                        y1={chartLivePriceY}
+                        y2={chartLivePriceY}
+                        class="chart-live-price-line"
+                      />
+                    {/if}
                     <line x1="12" x2="988" y1="252" y2="252" class="chart-axis-line" />
                     {#each chartTimeTicks as tick}
                       <line x1={tick.x} x2={tick.x} y1="252" y2="260" class="chart-axis-tick" />
@@ -3213,12 +3236,28 @@
                     {/each}
                   </svg>
                 </div>
-                <svg class="chart-price-scale" viewBox="0 0 86 300" preserveAspectRatio="none" role="img" aria-label="Ценовая шкала">
+                <svg class="chart-price-scale" viewBox="0 0 76 300" preserveAspectRatio="none" role="img" aria-label="Ценовая шкала">
                   <line x1="0" x2="0" y1={CHART_PLOT_TOP} y2={CHART_PLOT_BOTTOM} class="chart-axis-line" />
                   {#each chartPriceTicks as tick}
                     <line x1="0" x2="6" y1={tick.y} y2={tick.y} class="chart-axis-tick" />
-                    <text x="82" y={tick.y + 3} text-anchor="end" class="chart-price-label">{tick.label}</text>
+                    <text x="9" y={tick.y + 3} text-anchor="start" class="chart-price-label">{tick.label}</text>
                   {/each}
+                  {#if chartLivePriceY !== null && chartLivePrice !== null}
+                    <rect
+                      x="7"
+                      y={chartLivePriceY - 9}
+                      width="68"
+                      height="18"
+                      rx="3"
+                      class="chart-live-price-badge"
+                    />
+                    <text
+                      x="10"
+                      y={chartLivePriceY + 3}
+                      text-anchor="start"
+                      class="chart-live-price-label"
+                    >{chartLivePrice.toFixed(chartPriceScale.digits)}</text>
+                  {/if}
                 </svg>
               </div>
             {/if}
