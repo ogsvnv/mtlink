@@ -6,6 +6,8 @@ from apps.advisors.models import AdvisorScript
 
 
 MAX_ADVISOR_CODE_SIZE = 256 * 1024
+MAX_USER_ADVISOR_STORAGE = 10 * 1024 * 1024
+MAX_USER_ADVISOR_SCRIPTS = 100
 
 
 class AdvisorScriptSerializer(serializers.ModelSerializer):
