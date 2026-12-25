@@ -201,6 +201,7 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 .quote-table th, .quote-table td { padding: 11px 16px; border-bottom: 1px solid rgba(133,155,184,.1); font-size: 10px; }
 .quote-table th { color: #7f8fa5; font-size: 9px; font-weight: 650; }
 .quote-table td { color: #dce5f0; font-variant-numeric: tabular-nums; }
+.quote-table .numeric-cell { text-align: right; }
 .quote-table tr:last-child td { border-bottom: 0; }
 .inline-error { font-size: 10px; }
 .roadmap-item.completed .roadmap-number, .roadmap-state.complete { color: #70dabc; }
