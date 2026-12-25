@@ -278,6 +278,9 @@
   let symbolSearchOpen = $state(false);
   let collapsedSymbolGroups = $state<Record<string, boolean>>({});
   let positions = $state<Position[]>([]);
+  let positionsError = $state("");
+  let positionsUpdatedAt = $state("");
+  let positionsRequestVersion = 0;
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
@@ -438,9 +441,7 @@
       : accounts,
   );
 
-  const filteredPositions = $derived(
-    selectedSymbol ? positions.filter((item) => item.symbol === selectedSymbol) : positions,
-  );
+  const filteredPositions = $derived(positions);
   const filteredOrders = $derived(
     selectedSymbol ? orders.filter((item) => item.symbol === selectedSymbol) : orders,
   );
@@ -1000,10 +1001,31 @@
     symbolSearchOpen = false;
     symbolSearch = "";
   }
+  async function loadPositions(accountId: string): Promise<void> {
+    const version = ++positionsRequestVersion;
+    try {
+      const response = await fetch(`/api/v1/accounts/${accountId}/positions/`, {
+        credentials: "same-origin",
+      });
+      if (!response.ok) throw new Error(await describeFailedResponse(response, "позиции"));
+      const payload = await response.json() as ListPayload<Position>;
+      if (!Array.isArray(payload.results)) throw new Error("Некорректный ответ списка позиций.");
+      if (selectedAccountId !== accountId || version !== positionsRequestVersion) return;
+      positions = payload.results;
+      positionsUpdatedAt = new Date().toISOString();
+      positionsError = "";
+    } catch (error) {
+      if (selectedAccountId !== accountId || version !== positionsRequestVersion) return;
+      positionsError = error instanceof Error ? error.message : "Ошибка загрузки позиций.";
+    }
+  }
+
   async function loadAccountData(accountId: string): Promise<void> {
     if (!accountId) return;
     if (selectedAccountId !== accountId) {
       positions = [];
+      positionsError = "";
+      positionsUpdatedAt = "";
       journalRequestVersion += 1;
       journalEvents = [];
       journalNext = null;
@@ -1013,11 +1035,11 @@
     monitorLoading = true;
     accountError = "";
     marketError = "";
+    const positionsRequest = loadPositions(accountId);
 
     try {
       const endpoints = [
         { path: "instruments", label: "инструменты" },
-        { path: "positions", label: "позиции" },
         { path: "orders", label: "ордера" },
         { path: "deals", label: "история сделок" },
       ] as const;
@@ -1051,18 +1073,16 @@
         throw new Error(`Не удалось загрузить данные счёта: ${failures.join("; ")}.`);
       }
 
-      const [instrumentPayload, positionPayload, orderPayload, dealPayload] = await Promise.all(
+      const [instrumentPayload, orderPayload, dealPayload] = await Promise.all(
         responses.map((response) => response.json()),
       ) as [
         ListPayload<Instrument>,
-        ListPayload<Position>,
         ListPayload<Order>,
         ListPayload<Deal>,
       ];
       const riskPayload = await riskResponse.json() as RiskProfile;
 
       instruments = instrumentPayload.results;
-      positions = positionPayload.results;
       orders = orderPayload.results;
       deals = dealPayload.results;
       riskProfile = riskPayload;
@@ -1101,7 +1121,6 @@
     } catch (error) {
       quotes = [];
       instruments = [];
-      positions = [];
       orders = [];
       deals = [];
       bars = [];
@@ -1115,6 +1134,7 @@
         : "Ошибка загрузки данных счёта.";
       gatewayStatus = "error";
     } finally {
+      await positionsRequest;
       monitorLoading = false;
     }
   }
@@ -2944,6 +2964,8 @@
           <div>
             <h2>Открытые позиции <span class="count-badge">{filteredPositions.filter((item) => item.status === "open").length}</span></h2>
             <p>Позиции без подтверждения брокера остаются в списке до сверки</p>
+            {#if positionsUpdatedAt}<p>Обновлено: {formatDateTime(positionsUpdatedAt)}</p>{/if}
+            {#if positionsError}<p class="inline-error">Ошибка загрузки позиций: {positionsError}. Последние данные могут быть устаревшими.</p>{/if}
           </div>
         </div>
         <div class="quote-table-wrap">
