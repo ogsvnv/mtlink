@@ -281,6 +281,7 @@
   let positionsError = $state("");
   let positionsUpdatedAt = $state("");
   let positionsRequestVersion = 0;
+  let marketBarsRequestVersion = 0;
   let orders = $state<Order[]>([]);
   let deals = $state<Deal[]>([]);
   let bars = $state<Bar[]>([]);
@@ -689,10 +690,20 @@
   }
 
   async function loadMarketBars(accountId: string): Promise<void> {
+    const requestVersion = ++marketBarsRequestVersion;
+    const symbol = selectedSymbol;
+    const selectedTimeframe = timeframe;
+    const isCurrentRequest = (): boolean =>
+      requestVersion === marketBarsRequestVersion
+      && selectedAccountId === accountId
+      && selectedSymbol === symbol
+      && timeframe === selectedTimeframe;
+
     marketError = "";
-    if (!selectedSymbol) {
+    if (!symbol) {
       bars = [];
       barsSource = "";
+      barsUpdatedAt = "";
       return;
     }
 
@@ -700,8 +711,8 @@
     const rangeStart = getMarketBarsStart(rangeEnd);
     const query = new URLSearchParams({
       account_id: accountId,
-      symbol: selectedSymbol,
-      timeframe,
+      symbol,
+      timeframe: selectedTimeframe,
       from: rangeStart,
       to: rangeEnd,
       limit: String(MARKET_BARS_LIMIT),
@@ -712,6 +723,7 @@
         credentials: "same-origin",
       });
       const payload = await response.json();
+      if (!isCurrentRequest()) return;
       if (!response.ok) {
         throw new Error(payload.detail ?? Object.values(payload).flat().join(" "));
       }
@@ -722,6 +734,7 @@
       barsUpdatedAt = payload.updated_at as string;
       if (latestLiveQuote) applyLiveQuoteToBars(latestLiveQuote);
     } catch (error) {
+      if (!isCurrentRequest()) return;
       bars = [];
       barsSource = "";
       marketError = error instanceof Error
@@ -1062,6 +1075,9 @@
       journalError = "";
     }
     selectedAccountId = accountId;
+    const initialMarketSymbol = selectedSymbol;
+    const initialMarketTimeframe = timeframe;
+    void loadMarketBars(accountId);
     monitorLoading = true;
     accountError = "";
     marketError = "";
@@ -1136,7 +1152,6 @@
       ) {
         await saveActiveSymbols(accountId, nextActiveSymbols);
       }
-      await loadActiveQuotes(accountId, nextActiveSymbols);
       activeSymbolsByAccount = { ...activeSymbolsByAccount, [accountId]: nextActiveSymbols };
       persistTerminalPreferences();
       if (!activeSymbols.includes(selectedSymbol)) {
@@ -1144,7 +1159,13 @@
       }
       ensureChartTabs();
       gatewayStatus = "online";
-      await loadMarketBars(accountId);
+      if (
+        selectedSymbol !== initialMarketSymbol
+        || timeframe !== initialMarketTimeframe
+      ) {
+        void loadMarketBars(accountId);
+      }
+      await loadActiveQuotes(accountId, nextActiveSymbols);
       if (activePanel === "journal") {
         void loadJournal(accountId);
       }
@@ -1475,6 +1496,14 @@
             : 1;
           return [{ id: tab.id, symbol: tab.symbol, timeframe: tab.timeframe, chartType: savedChartType, scale: savedScale }];
         });
+      }
+      const activeTab = chartTabs.find((tab) => tab.id === activeChartId) ?? chartTabs[0];
+      if (activeTab) {
+        activeChartId = activeTab.id;
+        selectedSymbol = activeTab.symbol;
+        timeframe = activeTab.timeframe;
+        chartType = activeTab.chartType;
+        chartScale = activeTab.scale;
       }
     } catch {
       chartTabs = [];
