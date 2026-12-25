@@ -10,6 +10,7 @@ from typing import Literal
 
 SDK_VERSION = "0.1"
 NAME = "SMA crossover"
+VERSION = "1.0.0"
 PARAMETER_SCHEMA = {
     "fast_period": {"type": "integer", "default": 10, "minimum": 1},
     "slow_period": {"type": "integer", "default": 30, "minimum": 2},
