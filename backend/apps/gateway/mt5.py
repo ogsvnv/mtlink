@@ -570,7 +570,7 @@ class MT5Gateway:
         return total or Decimal("0")
 
     @staticmethod
-    def _instrument_for_symbol(account, symbol, instruments, normalizer):
+    def _instrument_for_symbol(account, symbol, instruments):
         symbol = str(symbol or "").strip()
         if not symbol or len(symbol) > 32:
             raise GatewayUnavailable(
@@ -583,7 +583,8 @@ class MT5Gateway:
                 broker=account.broker,
                 symbol=symbol,
                 defaults={
-                    "canonical_symbol": normalizer.normalize(symbol),
+                    # An incomplete catalog cannot establish a safe canonical alias.
+                    "canonical_symbol": "",
                     "display_name": symbol,
                     "asset_class": TradingInstrument.AssetClass.OTHER,
                 },
@@ -601,14 +602,13 @@ class MT5Gateway:
             item.symbol: item
             for item in self.list_instruments(account)
         }
-        normalizer = BrokerSymbolNormalizer(account.broker)
         positions = []
         for item in data.get("results", []):
             side = item.get("side")
             if side not in (Position.Side.BUY, Position.Side.SELL):
                 raise GatewayUnavailable("MT5 returned an unknown position side.")
             instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
+                account, item.get("symbol"), instruments
             )
             position, _ = Position.objects.update_or_create(
                 account=account,
@@ -682,7 +682,6 @@ class MT5Gateway:
             item.symbol: item
             for item in self.list_instruments(account)
         }
-        normalizer = BrokerSymbolNormalizer(account.broker)
         orders = []
         type_map = {
             "buy_limit": (Order.Side.BUY, Order.OrderType.LIMIT),
@@ -697,7 +696,7 @@ class MT5Gateway:
             if order_type is None:
                 raise GatewayUnavailable("MT5 returned an unknown pending order type.")
             instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
+                account, item.get("symbol"), instruments
             )
             side, kind = order_type
             order, _ = Order.objects.update_or_create(
@@ -728,7 +727,6 @@ class MT5Gateway:
             item.symbol: item
             for item in self.list_instruments(account)
         }
-        normalizer = BrokerSymbolNormalizer(account.broker)
         deals = []
         entry_map = {
             "in": Deal.EntryType.IN,
@@ -745,7 +743,7 @@ class MT5Gateway:
             if side not in (Deal.Side.BUY, Deal.Side.SELL) or entry_type is None:
                 raise GatewayUnavailable("MT5 returned an unknown deal side or type.")
             instrument = self._instrument_for_symbol(
-                account, item.get("symbol"), instruments, normalizer
+                account, item.get("symbol"), instruments
             )
             deal, _ = Deal.objects.update_or_create(
                 account=account,
