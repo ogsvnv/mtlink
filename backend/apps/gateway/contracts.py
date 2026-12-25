@@ -40,6 +40,7 @@ class MarketBar:
     low: Decimal
     close: Decimal
     volume: Decimal
+    volume_type: str = "unknown"
 
 
 @dataclass(frozen=True)

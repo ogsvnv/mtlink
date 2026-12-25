@@ -7,7 +7,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from apps.accounts.models import Broker
+from apps.accounts.models import Broker, BrokerServer
 from apps.accounts.services import create_demo_account
 from apps.gateway.contracts import GatewayCapabilities
 from apps.gateway.exceptions import GatewayUnavailable
@@ -19,8 +19,12 @@ from apps.market.consumers import (
 from apps.market.models import (
     BrokerSymbolMapping,
     BrokerSymbolRule,
+    MarketBar,
+    MarketBarCacheState,
+    MarketDataFeed,
     TradingInstrument,
 )
+from apps.market.services import get_market_data_feed
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     BrokerSymbolNormalizer,
@@ -141,6 +145,166 @@ class MarketBarsApiTests(TestCase):
         second = self.get_bars()
 
         self.assertEqual(first.data["results"], second.data["results"])
+        self.assertTrue(second.data["cached"])
+
+    def test_moving_end_within_same_candle_reuses_cache(self):
+        first = self.get_bars(to=(self.start + timedelta(minutes=12)).isoformat())
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            second = self.get_bars(
+                to=(self.start + timedelta(minutes=13)).isoformat()
+            )
+
+        self.assertEqual(first.data["results"], second.data["results"])
+        self.assertTrue(second.data["cached"])
+        get_gateway.assert_not_called()
+
+    def test_partial_candle_is_preserved_on_cache_hit(self):
+        start = self.start + timedelta(minutes=1)
+        end = self.start + timedelta(minutes=4)
+        params = {"from": start.isoformat(), "to": end.isoformat()}
+
+        first = self.get_bars(**params)
+        second = self.get_bars(**params)
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data["results"], second.data["results"])
+        self.assertTrue(second.data["cached"])
+        self.assertEqual(len(second.data["results"]), 1)
+        self.assertEqual(
+            second.data["results"][0]["time"],
+            self.start.isoformat().replace("+00:00", "Z"),
+        )
+
+    def test_refreshing_overlapping_range_does_not_refresh_old_coverage(self):
+        self.get_bars()
+        old_state = MarketBarCacheState.objects.get(
+            account=self.account,
+            instrument__symbol="EURUSD",
+            timeframe="M5",
+        )
+        expired_at = datetime.now(timezone.utc) - timedelta(days=2)
+        old_state.refreshed_at = expired_at
+        old_state.save(update_fields=("refreshed_at", "updated_at"))
+
+        shifted_start = self.start + timedelta(minutes=5)
+        shifted_end = self.end + timedelta(minutes=5)
+        shifted = self.get_bars(
+            **{"from": shifted_start.isoformat(), "to": shifted_end.isoformat()}
+        )
+        self.assertEqual(shifted.status_code, 200)
+        self.assertFalse(shifted.data["cached"])
+        self.assertEqual(
+            MarketBarCacheState.objects.filter(account=self.account).count(),
+            2,
+        )
+
+        first_candle = self.get_bars(
+            **{
+                "from": self.start.isoformat(),
+                "to": (self.start + timedelta(minutes=5)).isoformat(),
+            }
+        )
+        self.assertEqual(first_candle.status_code, 200)
+        self.assertTrue(first_candle.data["cached"])
+        old_state.refresh_from_db()
+        self.assertEqual(old_state.refreshed_at, expired_at)
+
+    def test_feed_identity_changes_when_server_configuration_changes(self):
+        server = BrokerServer.objects.create(
+            broker=self.account.broker,
+            name="Demo MT5 Server",
+            ws_host="mt5-a.example.test",
+            tls_server_name="mt5-a.example.test",
+            is_demo=True,
+        )
+        self.account.server = server.name
+        self.account.save(update_fields=("server", "updated_at"))
+
+        first = self.get_bars()
+        first_feed = MarketDataFeed.objects.get(account=self.account)
+        self.assertEqual(first.data["feed"]["server"], server.name)
+        self.assertEqual(
+            first_feed.server_config["ws_host"],
+            "mt5-a.example.test",
+        )
+
+        server.ws_host = "mt5-b.example.test"
+        server.tls_server_name = "mt5-b.example.test"
+        server.save(update_fields=("ws_host", "tls_server_name", "updated_at"))
+
+        second = self.get_bars()
+        feeds = MarketDataFeed.objects.filter(account=self.account)
+
+        self.assertFalse(second.data["cached"])
+        self.assertEqual(feeds.count(), 2)
+        self.assertNotEqual(first.data["feed_id"], second.data["feed_id"])
+        self.assertEqual(
+            MarketBar.objects.filter(account=self.account)
+            .values("feed")
+            .distinct()
+            .count(),
+            2,
+        )
+
+    def test_feed_identity_changes_when_environment_changes(self):
+        first_feed = get_market_data_feed(self.account)
+        self.account.environment = "real"
+        self.account.save(update_fields=("environment", "updated_at"))
+
+        second_feed = get_market_data_feed(self.account)
+
+        self.assertNotEqual(first_feed.identity, second_feed.identity)
+        self.assertEqual(second_feed.environment, "real")
+
+    def test_bars_are_persisted_and_reused_from_postgresql_cache(self):
+        first = self.get_bars()
+
+        self.assertEqual(first.status_code, 200)
+        self.assertFalse(first.data["cached"])
+        self.assertEqual(
+            MarketBar.objects.filter(
+                account=self.account,
+                instrument__symbol="EURUSD",
+                timeframe="M5",
+            ).count(),
+            3,
+        )
+        self.assertTrue(
+            MarketBar.objects.filter(
+                account=self.account,
+                instrument__symbol="EURUSD",
+                timeframe="M5",
+                volume_type=MarketBar.VolumeType.SYNTHETIC,
+                synthetic=True,
+            ).exists()
+        )
+
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            second = self.get_bars()
+
+        self.assertEqual(second.status_code, 200)
+        self.assertTrue(second.data["cached"])
+        get_gateway.assert_not_called()
+
+    def test_historical_cache_does_not_expire(self):
+        self.get_bars()
+        state = MarketBarCacheState.objects.get(
+            account=self.account,
+            instrument__symbol="EURUSD",
+            timeframe="M5",
+        )
+        expired_at = datetime.now(timezone.utc) - timedelta(days=2)
+        state.refreshed_at = expired_at
+        state.save(update_fields=("refreshed_at", "updated_at"))
+
+        with patch("apps.market.views.get_gateway") as get_gateway:
+            response = self.get_bars()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data["cached"])
+        state.refresh_from_db()
+        self.assertEqual(state.refreshed_at, expired_at)
+        get_gateway.assert_not_called()
 
     def test_user_cannot_read_bars_for_another_users_account(self):
         other_account, _ = create_demo_account(self.other_user)

@@ -66,3 +66,4 @@ class MarketBarSerializer(serializers.Serializer):
     low = serializers.DecimalField(max_digits=24, decimal_places=10)
     close = serializers.DecimalField(max_digits=24, decimal_places=10)
     volume = serializers.DecimalField(max_digits=24, decimal_places=8)
+    volume_type = serializers.CharField(default="unknown")
