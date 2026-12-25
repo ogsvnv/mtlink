@@ -1,7 +1,7 @@
 from django.urls import path
 
-from apps.advisors.views import AdvisorFileListCreateView
+from apps.advisors.views import AdvisorLibraryView
 
 urlpatterns = [
-    path("advisors/files/", AdvisorFileListCreateView.as_view(), name="advisor-files"),
+    path("advisors/library/", AdvisorLibraryView.as_view(), name="advisor-library"),
 ]
