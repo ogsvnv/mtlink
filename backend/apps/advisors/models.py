@@ -11,6 +11,7 @@ class AdvisorScript(UUIDTimeStampedModel):
         related_name="advisor_scripts",
     )
     name = models.CharField(max_length=120)
+    version = models.CharField(max_length=32)
     code = models.TextField()
     sha256 = models.CharField(max_length=64)
     size_bytes = models.PositiveIntegerField()
@@ -25,4 +26,4 @@ class AdvisorScript(UUIDTimeStampedModel):
         ]
 
     def __str__(self):
-        return self.name
+        return f"{self.name} ({self.version})"
