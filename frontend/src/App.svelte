@@ -328,6 +328,7 @@
   let journalFromDate = $state("");
   let journalToDate = $state("");
   let journalRequestVersion = 0;
+  let journalExpanded = false;
   let showMarketWatch = $state(true);
   let startDate = $state(new Date().toISOString().slice(0, 10));
   let endDate = $state(new Date().toISOString().slice(0, 10));
@@ -1194,6 +1195,9 @@
     riskProfile = riskPayload;
     accounts = accountPayload;
     await loadPositions(accountId);
+    if (isCurrent() && selectedAccountId === accountId && activePanel === "journal") {
+      await loadJournal(accountId, false, true);
+    }
   }
 
   async function fetchCsrfToken(): Promise<string> {
@@ -1573,18 +1577,20 @@
     return labels[level] ?? level;
   }
 
-  async function loadJournal(accountId: string, append = false): Promise<void> {
-    if (!accountId || (append && (!journalNext || journalLoadingMore))) return;
+  async function loadJournal(accountId: string, append = false, silent = false): Promise<void> {
+    if (!accountId || (append && (!journalNext || journalLoadingMore))
+      || (silent && (journalLoading || journalLoadingMore))) return;
 
     const requestVersion = ++journalRequestVersion;
     if (append) {
       journalLoadingMore = true;
-    } else {
+    } else if (!silent) {
       journalLoading = true;
       journalLoadingMore = false;
       journalError = "";
       journalEvents = [];
       journalNext = null;
+      journalExpanded = false;
     }
 
     try {
@@ -1619,10 +1625,17 @@
       const payload = await response.json() as JournalListPayload;
       if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
 
-      journalEvents = append
-        ? [...journalEvents, ...payload.results]
-        : payload.results;
-      journalNext = payload.next;
+      if (silent && journalExpanded) {
+        const freshIds = new Set(payload.results.map((event) => event.id));
+        journalEvents = [...payload.results, ...journalEvents.filter((event) => !freshIds.has(event.id))];
+      } else {
+        journalEvents = append
+          ? [...journalEvents, ...payload.results.filter((event) => !journalEvents.some((old) => old.id === event.id))]
+          : payload.results;
+        journalNext = payload.next;
+      }
+      if (append) journalExpanded = true;
+      journalError = "";
     } catch (error) {
       if (requestVersion !== journalRequestVersion || accountId !== selectedAccountId) return;
       journalError = error instanceof Error
@@ -3297,11 +3310,6 @@
                 <label class="filter-field"><span>С</span><input type="date" bind:value={journalFromDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
                 <label class="filter-field"><span>По</span><input type="date" bind:value={journalToDate} onchange={() => void loadJournal(selectedAccountId)} /></label>
               </div>
-              <button
-                class="secondary-button"
-                onclick={() => void loadJournal(selectedAccountId)}
-                disabled={journalLoading}
-              >Обновить</button>
             </div>
             {#if journalError}
               <p class="inline-error">{journalError}</p>
