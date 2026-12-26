@@ -116,6 +116,8 @@ class AdvisorLibraryDetailView(APIView):
 
 
 class AdvisorInstanceListView(APIView):
+    parser_classes = [AdvisorJSONParser]
+
     def get(self, request):
         instances = (
             AdvisorInstance.objects
@@ -167,6 +169,8 @@ class AdvisorInstanceListView(APIView):
 
 
 class AdvisorInstanceDetailView(APIView):
+    parser_classes = [AdvisorJSONParser]
+
     def get_instance(self, request, instance_id):
         return get_object_or_404(
             AdvisorInstance.objects.select_related("advisor_script"),
