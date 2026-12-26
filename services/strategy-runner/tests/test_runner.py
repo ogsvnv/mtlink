@@ -79,6 +79,7 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
     def test_initialization_pipe_failure_is_reported_and_cleaned_up(self):
         runner = StrategyRunner.__new__(StrategyRunner)
         runner.instance_id = "runner-test"
+        runner.owner_identity = "runner-container:1:100"
         runner.sandbox_image = "sandbox:test"
         runner.active = {}
         runner.api = unittest.mock.Mock()
@@ -103,7 +104,7 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
         }
 
         with (
-            patch("strategy_runner.subprocess.Popen", return_value=process),
+            patch("strategy_runner.subprocess.Popen", return_value=process) as popen,
             patch.object(runner, "_start_order_worker"),
             patch.object(runner, "_start_reader"),
             patch.object(runner, "_start_stderr_reader"),
@@ -116,6 +117,11 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
         ):
             runner._start_claim(claim, "worker-1")
 
+        command = popen.call_args.args[0]
+        self.assertIn(
+            "mtlink.strategy-runner.owner=runner-container:1:100",
+            command,
+        )
         self.assertEqual(len(runner.active), 1)
         active = runner.active["run-id"]
         self.assertEqual(
@@ -152,6 +158,71 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
         self.assertFalse(StrategyRunner._stop_container(active))
         self.assertFalse(active.container_stopped)
         self.assertFalse(active.process.waited)
+
+    @patch("strategy_runner.subprocess.run")
+    def test_startup_cleanup_preserves_live_peer_and_unowned_sandboxes(self, run):
+        run.side_effect = [
+            completed(["docker", "ps", "-aq"], stdout="peer-sandbox\nold-sandbox\nlegacy-sandbox\n"),
+            completed(["docker", "inspect"], stdout="peer-container:1:100\n"),
+            completed(["docker", "ps"], stdout="peer-container\n"),
+            completed(["docker", "exec"], stdout="100\n"),
+            completed(["docker", "inspect"], stdout="old-container:1:80\n"),
+            completed(["docker", "ps"], stdout=""),
+            completed(["docker", "rm", "-f", "old-sandbox"]),
+            completed(["docker", "inspect"], stdout="\n"),
+        ]
+        runner = StrategyRunner.__new__(StrategyRunner)
+        runner.instance_id = "compose"
+
+        self.assertTrue(runner._remove_orphaned_containers())
+
+        removed = [
+            call.args[0][-1]
+            for call in run.call_args_list
+            if call.args[0][:3] == ["docker", "rm", "-f"]
+        ]
+        self.assertEqual(removed, ["old-sandbox"])
+
+    @patch("strategy_runner.subprocess.run")
+    def test_startup_cleanup_removes_sandbox_from_restarted_runner_process(self, run):
+        run.side_effect = [
+            completed(["docker", "ps", "-aq"], stdout="old-sandbox\n"),
+            completed(["docker", "inspect"], stdout="runner-container:1:99\n"),
+            completed(["docker", "ps"], stdout="runner-container\n"),
+            completed(["docker", "exec"], stdout="100\n"),
+            completed(["docker", "rm", "-f", "old-sandbox"]),
+        ]
+        runner = StrategyRunner.__new__(StrategyRunner)
+        runner.instance_id = "compose"
+
+        self.assertTrue(runner._remove_orphaned_containers())
+        self.assertEqual(
+            run.call_args_list[-1].args[0],
+            ["docker", "rm", "-f", "old-sandbox"],
+        )
+
+    @patch("strategy_runner.subprocess.run")
+    def test_startup_cleanup_fails_closed_when_peer_owner_cannot_be_verified(self, run):
+        run.side_effect = [
+            completed(["docker", "ps", "-aq"], stdout="peer-sandbox\n"),
+            completed(["docker", "inspect"], stdout="peer-container:1:100\n"),
+            completed(["docker", "ps"], stdout="peer-container\n"),
+            subprocess.CalledProcessError(
+                1,
+                ["docker", "exec"],
+                stderr="Docker daemon unavailable",
+            ),
+        ]
+        runner = StrategyRunner.__new__(StrategyRunner)
+        runner.instance_id = "compose"
+
+        self.assertFalse(runner._remove_orphaned_containers())
+        self.assertFalse(
+            any(
+                call.args[0][:3] == ["docker", "rm", "-f"]
+                for call in run.call_args_list
+            )
+        )
 
     @patch("strategy_runner.subprocess.run")
     def test_startup_cleanup_failure_prevents_runner_from_claiming(self, run):

@@ -153,6 +153,7 @@ class StrategyRunner:
             "STRATEGY_RUNNER_INSTANCE_ID",
             f"runner-{uuid.uuid4().hex[:10]}",
         )
+        self.owner_identity = self._get_owner_identity()
         self.sandbox_image = os.getenv(
             "STRATEGY_RUNNER_SANDBOX_IMAGE",
             "ghcr.io/ogsvnv/mtlink-advisor-sandbox:latest",
@@ -180,6 +181,26 @@ class StrategyRunner:
         )
         self.api = RunnerAPI(self.api_url, self.token)
         self.active = {}
+
+    @staticmethod
+    def _get_owner_identity():
+        if not os.path.exists("/.dockerenv"):
+            return ""
+
+        container_id = os.getenv("HOSTNAME", "").strip().lower()
+        if (
+            len(container_id) < 12
+            or any(character not in "0123456789abcdef" for character in container_id)
+        ):
+            return ""
+
+        try:
+            with open("/proc/self/stat", encoding="ascii") as process_stat:
+                start_time = process_stat.read().rsplit(")", 1)[1].split()[19]
+        except (OSError, IndexError):
+            return ""
+
+        return f"{container_id}:{os.getpid()}:{start_time}"
 
     def run_forever(self):
         if not self.token:
@@ -286,6 +307,14 @@ class StrategyRunner:
             "none",
             self.sandbox_image,
         ]
+        if self.owner_identity:
+            command.extend(
+                [
+                    "--label",
+                    f"mtlink.strategy-runner.owner={self.owner_identity}",
+                ]
+            )
+
         try:
             process = subprocess.Popen(
                 command,
@@ -836,26 +865,139 @@ class StrategyRunner:
                 text=True,
                 timeout=10,
             )
-            container_ids = [
-                item for item in listing.stdout.splitlines() if item
-            ]
-            if container_ids:
-                subprocess.run(
-                    ["docker", "rm", "-f", *container_ids],
+        except (OSError, subprocess.SubprocessError) as error:
+            LOGGER.warning("Could not inspect sandbox containers: %s", error)
+            return False
+
+        removed = 0
+        active = 0
+        unowned = 0
+        for container_id in (
+            item for item in listing.stdout.splitlines() if item
+        ):
+            try:
+                owner_result = subprocess.run(
+                    [
+                        "docker",
+                        "inspect",
+                        "--format",
+                        '{{ index .Config.Labels "mtlink.strategy-runner.owner" }}',
+                        container_id,
+                    ],
                     check=True,
                     capture_output=True,
                     text=True,
-                    timeout=20,
+                    timeout=10,
                 )
+            except (OSError, subprocess.SubprocessError) as error:
                 LOGGER.warning(
-                    "Removed %s orphaned sandbox container(s) from a previous Runner process.",
-                    len(container_ids),
+                    "Could not inspect sandbox owner for %s: %s",
+                    container_id,
+                    error,
                 )
-        except (OSError, subprocess.SubprocessError) as error:
-            LOGGER.warning("Could not clean previous sandbox containers: %s", error)
-            return False
-        return True
+                return False
 
+            owner_parts = owner_result.stdout.strip().split(":", 2)
+            if (
+                len(owner_parts) != 3
+                or not owner_parts[0]
+                or not owner_parts[1].isdigit()
+                or not owner_parts[2].isdigit()
+            ):
+                unowned += 1
+                LOGGER.warning(
+                    "Preserving sandbox %s without a verifiable Runner owner label.",
+                    container_id,
+                )
+                continue
+
+            owner_container, owner_pid, owner_start_time = owner_parts
+            try:
+                owner_container_result = subprocess.run(
+                    [
+                        "docker",
+                        "ps",
+                        "-q",
+                        "--no-trunc",
+                        "--filter",
+                        f"id={owner_container}",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                LOGGER.warning(
+                    "Could not verify Runner owner %s: %s",
+                    owner_container,
+                    error,
+                )
+                return False
+
+            owner_is_running = bool(owner_container_result.stdout.strip())
+            if owner_is_running:
+                process_check = (
+                    "import pathlib, sys; "
+                    "path = pathlib.Path('/proc') / sys.argv[1] / 'stat'; "
+                    "data = path.read_text().rsplit(')', 1)[1].split(); "
+                    "print(data[19])"
+                )
+                try:
+                    owner_process = subprocess.run(
+                        [
+                            "docker",
+                            "exec",
+                            owner_container,
+                            "python",
+                            "-c",
+                            process_check,
+                            owner_pid,
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                    )
+                except (OSError, subprocess.SubprocessError) as error:
+                    LOGGER.warning(
+                        "Could not verify Runner process %s in %s: %s",
+                        owner_pid,
+                        owner_container,
+                        error,
+                    )
+                    return False
+
+                if owner_process.stdout.strip() == owner_start_time:
+                    active += 1
+                    continue
+
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", container_id],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                LOGGER.warning(
+                    "Could not remove orphaned sandbox %s: %s",
+                    container_id,
+                    error,
+                )
+                return False
+            removed += 1
+
+        if removed or active or unowned:
+            LOGGER.info(
+                "Runner sandbox cleanup: removed=%s active_peers=%s "
+                "unverifiable_owners=%s.",
+                removed,
+                active,
+                unowned,
+            )
+        return True
 
 def main():
     logging.basicConfig(
