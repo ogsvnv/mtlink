@@ -117,6 +117,23 @@ def restart_advisor_run(run_id, user):
 @transaction.atomic
 def claim_next_advisor_run(worker_id, now=None):
     now = now or timezone.now()
+    existing_claim = (
+        AdvisorRun.objects.select_for_update(skip_locked=True)
+        .filter(
+            worker_id=worker_id,
+            status__in=(
+                AdvisorRun.Status.STARTING,
+                AdvisorRun.Status.RUNNING,
+                AdvisorRun.Status.STOPPING,
+            ),
+            lease_expires_at__gt=now,
+        )
+        .order_by("created_at")
+        .first()
+    )
+    if existing_claim is not None:
+        return existing_claim
+
     expired_runs = (
         AdvisorRun.objects.select_for_update(skip_locked=True)
         .filter(
