@@ -1225,6 +1225,8 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 @media (max-width: 680px) {
   .advisor-picker-trigger { max-width: 100%; margin-left: auto; }
   .advisor-library-upload { align-items: flex-start; flex-direction: column; }
+  .advisor-script-choice { align-items: stretch; flex-direction: column; }
+  .advisor-script-choice > button { width: 100%; }
 }
 
 
