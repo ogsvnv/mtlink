@@ -13,6 +13,7 @@ from apps.accounts.models import (
 from apps.advisors.models import AdvisorRun
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
+from apps.market.services import get_market_data_feed
 from apps.trading.models import RiskProfile
 
 
@@ -51,6 +52,10 @@ def _lease_expiry(now):
 def _clear_lease(run):
     run.worker_id = ""
     run.lease_expires_at = None
+
+
+def _refresh_run_feed(run):
+    run.feed = get_market_data_feed(run.account)
 
 
 def _validate_run_account(run, *, confirm_live_trading, now):
@@ -152,11 +157,17 @@ def start_advisor_run(run_id, user, confirm_live_trading=False):
         confirm_live_trading=confirm_live_trading,
         now=timezone.now(),
     )
+    current_feed = get_market_data_feed(run.account)
     if run.status in (
         AdvisorRun.Status.QUEUED,
         AdvisorRun.Status.STARTING,
         AdvisorRun.Status.RUNNING,
     ):
+        if run.feed_id != current_feed.pk:
+            raise AdvisorRunStateConflict(
+                "The account market-data source changed. Stop the run before "
+                "starting it again with the updated source."
+            )
         run.live_trading_confirmed_at = confirmation_time
         run.save(update_fields=("live_trading_confirmed_at", "updated_at"))
         return run
@@ -181,6 +192,7 @@ def start_advisor_run(run_id, user, confirm_live_trading=False):
     run.last_error_code = ""
     run.last_error_message = ""
     run.live_trading_confirmed_at = confirmation_time
+    run.feed = current_feed
     run.save()
     return run
 
@@ -267,6 +279,7 @@ def restart_advisor_run(
     run.last_error_code = ""
     run.last_error_message = ""
     run.live_trading_confirmed_at = confirmation_time
+    _refresh_run_feed(run)
     run.save()
     return run
 
@@ -405,6 +418,7 @@ def record_advisor_run_heartbeat(
             run.lease_expires_at = _lease_expiry(now)
     elif run.restart_requested:
         if worker_state == AdvisorRun.Status.STOPPED:
+            _refresh_run_feed(run)
             run.generation += 1
             run.restart_requested = False
             run.status = AdvisorRun.Status.QUEUED

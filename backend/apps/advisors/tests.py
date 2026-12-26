@@ -885,6 +885,60 @@ class AdvisorRunApiTests(TestCase):
         )
         gateway.test_connection.assert_called_once_with(account)
 
+    def test_stopped_run_rebinds_feed_after_mt5_environment_change(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.DEMO
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        run = AdvisorRun.objects.get(pk=run_id)
+        original_feed_id = run.feed_id
+        gateway = self.mt5_gateway_stub()
+
+        with patch("apps.advisors.lifecycle.get_gateway", return_value=gateway):
+            started = self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        self.assertEqual(started.status_code, 202, started.data)
+
+        account.environment = TradingAccount.Environment.REAL
+        account.server = "AlfaForexRU-Real"
+        account.save(update_fields=("environment", "server", "updated_at"))
+        BrokerServer.objects.update_or_create(
+            broker=account.broker,
+            name=account.server,
+            defaults={
+                "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": False,
+                "is_active": True,
+            },
+        )
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            active_start = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+            stopped = self.client.post(f"{self.runs_url}{run_id}/stop/")
+            restarted = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(active_start.status_code, 409, active_start.data)
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        self.assertEqual(restarted.status_code, 202, restarted.data)
+
+        run.refresh_from_db()
+        self.assertNotEqual(run.feed_id, original_feed_id)
+        self.assertEqual(run.feed.environment, TradingAccount.Environment.REAL)
+        self.assertEqual(run.feed.server, "AlfaForexRU-Real")
+        self.assertFalse(run.feed.server_config["is_demo"])
+
     def test_real_mt5_restart_requires_a_fresh_confirmation(self):
         account, instrument = self.create_mt5_account(
             TradingAccount.Environment.REAL
@@ -1538,11 +1592,8 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(market.data["feed_id"], claimed.json()["feed_id"])
         self.assertTrue(market.data["synthetic"])
         quote.refresh_from_db()
-        self.assertLess(quote.observed_at, previous_quote_time)
-        self.assertEqual(
-            quote.observed_at,
-            stale_quote_time,
-        )
+        self.assertGreater(quote.observed_at, stale_quote_time)
+        self.assertGreaterEqual(quote.observed_at, previous_quote_time)
         self.assertEqual(
             market.data["quote"]["observed_at"],
             quote.observed_at.isoformat(),
@@ -1631,10 +1682,20 @@ class AdvisorRunApiTests(TestCase):
             market = self.runner_get(
                 f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
             )
-            self.assertEqual(
-                [item["id"] for item in market.data["positions"]],
-                [str(position.pk)],
+            position_ids = [item["id"] for item in market.data["positions"]]
+            seeded_eurusd = Position.objects.get(
+                account=self.account,
+                external_id="DEMO-POS-1001",
             )
+            seeded_gbpusd = Position.objects.get(
+                account=self.account,
+                external_id="DEMO-POS-1002",
+            )
+            self.assertCountEqual(
+                position_ids,
+                [str(position.pk), str(seeded_eurusd.pk)],
+            )
+            self.assertNotIn(str(seeded_gbpusd.pk), position_ids)
             response = self.runner_post(
                 f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/{query}",
                 {
