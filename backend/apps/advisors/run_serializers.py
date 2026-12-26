@@ -38,13 +38,11 @@ class AdvisorRunSerializer(serializers.ModelSerializer):
             "status",
             "desired_state",
             "generation",
-            "worker_id",
             "lease_expires_at",
             "heartbeat_at",
             "started_at",
             "stopped_at",
             "last_error_code",
-            "last_error_message",
             "created_at",
             "updated_at",
         )
