@@ -17,7 +17,7 @@ MT Link не требует установленного терминала Meta
 - Demo Gateway предоставляет персональные тестовые счета и симулирует исполнение команд в PostgreSQL без внешних подключений.
 - MT5 Gateway подключается к торговым серверам через внутренний Go-сервис. Поддерживаются чтение счёта и торговые операции; пользователь выбирает активного брокера и заранее настроенный торговый сервер. WebSocket, TLS и смещение времени задаются отдельно для каждого торгового сервера в Django Admin.
 - Для брокерских символов поддерживаются канонические имена, точечные соответствия и правила снятия префикса/суффикса.
-- Strategy Runner: изолированное исполнение Python-советников (последующий этап).
+- Strategy Runner: доверенный Supervisor запускает изолированный контейнер .adv; SDK читает OHLCV/позиции и передаёт BUY/SELL/CLOSE intents через Risk Manager. Поддерживаются Demo Gateway и MT5 Demo; MT5 Real закрыт глобальным live-флагом и требует отдельного подтверждения запуска.
 
 ## Документация
 
@@ -29,7 +29,7 @@ MT Link не требует установленного терминала Meta
 
 ## Локальный запуск
 
-Скопируйте `.env.example` в `.env`. Задайте пароль PostgreSQL, секрет Django, Bearer token адаптера и Fernet key для шифрования брокерских паролей. `CSRF_TRUSTED_ORIGINS` должен содержать точный origin браузерного frontend; для локального Vite в шаблоне указаны `http://localhost:5173` и `http://127.0.0.1:5173`. При развёртывании замените их на фактический HTTPS-origin. Сгенерировать ключ можно командой:
+Скопируйте `.env.example` в `.env`. Задайте пароль PostgreSQL, секрет Django, Bearer token адаптера и Fernet key для шифрования брокерских паролей. Для Runner сгенерируйте STRATEGY_RUNNER_TOKEN командой `openssl rand -hex 32`. Оставьте STRATEGY_RUNNER_ALLOW_LIVE_TRADING=false, пока не завершены испытания MT5 Demo и не принято отдельное решение о включении live-советников. `CSRF_TRUSTED_ORIGINS` должен содержать точный origin браузерного frontend; для локального Vite в шаблоне указаны `http://localhost:5173` и `http://127.0.0.1:5173`. При развёртывании замените их на фактический HTTPS-origin. Сгенерировать ключ можно командой:
 
 ~~~bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -100,12 +100,20 @@ docker login ghcr.io -u ogsvnv
 
 Деплой состоит ровно из пяти этапов:
 
-1. **Сборка контейнеров** — сборка backend, frontend и MT5 Adapter с тегом текущего commit.
-2. **Тестирование контейнеров** — Django checks, проверка миграций и тесты в backend-контейнере, Svelte checks/build во frontend-контейнере, запуск MT5 Adapter и проверка health endpoint. Go tests/vet выполняются при сборке его образа.
-3. **Отправка push** — публикация трёх проверенных образов в GHCR.
+1. **Сборка контейнеров** — сборка backend, frontend, MT5 Adapter, Strategy Runner и advisor sandbox с тегом текущего commit.
+2. **Тестирование контейнеров** — Django checks, проверка миграций и тесты в backend-контейнере, Svelte checks/build во frontend-контейнере, запуск MT5 Adapter и проверка health endpoint, Runner/SDK unit tests и sandbox network isolation. Go tests/vet выполняются при сборке его образа.
+3. **Отправка push** — публикация пяти проверенных образов в GHCR (backend, frontend, MT5 Adapter, Strategy Runner и advisor sandbox).
 4. **Получение контейнеров** — синхронизация конфигурации выбранного commit на сервере и pull образов по тому же тегу.
 5. **Запуск на сервере** — запуск без локальной сборки, миграции Django и проверка API/frontend.
 
 Для production используется `compose.deploy.yaml`: исходники с хоста не монтируются в контейнеры, backend запускается через Daphne (ASGI) для поддержки WebSocket. Внешний reverse proxy перед frontend должен передавать WebSocket Upgrade/Connection для пути `/ws/`. База PostgreSQL остаётся отдельным сервисом с постоянным volume; её автоматический откат не выполняется.
 
 Параметры: `MTLINK_DEPLOY_BRANCH`, `MTLINK_DEPLOY_SERVER`, `MTLINK_REMOTE_DIR`, `MTLINK_REGISTRY`. `MTLINK_REMOTE_DIR` задаёт каталог проекта на сервере: по умолчанию `~/mtlink`, а при развёртывании на локальной машине — каталог текущего репозитория. Для неинтерактивного запуска дополнительно требуется `MTLINK_DEPLOY_CONFIRM=yes`. Журналы сохраняются в `logs/`.
+
+
+Для запуска Runner задайте один секрет STRATEGY_RUNNER_TOKEN в .env (создайте через `openssl rand -hex 32`). Compose передаёт одинаковое значение backend и Supervisor; при пустом значении Runner остаётся неактивным. Не коммитьте .env.
+
+
+### Советники на MT5 Real
+
+Создание запуска на MT5 Real не включает торговлю. По умолчанию `STRATEGY_RUNNER_ALLOW_LIVE_TRADING=false`. Чтобы включить функцию на сервере, сначала испытайте конкретный MT5 Demo-сервер, проверьте TLS-профиль и Risk Profile, затем включайте флаг на стороне оператора. Пользователь отдельно подтверждает каждый запуск и перезапуск. Все заявки идут через Trade Request и Risk Manager; в CI реальные заявки не отправляются.

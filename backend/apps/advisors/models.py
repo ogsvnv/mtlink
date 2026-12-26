@@ -113,6 +113,7 @@ class AdvisorRun(UUIDTimeStampedModel):
     stopped_at = models.DateTimeField(null=True, blank=True)
     last_error_code = models.CharField(max_length=64, blank=True)
     last_error_message = models.CharField(max_length=255, blank=True)
+    live_trading_confirmed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at",)

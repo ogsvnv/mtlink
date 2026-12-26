@@ -242,7 +242,7 @@ elif [[ "${MTLINK_DEPLOY_CONFIRM:-}" != "yes" ]]; then
 fi
 
 build_containers() {
-    docker compose -f "$repo_dir/compose.yaml" build backend frontend mt5-adapter
+    docker compose -f "$repo_dir/compose.yaml" build backend frontend mt5-adapter strategy-runner advisor-sandbox
 }
 
 test_backend_container() {
@@ -288,14 +288,31 @@ test_adapter_container() {
     return 1
 }
 
+test_runner_container() {
+    docker compose -f "$repo_dir/compose.yaml" -f "$repo_dir/compose.deploy.yaml" run --rm --no-deps \
+        strategy-runner python -m unittest discover -s tests -v
+}
+
+test_sandbox_network_isolation() {
+    docker run --rm --network none --read-only \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+        --cap-drop ALL --security-opt no-new-privileges \
+        --pids-limit 64 --memory 128m --memory-swap 128m --cpus 0.5 \
+        --user 10001:10001 --entrypoint python \
+        "$registry/mtlink-advisor-sandbox:$image_tag" \
+        -c 'import socket; s=socket.socket(); s.settimeout(1); raise SystemExit(1 if s.connect_ex(("1.1.1.1", 80)) == 0 else 0)'
+}
+
 test_containers() {
     test_backend_container || return $?
     test_frontend_container || return $?
     test_adapter_container || return $?
+    test_runner_container || return $?
+    test_sandbox_network_isolation || return $?
 }
 
 push_containers() {
-    docker compose -f "$repo_dir/compose.yaml" push backend frontend mt5-adapter
+    docker compose -f "$repo_dir/compose.yaml" push backend frontend mt5-adapter strategy-runner advisor-sandbox
 }
 
 run_stage "1. Сборка контейнеров" build_containers
@@ -454,7 +471,7 @@ fetch_containers() {
     compose=(docker compose -f compose.yaml -f compose.deploy.yaml)
     docker info >/dev/null || return $?
     "${compose[@]}" config --quiet || return $?
-    "${compose[@]}" pull backend frontend mt5-adapter
+    "${compose[@]}" pull backend frontend mt5-adapter strategy-runner advisor-sandbox
 }
 
 wait_for_http() {

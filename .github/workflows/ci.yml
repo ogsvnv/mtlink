@@ -130,6 +130,8 @@ jobs:
             exit 1
           fi
           grep -Fq 'git pull --no-tags --no-rebase --ff-only origin "$branch"' /tmp/mtlink-deploy-remote.sh
+      - name: Check deployment script is executable
+        run: test -x deploy.sh
       - name: Check deployment progress stages
         run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\.' deploy.sh)" -eq 5
       - name: Check whitespace
@@ -144,7 +146,20 @@ jobs:
           docker compose config --quiet
           docker compose -f compose.yaml -f compose.deploy.yaml config --quiet
       - name: Build deployment images
-        run: docker compose build backend frontend mt5-adapter
+        run: docker compose build backend frontend mt5-adapter strategy-runner advisor-sandbox
+      - name: Test Strategy Runner and SDK
+        run: |
+          docker compose run --rm --no-deps strategy-runner \
+            python -m unittest discover -s tests -v
+      - name: Verify sandbox network isolation
+        run: |
+          docker run --rm --network none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 64 --memory 128m --memory-swap 128m --cpus 0.5 \
+            --user 10001:10001 --entrypoint python \
+            ghcr.io/ogsvnv/mtlink-advisor-sandbox:$MTLINK_IMAGE_TAG \
+            -c 'import socket; s=socket.socket(); s.settimeout(1); raise SystemExit(1 if s.connect_ex(("1.1.1.1", 80)) == 0 else 0)'
       - name: Test backend container
         run: |
           docker compose -f compose.yaml -f compose.deploy.yaml run --rm --no-deps \

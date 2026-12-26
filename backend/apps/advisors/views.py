@@ -395,7 +395,16 @@ class AdvisorRunLifecycleView(APIView):
             )
 
         try:
-            run = operation(run_id, request.user)
+            if action == "stop":
+                run = operation(run_id, request.user)
+            else:
+                run = operation(
+                    run_id,
+                    request.user,
+                    confirm_live_trading=(
+                        request.data.get("confirm_live_trading") is True
+                    ),
+                )
         except AdvisorRun.DoesNotExist:
             return Response(
                 {"detail": "Запуск не найден."},

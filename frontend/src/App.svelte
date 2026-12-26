@@ -289,6 +289,21 @@
     created_at: string;
     updated_at: string;
   };
+  type AdvisorRunItem = {
+    id: string;
+    advisor_instance_id: string;
+    account_id: string;
+    instrument_id: string;
+    symbol: string;
+    timeframe: string;
+    status: "created" | "queued" | "starting" | "running" | "stopping" | "stopped" | "failed";
+    desired_state: "running" | "stopped";
+    restart_requested: boolean;
+    generation: number;
+    last_error_code: string;
+    created_at: string;
+    updated_at: string;
+  };
   type TerminalChartTab = {
     id: string;
     symbol: string;
@@ -377,6 +392,9 @@
   let activeChartId = $state("");
   let advisorScripts = $state<AdvisorLibraryItem[]>([]);
   let advisorInstances = $state<AdvisorInstanceItem[]>([]);
+  let advisorRuns = $state<AdvisorRunItem[]>([]);
+  let advisorRunBusy = $state(false);
+  let advisorRunError = $state("");
   let advisorPageTab = $state<"library" | "instances">("library");
   let advisorAssignmentOpen = $state(false);
   let advisorAddOpen = $state(false);
@@ -467,6 +485,19 @@
   const activeChartTab = $derived(chartTabs.find((tab) => tab.id === activeChartId) ?? null);
   const activeAdvisor = $derived(
     advisorInstances.find((instance) => instance.id === activeChartTab?.advisorInstanceId) ?? null,
+  );
+  const matchingAdvisorRun = $derived.by(() => advisorRuns
+    .filter((run) => (
+      run.advisor_instance_id === activeChartTab?.advisorInstanceId
+      && run.account_id === selectedAccountId
+      && run.instrument_id === selectedInstrument?.id
+      && run.timeframe === timeframe
+    ))
+    .sort((left, right) => right.created_at.localeCompare(left.created_at))[0] ?? null);
+  const activeAdvisorRun = $derived(
+    matchingAdvisorRun && ["queued", "starting", "running", "stopping"].includes(matchingAdvisorRun.status)
+      ? matchingAdvisorRun
+      : null,
   );
   const selectedAdvisorInstanceScript = $derived(
     advisorScripts.find((advisor) => advisor.id === advisorInstanceScriptId) ?? null,
@@ -1536,6 +1567,43 @@
     if (assignmentsChanged) persistTerminalPreferences();
   }
 
+  async function loadAdvisorRuns(): Promise<void> {
+    try {
+      const response = await fetch("/api/v1/advisor-runs/?page_size=100", {
+        credentials: "same-origin",
+      });
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json() as { results?: AdvisorRunItem[] };
+      if (!Array.isArray(payload.results)) {
+        throw new Error("Некорректный ответ списка запусков советников.");
+      }
+      advisorRuns = payload.results;
+      let changed = false;
+      chartTabs = chartTabs.map((tab) => {
+        const instrument = instruments.find((item) => item.symbol === tab.symbol);
+        const running = advisorRuns.some((run) => (
+          run.advisor_instance_id === tab.advisorInstanceId
+          && run.account_id === selectedAccountId
+          && run.instrument_id === instrument?.id
+          && run.timeframe === tab.timeframe
+          && ["queued", "starting", "running", "stopping"].includes(run.status)
+        ));
+        if (tab.autoEnabled !== running) changed = true;
+        return tab.autoEnabled === running ? tab : { ...tab, autoEnabled: running };
+      });
+      if (changed) persistAdvisorTabPreferences();
+      advisorRunError = "";
+    } catch (error) {
+      advisorRunError = error instanceof Error
+        ? error.message
+        : "Не удалось обновить состояние советников.";
+    }
+  }
+
   async function loadAdvisorLibrary(): Promise<void> {
     advisorLibraryLoading = true;
     advisorLibraryError = "";
@@ -1738,12 +1806,109 @@
     advisorLibraryError = "";
   }
 
-  function toggleActiveAdvisorAuto(): void {
-    if (!activeChartTab?.advisorInstanceId) return;
-    chartTabs = chartTabs.map((tab) => tab.id === activeChartId
-      ? { ...tab, autoEnabled: !tab.autoEnabled }
-      : tab);
-    persistTerminalPreferences();
+  async function toggleActiveAdvisorAuto(): Promise<void> {
+    if (
+      advisorRunBusy
+      || !activeChartTab?.advisorInstanceId
+      || !activeAccount
+      || !selectedInstrument
+    ) return;
+
+    const isDemoGateway = (
+      activeAccount.environment === "demo"
+      && activeAccount.broker.adapter_key === "demo-gateway"
+    );
+    const isMt5Account = (
+      activeAccount.broker.adapter_key === "mt5"
+      && (activeAccount.environment === "demo" || activeAccount.environment === "real")
+    );
+    if (!isDemoGateway && !isMt5Account) {
+      advisorRunError = "Советники поддерживают Demo Gateway и MT5.";
+      return;
+    }
+
+    const requiresLiveConfirmation = (
+      isMt5Account && activeAccount.environment === "real"
+    );
+    const willStart = activeAdvisorRun === null;
+    if (willStart && requiresLiveConfirmation) {
+      if (!riskProfile?.trading_enabled || riskProfile.is_halted) {
+        advisorRunError = riskProfile?.is_halted
+          ? "Торговля остановлена Risk Manager. Сначала устраните блокировку."
+          : "Сначала разрешите торговлю для этого счёта в настройках Risk.";
+        return;
+      }
+      const confirmed = window.confirm(
+        `Вы разрешаете советнику отправлять реальные торговые заявки через MT5 на счёте «${activeAccount.name}» по инструменту ${selectedInstrument.symbol}. Все заявки пройдут Risk Manager. Продолжить?`,
+      );
+      if (!confirmed) return;
+    }
+
+    const liveConfirmation = requiresLiveConfirmation
+      ? { confirm_live_trading: true }
+      : undefined;
+
+    advisorRunBusy = true;
+    advisorRunError = "";
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const sendAction = async (url: string, payload?: Record<string, unknown>) => {
+        const response = await fetch(url, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          ...(payload ? { body: JSON.stringify(payload) } : {}),
+        });
+        const result = await response.json().catch(() => null) as
+          | Record<string, unknown>
+          | null;
+        if (response.status === 401 || response.status === 403) {
+          expireSession();
+          throw new Error("Сессия завершена. Войдите снова.");
+        }
+        if (!response.ok) {
+          throw new Error(
+            typeof result?.detail === "string"
+              ? result.detail
+              : `Запрос к Strategy Runner завершился с HTTP ${response.status}.`,
+          );
+        }
+        return result;
+      };
+
+      const actionUrl = (runId: string, action: "start" | "stop" | "restart") =>
+        `/api/v1/advisor-runs/${runId}/${action}/`;
+
+      if (activeAdvisorRun) {
+        if (activeAdvisorRun.status === "stopping") {
+          throw new Error("Советник уже останавливается. Дождитесь подтверждения Runner.");
+        }
+        await sendAction(actionUrl(activeAdvisorRun.id, "stop"));
+      } else if (matchingAdvisorRun) {
+        const action = matchingAdvisorRun.status === "failed" ? "restart" : "start";
+        await sendAction(actionUrl(matchingAdvisorRun.id, action), liveConfirmation);
+      } else {
+        const created = await sendAction("/api/v1/advisor-runs/", {
+          advisor_instance_id: activeChartTab.advisorInstanceId,
+          account_id: selectedAccountId,
+          instrument_id: selectedInstrument.id,
+          timeframe,
+        });
+        const runId = typeof created?.id === "string" ? created.id : "";
+        if (!runId) throw new Error("Backend не вернул идентификатор запуска.");
+        await sendAction(actionUrl(runId, "start"), liveConfirmation);
+      }
+      await loadAdvisorRuns();
+    } catch (error) {
+      advisorRunError = error instanceof Error
+        ? error.message
+        : "Не удалось изменить состояние советника.";
+    } finally {
+      advisorRunBusy = false;
+    }
   }
 
   async function uploadAdvisorSource(event: Event): Promise<void> {
@@ -2113,7 +2278,8 @@
         return {
           ...tab,
           advisorInstanceId,
-          autoEnabled: advisorInstanceId !== null && preference.autoEnabled === true,
+          // Server-side AdvisorRun is the source of truth for Auto state.
+          autoEnabled: false,
         };
       });
     } catch {
@@ -3041,7 +3207,24 @@
       await loadUserPreferences();
       await loadAdvisorLibrary();
       await loadAccounts();
+      await loadAdvisorRuns();
     }
+  });
+
+  $effect(() => {
+    const ready = authState === "authenticated";
+    if (!ready) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async (): Promise<void> => {
+      await loadAdvisorRuns();
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 3000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   });
 
   $effect(() => {
@@ -3745,14 +3928,18 @@
             >New Order</button>
             {#if activeChartTab?.advisorInstanceId}
               <button
-                class:active={activeChartTab.autoEnabled}
+                class:active={activeAdvisorRun !== null}
                 class="auto-mode-toggle"
                 type="button"
-                aria-pressed={activeChartTab.autoEnabled}
-                title="Режим Auto сохраняется для этой вкладки. Исполнение появится после запуска изолированного Strategy Runner."
-                onclick={toggleActiveAdvisorAuto}
-              >Auto</button>
+                aria-pressed={activeAdvisorRun !== null}
+                disabled={advisorRunBusy || activeAdvisorRun?.status === "stopping" || !activeAccount || !selectedInstrument}
+                title={activeAdvisorRun
+                  ? `Советник: ${activeAdvisorRun.status}`
+                  : "Запустить советник в изолированном Demo-контейнере"}
+                onclick={() => void toggleActiveAdvisorAuto()}
+              >{advisorRunBusy ? "…" : activeAdvisorRun?.status === "starting" || activeAdvisorRun?.status === "queued" ? "Auto…" : "Auto"}</button>
             {/if}
+            {#if advisorRunError}<span class="inline-error" role="alert">{advisorRunError}</span>{/if}
             {#if barsSynthetic}<span class="synthetic-badge chart-synthetic-indicator">DEMO · SYNTHETIC</span>{/if}
             <div class="chart-zoom">
               <button aria-label="Уменьшить масштаб" onclick={() => zoomChart(-0.2)} disabled={chartScale <= 0.6}>−</button>
@@ -3791,7 +3978,7 @@
                   </label>
                 {/if}
                 {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
-                <div class="account-modal-note">Auto выключен по умолчанию. До появления Strategy Runner переключатель сохраняет только состояние интерфейса.</div>
+                <div class="account-modal-note">Auto запускает выбранный экземпляр в изолированном контейнере. Пока поддерживаются только счета Demo Gateway. Все заявки проходят серверный Risk Manager; включение Auto не отменяет ограничения Risk Profile.</div>
                 <div class="account-modal-actions">
                   <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
                   <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0}>Назначить</button>

@@ -57,7 +57,10 @@ class MT5GatewayTests(TestCase):
         BrokerServer.objects.update_or_create(
             broker=self.broker,
             name=self.account.server,
-            defaults={"tls_server_name": "trade.alfaforex.ru"},
+            defaults={
+                "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": True,
+            },
         )
         AccountConnection.objects.create(
             account=self.account,
@@ -158,6 +161,17 @@ class MT5GatewayTests(TestCase):
         if path.endswith("/positions"):
             return {"results": self.position_results}
         return {}
+
+    def test_gateway_rejects_server_environment_mismatch(self):
+        BrokerServer.objects.filter(
+            broker=self.broker,
+            name=self.account.server,
+        ).update(is_demo=False)
+
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertIn("environment does not match", health.error_message)
 
     def test_gateway_exposes_mt5_trading_capabilities(self):
         self.assertTrue(self.gateway.capabilities.trading)
@@ -829,6 +843,10 @@ class MT5GatewayTests(TestCase):
     def test_real_mt5_account_can_read_quotes(self):
         self.account.environment = TradingAccount.Environment.REAL
         self.account.save(update_fields=("environment",))
+        BrokerServer.objects.filter(
+            broker=self.broker,
+            name=self.account.server,
+        ).update(is_demo=False)
 
         quotes = self.gateway.list_quotes(self.account)
 
@@ -852,6 +870,7 @@ class MT5GatewayTests(TestCase):
             broker=self.broker,
             name=account.server,
             tls_server_name="trade.alfaforex.ru",
+            is_demo=True,
         )
         self.gateway.client.get.side_effect = AdapterRequestError(
             404,
@@ -899,6 +918,7 @@ class MT5GatewayTests(TestCase):
                 "ws_host": "trade.alfaforex.ru",
                 "tls_server_name": "trade.alfaforex.ru",
                 "server_time_offset_seconds": 10800,
+                "is_demo": True,
             },
         )
         self.gateway.client.get.side_effect = AdapterRequestError(
@@ -978,6 +998,7 @@ class MT5GatewayTests(TestCase):
             broker=self.broker,
             name=account.server,
             tls_server_name="trade.alfaforex.ru",
+            is_demo=True,
         )
         self.gateway.client.get.side_effect = AdapterRequestError(
             404,

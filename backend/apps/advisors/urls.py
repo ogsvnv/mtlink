@@ -1,5 +1,10 @@
 from django.urls import path
 
+from apps.advisors.runner_api import (
+    AdvisorRunMarketView,
+    AdvisorRunSourceView,
+    AdvisorRunTradeIntentView,
+)
 from apps.advisors.views import (
     AdvisorInstanceDetailView,
     AdvisorInstanceListView,
@@ -57,5 +62,20 @@ urlpatterns = [
         "internal/strategy-runner/runs/<uuid:run_id>/heartbeat/",
         AdvisorRunHeartbeatView.as_view(),
         name="advisor-run-heartbeat",
+    ),
+    path(
+        "internal/strategy-runner/runs/<uuid:run_id>/source/",
+        AdvisorRunSourceView.as_view(),
+        name="advisor-run-source",
+    ),
+    path(
+        "internal/strategy-runner/runs/<uuid:run_id>/market/",
+        AdvisorRunMarketView.as_view(),
+        name="advisor-run-market",
+    ),
+    path(
+        "internal/strategy-runner/runs/<uuid:run_id>/orders/",
+        AdvisorRunTradeIntentView.as_view(),
+        name="advisor-run-trade-intent",
     ),
 ]

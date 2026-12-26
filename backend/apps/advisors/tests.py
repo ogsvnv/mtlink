@@ -1,21 +1,28 @@
+import hashlib
+import uuid
 from datetime import timedelta
 from importlib import import_module
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.exceptions import ParseError
 
-from apps.accounts.models import Broker, TradingAccount
+from apps.accounts.models import (
+    AccountCredential,
+    Broker,
+    BrokerServer,
+    TradingAccount,
+)
 from apps.accounts.services import create_demo_account
 from apps.advisors.lifecycle import claim_next_advisor_run
 from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
-from apps.market.models import TradingInstrument
+from apps.market.models import MarketBar, Quote, TradingInstrument
 from apps.market.services import get_market_data_feed
-from apps.trading.models import TradeRequest
+from apps.trading.models import Position, RiskProfile, TradeRequest
 from apps.advisors.parsers import (
     AdvisorJSONParser,
     MAX_ADVISOR_REQUEST_SIZE,
@@ -682,7 +689,9 @@ class AdvisorRunApiTests(TestCase):
             name="SMA crossover",
             version="1.2.0",
             code=VALID_ADVISOR_SOURCE,
-            sha256="a" * 64,
+            sha256=hashlib.sha256(
+                VALID_ADVISOR_SOURCE.encode("utf-8")
+            ).hexdigest(),
             size_bytes=len(VALID_ADVISOR_SOURCE.encode("utf-8")),
             parameter_schema={
                 "fast_period": {
@@ -715,11 +724,93 @@ class AdvisorRunApiTests(TestCase):
             content_type="application/json",
         )
 
+    def create_mt5_account(self, environment=TradingAccount.Environment.REAL):
+        broker = Broker.objects.get(slug="alfa-forex")
+        is_demo = environment == TradingAccount.Environment.DEMO
+        server_name = "AlfaForex-Demo" if is_demo else "AlfaForexRU-Real"
+        BrokerServer.objects.update_or_create(
+            broker=broker,
+            name=server_name,
+            defaults={
+                "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": is_demo,
+                "is_active": True,
+            },
+        )
+        account = TradingAccount.objects.create(
+            user=self.user,
+            broker=broker,
+            name=f"MT5 {environment}",
+            environment=environment,
+            external_id="300001234",
+            server=server_name,
+            currency="USD",
+            leverage=100,
+        )
+        AccountCredential.objects.create(
+            account=account,
+            password_encrypted="encrypted-test-credential",
+        )
+        instrument, _ = TradingInstrument.objects.get_or_create(
+            broker=broker,
+            symbol="EURUSD",
+            defaults={
+                "display_name": "Euro / US Dollar",
+                "asset_class": TradingInstrument.AssetClass.FOREX,
+                "base_currency": "EUR",
+                "quote_currency": "USD",
+                "digits": 5,
+                "point": "0.00001",
+                "contract_size": "100000",
+                "min_volume": "0.01",
+                "max_volume": "100",
+                "volume_step": "0.01",
+                "is_active": True,
+            },
+        )
+        instrument.is_active = True
+        instrument.save(update_fields=("is_active", "updated_at"))
+        RiskProfile.objects.update_or_create(
+            account=account,
+            defaults={"trading_enabled": True, "is_halted": False},
+        )
+        return account, instrument
+
+    def create_run_for_account(self, account, instrument):
+        return self.client.post(
+            self.runs_url,
+            {
+                "advisor_instance_id": str(self.instance.pk),
+                "account_id": str(account.pk),
+                "instrument_id": str(instrument.pk),
+                "timeframe": "M5",
+            },
+            content_type="application/json",
+        )
+
+    @staticmethod
+    def mt5_gateway_stub():
+        return SimpleNamespace(
+            capabilities=SimpleNamespace(trading=True),
+            test_connection=Mock(
+                return_value=SimpleNamespace(
+                    available=True,
+                    error_message="",
+                )
+            ),
+        )
+
     def runner_post(self, url, payload):
         return self.client.post(
             url,
             payload,
             content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.runner_token}",
+        )
+
+    def runner_get(self, url):
+        return self.client.get(
+            url,
             HTTP_AUTHORIZATION=f"Bearer {self.runner_token}",
         )
 
@@ -756,6 +847,351 @@ class AdvisorRunApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_run_accepts_mt5_demo_account_with_matching_server_profile(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.DEMO
+        )
+
+        response = self.create_run_for_account(account, instrument)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        run = AdvisorRun.objects.get(pk=response.json()["id"])
+        self.assertEqual(run.account, account)
+        self.assertEqual(run.feed.adapter_key, "mt5")
+        self.assertIsNone(run.live_trading_confirmed_at)
+
+    def test_mt5_demo_start_does_not_require_live_opt_in(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.DEMO
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=False),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            response = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertIsNone(
+            AdvisorRun.objects.get(pk=run_id).live_trading_confirmed_at
+        )
+        gateway.test_connection.assert_called_once_with(account)
+
+    def test_stopped_run_rebinds_feed_after_mt5_environment_change(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.DEMO
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        run = AdvisorRun.objects.get(pk=run_id)
+        original_feed_id = run.feed_id
+        gateway = self.mt5_gateway_stub()
+
+        with patch("apps.advisors.lifecycle.get_gateway", return_value=gateway):
+            started = self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        self.assertEqual(started.status_code, 202, started.data)
+
+        account.environment = TradingAccount.Environment.REAL
+        account.server = "AlfaForexRU-Real"
+        account.save(update_fields=("environment", "server", "updated_at"))
+        BrokerServer.objects.update_or_create(
+            broker=account.broker,
+            name=account.server,
+            defaults={
+                "tls_server_name": "trade.alfaforex.ru",
+                "is_demo": False,
+                "is_active": True,
+            },
+        )
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            active_start = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+            stopped = self.client.post(f"{self.runs_url}{run_id}/stop/")
+            restarted = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(active_start.status_code, 409, active_start.data)
+        self.assertEqual(stopped.status_code, 200, stopped.data)
+        self.assertEqual(restarted.status_code, 202, restarted.data)
+
+        run.refresh_from_db()
+        self.assertNotEqual(run.feed_id, original_feed_id)
+        self.assertEqual(run.feed.environment, TradingAccount.Environment.REAL)
+        self.assertEqual(run.feed.server, "AlfaForexRU-Real")
+        self.assertFalse(run.feed.server_config["is_demo"])
+
+    def test_real_mt5_restart_requires_a_fresh_confirmation(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            started = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+            stopped = self.client.post(f"{self.runs_url}{run_id}/stop/")
+            unconfirmed = self.client.post(
+                f"{self.runs_url}{run_id}/restart/",
+                {},
+                content_type="application/json",
+            )
+            restarted = self.client.post(
+                f"{self.runs_url}{run_id}/restart/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(started.status_code, 202)
+        self.assertEqual(stopped.status_code, 200)
+        self.assertEqual(unconfirmed.status_code, 409)
+        self.assertEqual(restarted.status_code, 202)
+        self.assertIsNotNone(
+            AdvisorRun.objects.get(pk=run_id).live_trading_confirmed_at
+        )
+
+    def test_real_mt5_run_requires_a_real_server_profile(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        BrokerServer.objects.filter(
+            broker=account.broker,
+            name=account.server,
+        ).update(is_demo=True)
+
+        response = self.create_run_for_account(account, instrument)
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_real_mt5_start_requires_operator_flag_and_explicit_confirmation(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=False),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            disabled = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(disabled.status_code, 409)
+        gateway.test_connection.assert_not_called()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            unconfirmed = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {},
+                content_type="application/json",
+            )
+
+        self.assertEqual(unconfirmed.status_code, 409)
+        gateway.test_connection.assert_not_called()
+
+    def test_real_mt5_start_requires_enabled_non_halted_risk_profile(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        RiskProfile.objects.filter(account=account).update(
+            trading_enabled=False
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            response = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 409)
+        gateway.test_connection.assert_not_called()
+        self.assertEqual(
+            AdvisorRun.objects.get(pk=run_id).status,
+            AdvisorRun.Status.CREATED,
+        )
+
+    def test_real_mt5_start_checks_gateway_and_records_confirmation(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            response = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 202, response.data)
+        gateway.test_connection.assert_called_once_with(account)
+        run = AdvisorRun.objects.get(pk=run_id)
+        self.assertEqual(run.status, AdvisorRun.Status.QUEUED)
+        self.assertIsNotNone(run.live_trading_confirmed_at)
+
+    def test_stopping_real_mt5_run_clears_live_confirmation(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            started = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+            stopped = self.client.post(f"{self.runs_url}{run_id}/stop/")
+
+        self.assertEqual(started.status_code, 202)
+        self.assertEqual(stopped.status_code, 200)
+        run = AdvisorRun.objects.get(pk=run_id)
+        self.assertIsNone(run.live_trading_confirmed_at)
+        self.assertEqual(run.status, AdvisorRun.Status.STOPPED)
+
+    def test_real_mt5_strategy_order_requires_live_confirmation_and_platform_flag(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+        bar_time = timezone.now() - timedelta(minutes=5)
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            started = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+        self.assertEqual(started.status_code, 202, started.data)
+
+        run = AdvisorRun.objects.get(pk=run_id)
+        MarketBar.objects.create(
+            account=account,
+            instrument=instrument,
+            feed=run.feed,
+            timeframe="M5",
+            time=bar_time,
+            open="1.10000",
+            high="1.10100",
+            low="1.09900",
+            close="1.10050",
+            volume="10",
+            volume_type=MarketBar.VolumeType.TICK,
+            source="mt5",
+            synthetic=False,
+            is_complete=True,
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "live-strategy-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "live-strategy-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=live-strategy-worker&generation={generation}"
+            )
+            payload = {
+                "command_id": str(uuid.uuid4()),
+                "operation": "market_buy",
+                "volume": "0.01",
+                "bar_time": bar_time.isoformat(),
+            }
+            with (
+                override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=False),
+                patch("apps.advisors.runner_api.submit_trade_request") as submit,
+            ):
+                disabled = self.runner_post(query_url, payload)
+
+            self.assertEqual(disabled.status_code, 403)
+            submit.assert_not_called()
+
+            with (
+                override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+                patch(
+                    "apps.advisors.runner_api.submit_trade_request",
+                    return_value=(object(), True),
+                ) as submit,
+                patch("apps.advisors.runner_api.TradeRequestSerializer") as serializer,
+            ):
+                serializer.return_value.data = {"source": "strategy"}
+                accepted = self.runner_post(query_url, payload)
+
+        self.assertEqual(accepted.status_code, 201, accepted.data)
+        self.assertEqual(accepted.data["source"], "strategy")
+        self.assertEqual(
+            submit.call_args.kwargs["source"],
+            TradeRequest.Source.STRATEGY,
+        )
+        self.assertEqual(
+            submit.call_args.kwargs["account_id"],
+            account.pk,
+        )
 
     def test_run_rejects_account_owned_by_another_user(self):
         other_account, _ = create_demo_account(self.other_user)
@@ -1113,6 +1549,465 @@ class AdvisorRunApiTests(TestCase):
         self.assertIn("advisor_script_sha256", response.json())
         self.assertNotIn("code", response.json())
         self.assertNotIn("password", response.json())
+        self.assertEqual(TradeRequest.objects.count(), 0)
+
+    def test_runner_reads_verified_source_and_cached_closed_bars(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        quote = Quote.objects.get(
+            account=self.account,
+            instrument=self.instrument,
+        )
+        previous_quote_time = quote.observed_at
+        stale_quote_time = timezone.now() - timedelta(hours=1)
+        Quote.objects.filter(pk=quote.pk).update(
+            observed_at=stale_quote_time
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "market-worker"},
+            )
+            generation = claimed.json()["generation"]
+            query = f"?worker_id=market-worker&generation={generation}"
+            source = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/source/{query}"
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+
+        self.assertEqual(source.status_code, 200, source.data)
+        self.assertEqual(source.data["source"], VALID_ADVISOR_SOURCE)
+        self.assertEqual(
+            source.data["sha256"],
+            hashlib.sha256(VALID_ADVISOR_SOURCE.encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(source.data["sdk_version"], "0.1")
+        self.assertEqual(market.status_code, 200, market.data)
+        self.assertEqual(market.data["symbol"], "EURUSD")
+        self.assertEqual(market.data["feed_id"], claimed.json()["feed_id"])
+        self.assertTrue(market.data["synthetic"])
+        quote.refresh_from_db()
+        self.assertGreater(quote.observed_at, stale_quote_time)
+        self.assertGreaterEqual(quote.observed_at, previous_quote_time)
+        self.assertEqual(
+            market.data["quote"]["observed_at"],
+            quote.observed_at.isoformat(),
+        )
+        self.assertTrue(market.data["bars"])
+        self.assertTrue(all(bar["is_complete"] for bar in market.data["bars"]))
+        self.assertLessEqual(len(market.data["bars"]), 200)
+
+    def test_strategy_order_executes_on_demo_through_risk_manager(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "demo-trading-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "demo-trading-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query = (
+                f"?worker_id=demo-trading-worker&generation={generation}"
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+            response = self.runner_post(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/{query}",
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "market_buy",
+                    "volume": "0.01",
+                    "bar_time": market.data["bars"][-1]["time"],
+                    "comment": "SMA test",
+                },
+            )
+
+        self.assertEqual(market.status_code, 200, market.data)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["source"], TradeRequest.Source.STRATEGY)
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(response.data["risk_code"], "approved")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+        self.assertEqual(TradeRequest.objects.filter(account=self.account).count(), 1)
+
+    def test_strategy_can_close_only_its_instrument_position_with_trading_disabled(self):
+        position = Position.objects.create(
+            account=self.account,
+            instrument=self.instrument,
+            external_id="strategy-close-test",
+            side=Position.Side.BUY,
+            status=Position.Status.OPEN,
+            volume="0.01",
+            open_price="1.0800000000",
+            opened_at=timezone.now(),
+        )
+        RiskProfile.objects.filter(account=self.account).update(
+            trading_enabled=False
+        )
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "close-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "close-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query = f"?worker_id=close-worker&generation={generation}"
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+            position_ids = [item["id"] for item in market.data["positions"]]
+            seeded_eurusd = Position.objects.get(
+                account=self.account,
+                external_id="DEMO-POS-1001",
+            )
+            seeded_gbpusd = Position.objects.get(
+                account=self.account,
+                external_id="DEMO-POS-1002",
+            )
+            self.assertCountEqual(
+                position_ids,
+                [str(position.pk), str(seeded_eurusd.pk)],
+            )
+            self.assertNotIn(str(seeded_gbpusd.pk), position_ids)
+            response = self.runner_post(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/{query}",
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "close_position",
+                    "position_id": str(position.pk),
+                    "bar_time": market.data["bars"][-1]["time"],
+                },
+            )
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["source"], TradeRequest.Source.STRATEGY)
+        self.assertEqual(
+            response.data["operation"],
+            TradeRequest.Operation.CLOSE_POSITION,
+        )
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(response.data["risk_code"], "approved")
+        position.refresh_from_db()
+        self.assertEqual(position.status, Position.Status.CLOSED)
+
+    def test_strategy_cannot_close_position_from_another_instrument(self):
+        other_instrument = (
+            TradingInstrument.objects
+            .filter(broker=self.account.broker)
+            .exclude(pk=self.instrument.pk)
+            .first()
+        )
+        self.assertIsNotNone(other_instrument)
+        position = Position.objects.create(
+            account=self.account,
+            instrument=other_instrument,
+            external_id="foreign-instrument-position",
+            side=Position.Side.BUY,
+            status=Position.Status.OPEN,
+            volume="0.01",
+            open_price="0.8500000000",
+            opened_at=timezone.now(),
+        )
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "scope-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "scope-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/"
+                f"?worker_id=scope-worker&generation={generation}"
+            )
+            response = self.runner_post(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=scope-worker&generation={generation}",
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "close_position",
+                    "position_id": str(position.pk),
+                    "bar_time": market.data["bars"][-1]["time"],
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        position.refresh_from_db()
+        self.assertEqual(position.status, Position.Status.OPEN)
+
+    def test_strategy_order_limit_is_enforced_by_backend_per_bar(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "order-limit-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "order-limit-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query = (
+                f"?worker_id=order-limit-worker&generation={generation}"
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+            bar_time = market.data["bars"][-1]["time"]
+            responses = [
+                self.runner_post(
+                    f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/{query}",
+                    {
+                        "command_id": str(uuid.uuid4()),
+                        "operation": "market_buy",
+                        "volume": "0.01",
+                        "bar_time": bar_time,
+                    },
+                )
+                for _ in range(6)
+            ]
+
+        self.assertEqual(
+            [response.status_code for response in responses],
+            [201, 201, 201, 201, 201, 429],
+        )
+        self.assertEqual(TradeRequest.objects.count(), 5)
+
+    def test_strategy_order_is_idempotent_and_passes_risk_manager(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+        RiskProfile.objects.filter(account=self.account).update(
+            trading_enabled=False
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "trading-worker"},
+            )
+            generation = claimed.json()["generation"]
+            heartbeat = self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "trading-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(heartbeat.json()["status"], AdvisorRun.Status.RUNNING)
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/"
+                f"?worker_id=trading-worker&generation={generation}"
+            )
+            orders_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=trading-worker&generation={generation}"
+            )
+            command_id = str(uuid.uuid4())
+            payload = {
+                "command_id": command_id,
+                "operation": "market_buy",
+                "volume": "0.01",
+                "bar_time": market.data["bars"][-1]["time"],
+            }
+            first = self.runner_post(orders_url, payload)
+            duplicate = self.runner_post(orders_url, payload)
+
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(first.data["source"], TradeRequest.Source.STRATEGY)
+        self.assertEqual(first.data["status"], TradeRequest.Status.RISK_REJECTED)
+        self.assertEqual(first.data["risk_code"], "trading_disabled")
+        self.assertEqual(duplicate.status_code, 200, duplicate.data)
+        self.assertEqual(duplicate.data["id"], first.data["id"])
+        self.assertEqual(
+            TradeRequest.objects.filter(account=self.account).count(),
+            1,
+        )
+
+    def test_confirmed_real_run_can_close_position_after_live_kill_switch(self):
+        account, instrument = self.create_mt5_account(
+            TradingAccount.Environment.REAL
+        )
+        position = Position.objects.create(
+            account=account,
+            instrument=instrument,
+            external_id="live-close-test",
+            side=Position.Side.BUY,
+            status=Position.Status.OPEN,
+            volume="0.01",
+            open_price="1.0800000000",
+            opened_at=timezone.now(),
+        )
+        created = self.create_run_for_account(account, instrument)
+        run_id = created.json()["id"]
+        gateway = self.mt5_gateway_stub()
+        gateway.list_positions = Mock(return_value=[position])
+
+        with (
+            override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=True),
+            patch("apps.advisors.lifecycle.get_gateway", return_value=gateway),
+        ):
+            started = self.client.post(
+                f"{self.runs_url}{run_id}/start/",
+                {"confirm_live_trading": True},
+                content_type="application/json",
+            )
+
+        self.assertEqual(started.status_code, 202, started.data)
+        run = AdvisorRun.objects.get(pk=run_id)
+        bar_time = timezone.now() - timedelta(minutes=5)
+        MarketBar.objects.create(
+            account=account,
+            instrument=instrument,
+            feed=run.feed,
+            timeframe="M5",
+            time=bar_time,
+            open="1.10000",
+            high="1.10100",
+            low="1.09900",
+            close="1.10050",
+            volume="10",
+            volume_type=MarketBar.VolumeType.TICK,
+            source="mt5",
+            synthetic=False,
+            is_complete=True,
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "live-close-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "live-close-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=live-close-worker&generation={generation}"
+            )
+            payload = {
+                "command_id": str(uuid.uuid4()),
+                "operation": "close_position",
+                "position_id": str(position.pk),
+                "bar_time": bar_time.isoformat(),
+            }
+            with (
+                override_settings(STRATEGY_RUNNER_ALLOW_LIVE_TRADING=False),
+                patch("apps.advisors.runner_api.get_gateway", return_value=gateway),
+                patch(
+                    "apps.advisors.runner_api.submit_trade_request",
+                    return_value=(object(), True),
+                ) as submit,
+                patch("apps.advisors.runner_api.TradeRequestSerializer") as serializer,
+            ):
+                serializer.return_value.data = {"source": "strategy"}
+                response = self.runner_post(query_url, payload)
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["source"], "strategy")
+        gateway.list_positions.assert_called_once_with(account)
+        self.assertEqual(
+            submit.call_args.kwargs["source"],
+            TradeRequest.Source.STRATEGY,
+        )
+        self.assertEqual(
+            submit.call_args.kwargs["payload"]["operation"],
+            TradeRequest.Operation.CLOSE_POSITION,
+        )
+
+    def test_strategy_order_is_rejected_after_restart_is_requested(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "restart-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "restart-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/"
+                f"?worker_id=restart-worker&generation={generation}"
+            )
+            restart = self.client.post(
+                f"{self.runs_url}{run_id}/restart/"
+            )
+            orders_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=restart-worker&generation={generation}"
+            )
+            response = self.runner_post(
+                orders_url,
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "market_buy",
+                    "volume": "0.01",
+                    "bar_time": market.data["bars"][-1]["time"],
+                },
+            )
+
+        self.assertEqual(restart.status_code, 202)
+        self.assertEqual(response.status_code, 409)
         self.assertEqual(TradeRequest.objects.count(), 0)
 
     def test_stale_generation_cannot_send_heartbeat_after_restart(self):

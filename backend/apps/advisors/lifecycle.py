@@ -5,7 +5,16 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.accounts.models import (
+    AccountCredential,
+    BrokerServer,
+    TradingAccount,
+)
 from apps.advisors.models import AdvisorRun
+from apps.gateway.exceptions import GatewayUnavailable
+from apps.gateway.registry import get_gateway
+from apps.market.services import get_market_data_feed
+from apps.trading.models import RiskProfile
 
 
 ACTIVE_RUN_STATUSES = (
@@ -45,14 +54,122 @@ def _clear_lease(run):
     run.lease_expires_at = None
 
 
+def _refresh_run_feed(run):
+    run.feed = get_market_data_feed(run.account)
+
+
+def _validate_run_account(run, *, confirm_live_trading, now):
+    account = (
+        TradingAccount.objects.select_related("broker")
+        .get(pk=run.account_id)
+    )
+    if (
+        account.environment == TradingAccount.Environment.DEMO
+        and account.broker.adapter_key == "demo-gateway"
+    ):
+        return None
+
+    if account.broker.adapter_key != "mt5":
+        raise AdvisorRunStateConflict(
+            "Strategy Runner supports Demo Gateway and MT5 accounts only."
+        )
+
+    is_demo = account.environment == TradingAccount.Environment.DEMO
+    if account.environment not in (
+        TradingAccount.Environment.DEMO,
+        TradingAccount.Environment.REAL,
+    ):
+        raise AdvisorRunStateConflict("The MT5 account environment is invalid.")
+
+    server_profile = BrokerServer.objects.filter(
+        broker=account.broker,
+        name=account.server,
+        is_active=True,
+    ).first()
+    if (
+        server_profile is None
+        or not server_profile.tls_server_name.strip()
+        or server_profile.is_demo != is_demo
+    ):
+        raise AdvisorRunStateConflict(
+            "MT5 server profile is inactive, has no TLS SNI, or does not "
+            "match the account environment."
+        )
+    if not AccountCredential.objects.filter(account=account).exists():
+        raise AdvisorRunStateConflict(
+            "MT5 account credentials are not configured."
+        )
+
+    if not is_demo:
+        if not settings.STRATEGY_RUNNER_ALLOW_LIVE_TRADING:
+            raise AdvisorRunStateConflict(
+                "Real-account strategy trading is disabled by the platform "
+                "operator (STRATEGY_RUNNER_ALLOW_LIVE_TRADING)."
+            )
+        if confirm_live_trading is not True:
+            raise AdvisorRunStateConflict(
+                "Explicit confirmation is required before starting a strategy "
+                "on a real account."
+            )
+        profile = (
+            RiskProfile.objects.select_for_update()
+            .filter(account=account)
+            .first()
+        )
+        if profile is None or not profile.trading_enabled:
+            raise AdvisorRunStateConflict(
+                "Enable trading for this account in its Risk settings first."
+            )
+        if profile.is_halted:
+            raise AdvisorRunStateConflict(
+                "Trading is halted for this account. Resolve the Risk Manager "
+                "halt before starting a real-account strategy."
+            )
+
+    try:
+        gateway = get_gateway(account)
+        if not gateway.capabilities.trading:
+            raise AdvisorRunStateConflict(
+                "The MT5 gateway does not support trading."
+            )
+        health = gateway.test_connection(account)
+    except GatewayUnavailable as error:
+        raise AdvisorRunStateConflict(
+            str(error) or "MT5 connection is not available."
+        ) from None
+    if not health.available:
+        raise AdvisorRunStateConflict(
+            health.error_message or "MT5 connection is not available."
+        )
+
+    return None if is_demo else now
+
+
 @transaction.atomic
-def start_advisor_run(run_id, user):
-    run = AdvisorRun.objects.select_for_update().get(pk=run_id, user=user)
+def start_advisor_run(run_id, user, confirm_live_trading=False):
+    run = (
+        AdvisorRun.objects.select_for_update()
+        .select_related("account__broker")
+        .get(pk=run_id, user=user)
+    )
+    confirmation_time = _validate_run_account(
+        run,
+        confirm_live_trading=confirm_live_trading,
+        now=timezone.now(),
+    )
+    current_feed = get_market_data_feed(run.account)
     if run.status in (
         AdvisorRun.Status.QUEUED,
         AdvisorRun.Status.STARTING,
         AdvisorRun.Status.RUNNING,
     ):
+        if run.feed_id != current_feed.pk:
+            raise AdvisorRunStateConflict(
+                "The account market-data source changed. Stop the run before "
+                "starting it again with the updated source."
+            )
+        run.live_trading_confirmed_at = confirmation_time
+        run.save(update_fields=("live_trading_confirmed_at", "updated_at"))
         return run
     if run.status == AdvisorRun.Status.STOPPING:
         raise AdvisorRunStateConflict(
@@ -74,6 +191,8 @@ def start_advisor_run(run_id, user):
     run.stopped_at = None
     run.last_error_code = ""
     run.last_error_message = ""
+    run.live_trading_confirmed_at = confirmation_time
+    run.feed = current_feed
     run.save()
     return run
 
@@ -83,6 +202,7 @@ def stop_advisor_run(run_id, user):
     run = AdvisorRun.objects.select_for_update().get(pk=run_id, user=user)
     run.desired_state = AdvisorRun.DesiredState.STOPPED
     run.restart_requested = False
+    run.live_trading_confirmed_at = None
 
     if run.status == AdvisorRun.Status.QUEUED:
         run.generation += 1
@@ -104,9 +224,23 @@ def stop_advisor_run(run_id, user):
 
 
 @transaction.atomic
-def restart_advisor_run(run_id, user, now=None):
+def restart_advisor_run(
+    run_id,
+    user,
+    now=None,
+    confirm_live_trading=False,
+):
     now = now or timezone.now()
-    run = AdvisorRun.objects.select_for_update().get(pk=run_id, user=user)
+    run = (
+        AdvisorRun.objects.select_for_update()
+        .select_related("account__broker")
+        .get(pk=run_id, user=user)
+    )
+    confirmation_time = _validate_run_account(
+        run,
+        confirm_live_trading=confirm_live_trading,
+        now=now,
+    )
     if run.status in (
         AdvisorRun.Status.STARTING,
         AdvisorRun.Status.RUNNING,
@@ -120,6 +254,7 @@ def restart_advisor_run(run_id, user, now=None):
             run.desired_state = AdvisorRun.DesiredState.RUNNING
             run.restart_requested = True
             run.status = AdvisorRun.Status.STOPPING
+            run.live_trading_confirmed_at = confirmation_time
             run.save()
             return run
         raise AdvisorRunStateConflict(
@@ -143,6 +278,8 @@ def restart_advisor_run(run_id, user, now=None):
     run.stopped_at = None
     run.last_error_code = ""
     run.last_error_message = ""
+    run.live_trading_confirmed_at = confirmation_time
+    _refresh_run_feed(run)
     run.save()
     return run
 
@@ -183,6 +320,7 @@ def claim_next_advisor_run(worker_id, now=None):
         run.status = AdvisorRun.Status.FAILED
         run.stopped_at = now
         run.restart_requested = False
+        run.live_trading_confirmed_at = None
         if run.desired_state == AdvisorRun.DesiredState.STOPPED:
             run.last_error_code = "stop_unconfirmed"
             run.last_error_message = (
@@ -197,6 +335,7 @@ def claim_next_advisor_run(worker_id, now=None):
                 "status",
                 "stopped_at",
                 "restart_requested",
+                "live_trading_confirmed_at",
                 "last_error_code",
                 "last_error_message",
                 "worker_id",
@@ -264,12 +403,14 @@ def record_advisor_run_heartbeat(
         run.last_error_code = error_code or "runner_failed"
         run.last_error_message = error_message[:255]
         run.stopped_at = now
+        run.live_trading_confirmed_at = None
         _clear_lease(run)
     elif run.desired_state == AdvisorRun.DesiredState.STOPPED:
         if worker_state == AdvisorRun.Status.STOPPED:
             run.status = AdvisorRun.Status.STOPPED
             run.restart_requested = False
             run.stopped_at = now
+            run.live_trading_confirmed_at = None
             _clear_lease(run)
         else:
             run.status = AdvisorRun.Status.STOPPING
@@ -277,6 +418,7 @@ def record_advisor_run_heartbeat(
             run.lease_expires_at = _lease_expiry(now)
     elif run.restart_requested:
         if worker_state == AdvisorRun.Status.STOPPED:
+            _refresh_run_feed(run)
             run.generation += 1
             run.restart_requested = False
             run.status = AdvisorRun.Status.QUEUED
@@ -295,6 +437,7 @@ def record_advisor_run_heartbeat(
         run.last_error_code = "unexpected_runner_exit"
         run.last_error_message = "Runner stopped while the run was still desired."
         run.stopped_at = now
+        run.live_trading_confirmed_at = None
         _clear_lease(run)
     elif worker_state == AdvisorRun.Status.STOPPING:
         raise InvalidAdvisorRunHeartbeat(

@@ -182,6 +182,13 @@ class MT5Gateway:
                 "Администратор должен указать точное TLS Server Name (SNI) "
                 "для этого MT5-сервера в Django Admin → Brokers → Servers.",
             )
+        expected_demo = (
+            account.environment == TradingAccount.Environment.DEMO
+        )
+        if server_profile.is_demo != expected_demo:
+            raise GatewayUnavailable(
+                "The MT5 server environment does not match the connected account."
+            )
 
         connection_verified = False
         try:
