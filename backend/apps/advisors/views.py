@@ -1,7 +1,7 @@
 import hashlib
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
@@ -232,7 +232,6 @@ class AdvisorInstanceDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-
 MAX_USER_ADVISOR_RUNS = 100
 
 
@@ -359,9 +358,20 @@ class AdvisorRunLifecycleView(APIView):
         try:
             run = operation(run_id, request.user)
         except AdvisorRun.DoesNotExist:
-            raise serializers.ValidationError(
-                {"detail": "Запуск не найден."}
-            ) from None
+            return Response(
+                {"detail": "Запуск не найден."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except IntegrityError:
+            return Response(
+                {
+                    "detail": (
+                        "Для этого экземпляра, счёта, инструмента и таймфрейма "
+                        "уже существует активный запуск."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         except AdvisorRunStateConflict as error:
             return Response(
                 {"detail": str(error)},
