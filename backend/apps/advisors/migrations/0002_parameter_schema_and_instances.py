@@ -106,7 +106,10 @@ def _extract_schema(source):
                 or len(description) > 500
             ):
                 return {}
-            for text in (label, description, *choices if parameter_type == "choice" else ()):
+            metadata_texts = [label, description]
+            if parameter_type == "choice":
+                metadata_texts.extend(choices)
+            for text in metadata_texts:
                 if "\x00" in text:
                     return {}
                 try:
