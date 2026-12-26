@@ -1,9 +1,14 @@
+from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from rest_framework.exceptions import ParseError
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 
 from apps.advisors.models import AdvisorScript
+from apps.advisors.parsers import AdvisorJSONParser, MAX_ADVISOR_REQUEST_SIZE
 
 
 User = get_user_model()
@@ -219,6 +224,42 @@ class AdvisorLibraryApiTests(TestCase):
         )
 
         self.assertEqual(response.status_code, 400)
+
+    def test_rejects_oversized_json_request_body(self):
+        body = b'{"code":"' + (b"x" * MAX_ADVISOR_REQUEST_SIZE) + b'"}'
+
+        response = self.client.generic(
+            "POST",
+            self.url,
+            body,
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(AdvisorScript.objects.count(), 0)
+
+    def test_parser_bounds_body_without_content_length(self):
+        class ReadTrackingStream(BytesIO):
+            requested_size = None
+
+            def read(self, size=-1):
+                self.requested_size = size
+                return super().read(size)
+
+        stream = ReadTrackingStream(b"x" * (MAX_ADVISOR_REQUEST_SIZE + 10))
+        parser = AdvisorJSONParser()
+
+        with self.assertRaises(ParseError):
+            parser.parse(
+                stream,
+                parser_context={
+                    "request": SimpleNamespace(META={}),
+                    "encoding": "utf-8",
+                },
+            )
+
+        self.assertEqual(stream.requested_size, MAX_ADVISOR_REQUEST_SIZE + 1)
+        self.assertEqual(stream.tell(), MAX_ADVISOR_REQUEST_SIZE + 1)
 
     def test_stores_source_without_executing_it(self):
         source = VALID_ADVISOR_SOURCE + '\nraise RuntimeError("must not execute")\n'
