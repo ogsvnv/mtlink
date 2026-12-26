@@ -15,8 +15,8 @@ from apps.advisors.views import (
     AdvisorRunDetailView,
     AdvisorRunHeartbeatView,
     AdvisorRunLifecycleView,
-    AdvisorRunListCreateView,
     AdvisorLogListView,
+    AdvisorRunListCreateView,
 )
 
 urlpatterns = [

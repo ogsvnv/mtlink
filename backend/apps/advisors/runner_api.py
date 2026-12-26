@@ -13,12 +13,13 @@ from rest_framework.views import APIView
 from apps.accounts.models import TradingAccount
 from apps.advisors.authentication import StrategyRunnerAuthentication
 from apps.advisors.models import AdvisorLog, AdvisorRun
+from apps.advisors.run_serializers import AdvisorRunLogsBatchSerializer
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import MarketBar, Quote
-from apps.market.services import get_cached_market_bars, store_market_bars
 from apps.journal.services import sanitize_text
+from apps.market.services import get_cached_market_bars, store_market_bars
 from apps.trading.models import Position, TradeRequest
 from apps.trading.serializers import TradeRequestSerializer
 from apps.trading.services import (

@@ -734,7 +734,7 @@ class AdvisorRunApiTests(TestCase):
                 {
                     "event_id": event_id,
                     "level": "warning",
-                    "message": "Spread is high",
+                    "message": "Spread is high; Bearer abcsecret",
                 }
             ]
         }
@@ -767,7 +767,7 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(log.run_id, uuid.UUID(run_id))
         self.assertEqual(log.symbol, self.instrument.symbol)
         self.assertEqual(log.level, AdvisorLog.Level.WARNING)
-        self.assertEqual(log.message, "Spread is high")
+        self.assertEqual(log.message, "Spread is high; Bearer [redacted]")
 
         AdvisorLog.objects.create(
             user=self.other_user,
