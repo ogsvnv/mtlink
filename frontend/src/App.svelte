@@ -4042,7 +4042,7 @@
                 {:else}
                   <label class="filter-field advisor-library-select">
                     <span>Экземпляр советника</span>
-                    <select bind:value={advisorSelectedId}>
+                    <select bind:value={advisorSelectedId} disabled={activeAdvisorRun !== null}>
                       <option value="">Без советника</option>
                       {#each advisorInstances as instance (instance.id)}
                         <option value={instance.id}>{instance.name} · {instance.advisor_version}</option>
@@ -4051,11 +4051,12 @@
                   </label>
                 {/if}
                 {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
+                {#if activeAdvisorRun}<p class="form-note">Сначала остановите Auto и дождитесь подтверждения остановки, чтобы сменить назначение.</p>{/if}
                 <div class="account-modal-note">Auto запускает выбранный экземпляр в изолированном контейнере на Demo Gateway или MT5 Demo. MT5 Real доступен только при включённом операторском разрешении, активном Risk Profile и явном подтверждении каждого запуска и перезапуска. Все заявки проходят серверный Risk Manager; Auto не отменяет ограничения Risk Profile.</div>
                 <div class="account-modal-actions">
-                  <button class="secondary-button" type="button" onclick={() => { advisorAssignmentOpen = false; void openAdvisorScriptPickerForChart(); }}>Создать новый экземпляр</button>
+                  <button class="secondary-button" type="button" onclick={() => { advisorAssignmentOpen = false; void openAdvisorScriptPickerForChart(); }} disabled={activeAdvisorRun !== null}>Создать новый экземпляр</button>
                   <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
-                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0}>Назначить</button>
+                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0 || activeAdvisorRun !== null}>Назначить</button>
                 </div>
               </section>
             </div>
