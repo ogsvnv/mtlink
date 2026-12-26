@@ -1403,3 +1403,115 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
   .advisor-library-table td:last-child { width: 46px; }
   .terminal-topbar-right { flex-wrap: wrap; }
 }
+
+
+.advisor-page-tabs {
+  display: flex;
+  gap: 7px;
+  margin: 0 0 17px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(133,155,184,.16);
+}
+
+.advisor-page-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #91a2b8;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+.advisor-page-tabs button.active {
+  border-color: rgba(80,209,174,.25);
+  background: rgba(42,185,148,.1);
+  color: #92e6d0;
+}
+
+.advisor-page-tabs button span {
+  min-width: 18px;
+  padding: 2px 5px;
+  border-radius: 10px;
+  background: rgba(133,155,184,.12);
+  color: inherit;
+  font-size: 9px;
+  text-align: center;
+}
+
+.advisor-instance-create-button {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.advisor-instance-modal {
+  display: flex;
+  width: min(640px, 100%);
+  max-height: calc(100vh - 36px);
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.advisor-instance-name {
+  margin-bottom: 18px;
+}
+
+.advisor-parameter-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.advisor-parameter-list h3 {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #8be5cd;
+  font-size: 11px;
+}
+
+.advisor-parameter-field {
+  min-width: 0;
+  margin: 0;
+}
+
+.advisor-parameter-description {
+  color: #8292a9;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.advisor-boolean-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+  color: #c0ccda;
+  font-size: 10px;
+}
+
+.advisor-boolean-control input {
+  width: 16px;
+  height: 16px;
+  accent-color: #36c5a0;
+}
+
+@media (max-width: 600px) {
+  .advisor-page-tabs {
+    overflow-x: auto;
+  }
+
+  .advisor-parameter-list {
+    grid-template-columns: 1fr;
+  }
+
+  .advisor-instance-create-button {
+    white-space: normal;
+  }
+}

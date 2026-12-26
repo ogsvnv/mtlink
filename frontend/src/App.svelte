@@ -255,13 +255,39 @@
   type MarketStreamState = "idle" | "connecting" | "live" | "reconnecting" | "unavailable" | "error";
   type ChartType = "candles" | "line" | "bars";
   type TerminalPanel = "trade" | "history" | "journal" | "advisor";
+  type AdvisorParameterDefinition = {
+    type: "integer" | "number" | "string" | "boolean" | "choice";
+    default: string | number | boolean;
+    label?: string;
+    description?: string;
+    minimum?: number;
+    maximum?: number;
+    step?: number;
+    min_length?: number;
+    max_length?: number;
+    choices?: string[];
+  };
+
   type AdvisorLibraryItem = {
     id: string;
     name: string;
     version: string;
     sha256: string;
     size_bytes: number;
+    parameter_schema: Record<string, AdvisorParameterDefinition>;
     created_at: string;
+  };
+
+  type AdvisorInstanceItem = {
+    id: string;
+    name: string;
+    advisor_script_id: string;
+    advisor_name: string;
+    advisor_version: string;
+    parameters: Record<string, string | number | boolean>;
+    parameter_schema: Record<string, AdvisorParameterDefinition>;
+    created_at: string;
+    updated_at: string;
   };
   type TerminalChartTab = {
     id: string;
@@ -269,7 +295,7 @@
     timeframe: string;
     chartType: ChartType;
     scale: number;
-    advisorId: string | null;
+    advisorInstanceId: string | null;
     autoEnabled: boolean;
   };
 
@@ -350,8 +376,17 @@
   let chartTabs = $state<TerminalChartTab[]>([]);
   let activeChartId = $state("");
   let advisorScripts = $state<AdvisorLibraryItem[]>([]);
+  let advisorInstances = $state<AdvisorInstanceItem[]>([]);
+  let advisorPageTab = $state<"library" | "instances">("library");
   let advisorAssignmentOpen = $state(false);
   let advisorAddOpen = $state(false);
+  let advisorInstanceDialogOpen = $state(false);
+  let advisorInstanceSaving = $state(false);
+  let advisorInstanceError = $state("");
+  let advisorInstanceEditId = $state("");
+  let advisorInstanceScriptId = $state("");
+  let advisorInstanceName = $state("");
+  let advisorInstanceParameters = $state<Record<string, string | number | boolean>>({});
   let advisorLibraryLoading = $state(false);
   let advisorLibrarySaving = $state(false);
   let advisorLibraryError = $state("");
@@ -431,7 +466,16 @@
   const activeAccount = $derived(accounts.find((account) => account.id === selectedAccountId));
   const activeChartTab = $derived(chartTabs.find((tab) => tab.id === activeChartId) ?? null);
   const activeAdvisor = $derived(
-    advisorScripts.find((advisor) => advisor.id === activeChartTab?.advisorId) ?? null,
+    advisorInstances.find((instance) => instance.id === activeChartTab?.advisorInstanceId) ?? null,
+  );
+  const selectedAdvisorInstanceScript = $derived(
+    advisorScripts.find((advisor) => advisor.id === advisorInstanceScriptId) ?? null,
+  );
+  const advisorInstanceSchemaEntries = $derived(
+    Object.entries(selectedAdvisorInstanceScript?.parameter_schema ?? {}) as [
+      string,
+      AdvisorParameterDefinition,
+    ][],
   );
   const selectedInstrument = $derived(
     instruments.find((item) => item.symbol === selectedSymbol),
@@ -1466,6 +1510,32 @@
     return false;
   }
 
+  async function loadAdvisorInstances(): Promise<void> {
+    const response = await fetch("/api/v1/advisor-instances/", {
+      credentials: "same-origin",
+    });
+    if (response.status === 401 || response.status === 403) {
+      expireSession();
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json() as { results?: AdvisorInstanceItem[] };
+    if (!Array.isArray(payload.results)) {
+      throw new Error("Некорректный ответ каталога экземпляров.");
+    }
+    advisorInstances = payload.results;
+    const availableIds = new Set(advisorInstances.map((instance) => instance.id));
+    let assignmentsChanged = false;
+    chartTabs = chartTabs.map((tab) => {
+      if (tab.advisorInstanceId && !availableIds.has(tab.advisorInstanceId)) {
+        assignmentsChanged = true;
+        return { ...tab, advisorInstanceId: null, autoEnabled: false };
+      }
+      return tab;
+    });
+    if (assignmentsChanged) persistTerminalPreferences();
+  }
+
   async function loadAdvisorLibrary(): Promise<void> {
     advisorLibraryLoading = true;
     advisorLibraryError = "";
@@ -1483,16 +1553,7 @@
         throw new Error("Некорректный ответ библиотеки советников.");
       }
       advisorScripts = payload.results;
-      const availableIds = new Set(advisorScripts.map((advisor) => advisor.id));
-      let assignmentsChanged = false;
-      chartTabs = chartTabs.map((tab) => {
-        if (tab.advisorId && !availableIds.has(tab.advisorId)) {
-          assignmentsChanged = true;
-          return { ...tab, advisorId: null, autoEnabled: false };
-        }
-        return tab;
-      });
-      if (assignmentsChanged) persistTerminalPreferences();
+      await loadAdvisorInstances();
     } catch (error) {
       advisorLibraryError = error instanceof Error
         ? error.message
@@ -1527,22 +1588,150 @@
     advisorAddOpen = true;
   }
 
-  async function openAdvisorAssignment(): Promise<void> {
-    advisorLibraryError = "";
-    advisorSelectedId = activeChartTab?.advisorId ?? "";
-    advisorAssignmentOpen = true;
-    await loadAdvisorLibrary();
-    advisorSelectedId = activeChartTab?.advisorId ?? "";
+  function openAdvisorInstanceDialog(
+    advisor: AdvisorLibraryItem,
+    instance?: AdvisorInstanceItem,
+  ): void {
+    advisorInstanceError = "";
+    advisorInstanceEditId = instance?.id ?? "";
+    advisorInstanceScriptId = advisor.id;
+    advisorInstanceName = instance?.name ?? advisor.name;
+    advisorInstanceParameters = instance
+      ? { ...instance.parameters }
+      : Object.fromEntries(
+          Object.entries(advisor.parameter_schema).map(([key, definition]) => [
+            key,
+            definition.default,
+          ]),
+        ) as Record<string, string | number | boolean>;
+    advisorInstanceDialogOpen = true;
   }
 
-  function assignAdvisorToActiveChart(advisorId: string): void {
+  function updateAdvisorInstanceParameter(name: string, event: Event): void {
+    const input = event.currentTarget as HTMLInputElement | HTMLSelectElement;
+    const definition = selectedAdvisorInstanceScript?.parameter_schema[name];
+    if (!definition) return;
+
+    let value: string | number | boolean = input.value;
+    if (definition.type === "boolean" && input instanceof HTMLInputElement) {
+      value = input.checked;
+    } else if (definition.type === "integer" || definition.type === "number") {
+      const parsed = Number(input.value);
+      if (input.value.trim() === "" || !Number.isFinite(parsed)) return;
+      if (definition.type === "integer" && !Number.isInteger(parsed)) return;
+      value = parsed;
+    }
+    advisorInstanceParameters = {
+      ...advisorInstanceParameters,
+      [name]: value,
+    };
+  }
+
+  async function saveAdvisorInstance(): Promise<void> {
+    if (!advisorInstanceScriptId || advisorInstanceSaving) return;
+    advisorInstanceSaving = true;
+    advisorInstanceError = "";
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const isEditing = advisorInstanceEditId !== "";
+      const response = await fetch(
+        isEditing
+          ? `/api/v1/advisor-instances/${advisorInstanceEditId}/`
+          : "/api/v1/advisor-instances/",
+        {
+          method: isEditing ? "PATCH" : "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({
+            ...(isEditing ? {} : { advisor_script_id: advisorInstanceScriptId }),
+            name: advisorInstanceName,
+            parameters: advisorInstanceParameters,
+          }),
+        },
+      );
+      const payload = await response.json().catch(() => null) as
+        | AdvisorInstanceItem
+        | Record<string, unknown>
+        | null;
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        const errors = payload && typeof payload === "object"
+          ? Object.values(payload).flatMap((value) => Array.isArray(value) ? value : [value])
+            .filter((value) => typeof value === "string").join(" ")
+          : "";
+        throw new Error(errors || `Не удалось сохранить экземпляр: HTTP ${response.status}`);
+      }
+      const instance = payload as AdvisorInstanceItem;
+      advisorInstances = [
+        instance,
+        ...advisorInstances.filter((item) => item.id !== instance.id),
+      ];
+      advisorInstanceDialogOpen = false;
+      advisorInstanceError = "";
+    } catch (error) {
+      advisorInstanceError = error instanceof Error
+        ? error.message
+        : "Не удалось сохранить экземпляр советника.";
+    } finally {
+      advisorInstanceSaving = false;
+    }
+  }
+
+  async function deleteAdvisorInstance(instance: AdvisorInstanceItem): Promise<void> {
+    if (!window.confirm(`Удалить экземпляр «${instance.name}»?`)) return;
+    advisorInstanceError = "";
+    try {
+      const csrfToken = await fetchCsrfToken();
+      const response = await fetch(
+        `/api/v1/advisor-instances/${instance.id}/`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "X-CSRFToken": csrfToken },
+        },
+      );
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) throw new Error(`Не удалось удалить экземпляр: HTTP ${response.status}`);
+      advisorInstances = advisorInstances.filter((item) => item.id !== instance.id);
+      chartTabs = chartTabs.map((tab) => tab.advisorInstanceId === instance.id
+        ? { ...tab, advisorInstanceId: null, autoEnabled: false }
+        : tab);
+      persistTerminalPreferences();
+    } catch (error) {
+      advisorInstanceError = error instanceof Error
+        ? error.message
+        : "Не удалось удалить экземпляр советника.";
+    }
+  }
+
+  async function openAdvisorAssignment(): Promise<void> {
+    advisorLibraryError = "";
+    advisorSelectedId = activeChartTab?.advisorInstanceId ?? "";
+    advisorAssignmentOpen = true;
+    await loadAdvisorLibrary();
+    advisorSelectedId = activeChartTab?.advisorInstanceId ?? "";
+  }
+
+  function assignAdvisorToActiveChart(advisorInstanceId: string): void {
     if (!activeChartId) return;
-    if (advisorId && !advisorScripts.some((advisor) => advisor.id === advisorId)) {
-      advisorLibraryError = "Выбранный советник отсутствует в вашей библиотеке.";
+    if (
+      advisorInstanceId
+      && !advisorInstances.some((instance) => instance.id === advisorInstanceId)
+    ) {
+      advisorLibraryError = "Выбранный экземпляр отсутствует в каталоге.";
       return;
     }
     chartTabs = chartTabs.map((tab) => tab.id === activeChartId
-      ? { ...tab, advisorId: advisorId || null, autoEnabled: false }
+      ? { ...tab, advisorInstanceId: advisorInstanceId || null, autoEnabled: false }
       : tab);
     persistTerminalPreferences();
     advisorAssignmentOpen = false;
@@ -1550,7 +1739,7 @@
   }
 
   function toggleActiveAdvisorAuto(): void {
-    if (!activeChartTab?.advisorId) return;
+    if (!activeChartTab?.advisorInstanceId) return;
     chartTabs = chartTabs.map((tab) => tab.id === activeChartId
       ? { ...tab, autoEnabled: !tab.autoEnabled }
       : tab);
@@ -1648,14 +1837,11 @@
         return;
       }
       if (!response.ok) {
-        throw new Error(`Не удалось удалить советник: HTTP ${response.status}`);
+        const payload = await response.json().catch(() => null) as { detail?: string } | null;
+        throw new Error(payload?.detail || `Не удалось удалить советник: HTTP ${response.status}`);
       }
 
       advisorScripts = advisorScripts.filter((item) => item.id !== advisor.id);
-      chartTabs = chartTabs.map((tab) => tab.advisorId === advisor.id
-        ? { ...tab, advisorId: null, autoEnabled: false }
-        : tab);
-      persistTerminalPreferences();
     } catch (error) {
       advisorLibraryError = error instanceof Error
         ? error.message
@@ -1822,8 +2008,10 @@
   function expireSession(): void {
     clearAccountData();
     advisorScripts = [];
+    advisorInstances = [];
     advisorAssignmentOpen = false;
     advisorAddOpen = false;
+    advisorInstanceDialogOpen = false;
     advisorLibraryError = "";
     currentUser = null;
     userPreferences = {
@@ -1886,7 +2074,7 @@
 
   function advisorTabPreferencesKey(): string {
     return currentUser
-      ? `mtlink.terminal.advisors.v1.${currentUser.id}`
+      ? `mtlink.terminal.advisors.v2.${currentUser.id}`
       : "";
   }
 
@@ -1896,9 +2084,9 @@
     try {
       const preferences = Object.fromEntries(
         chartTabs
-          .filter((tab) => tab.advisorId !== null)
+          .filter((tab) => tab.advisorInstanceId !== null)
           .map((tab) => [tab.id, {
-            advisorId: tab.advisorId,
+            advisorInstanceId: tab.advisorInstanceId,
             autoEnabled: tab.autoEnabled,
           }]),
       );
@@ -1919,13 +2107,13 @@
         const item = saved[tab.id];
         if (!item || typeof item !== "object") return tab;
         const preference = item as Record<string, unknown>;
-        const advisorId = typeof preference.advisorId === "string"
-          ? preference.advisorId
+        const advisorInstanceId = typeof preference.advisorInstanceId === "string"
+          ? preference.advisorInstanceId
           : null;
         return {
           ...tab,
-          advisorId,
-          autoEnabled: advisorId !== null && preference.autoEnabled === true,
+          advisorInstanceId,
+          autoEnabled: advisorInstanceId !== null && preference.autoEnabled === true,
         };
       });
     } catch {
@@ -1985,7 +2173,7 @@
             timeframe: tab.timeframe,
             chartType: savedChartType,
             scale: savedScale,
-            advisorId: null,
+            advisorInstanceId: null,
             autoEnabled: false,
           }];
         });
@@ -2022,7 +2210,7 @@
         timeframe,
         chartType,
         scale: chartScale,
-        advisorId: null,
+        advisorInstanceId: null,
         autoEnabled: false,
       };
       chartTabs = [tab];
@@ -2063,7 +2251,7 @@
       timeframe: userPreferences.default_timeframe,
       chartType: userPreferences.default_chart_type,
       scale: 1,
-      advisorId: null,
+      advisorInstanceId: null,
       autoEnabled: false,
     };
     chartTabs = [...chartTabs, tab];
@@ -3040,28 +3228,44 @@
         <div class="advisor-library-heading">
           <div>
             <span class="eyebrow">MT LINK · STRATEGIES</span>
-            <h1>Библиотека советников</h1>
-            <p>Ваши советники, прошедшие проверку контракта MT Link SDK.</p>
+            <h1>Советники</h1>
+            <p>Исходники, версии и пользовательские конфигурации.</p>
           </div>
           <div class="advisor-library-heading-actions">
             <button class="secondary-button" type="button" onclick={() => navigateToPage("terminal")}>
               ← Вернуться в терминал
             </button>
             <button class="primary-button" type="button" onclick={openAdvisorAddDialog}>
-              Добавить
+              Добавить советник
             </button>
           </div>
         </div>
 
+        <nav class="advisor-page-tabs" aria-label="Разделы советников">
+          <button
+            class:active={advisorPageTab === "library"}
+            type="button"
+            onclick={() => { advisorPageTab = "library"; }}
+          >Библиотека <span>{advisorScripts.length}</span></button>
+          <button
+            class:active={advisorPageTab === "instances"}
+            type="button"
+            onclick={() => { advisorPageTab = "instances"; }}
+          >Экземпляры <span>{advisorInstances.length}</span></button>
+        </nav>
+
         {#if advisorLibraryError && !advisorAddOpen}
           <p class="inline-error advisor-library-page-error" role="alert">{advisorLibraryError}</p>
         {/if}
+        {#if advisorInstanceError && !advisorInstanceDialogOpen}
+          <p class="inline-error advisor-library-page-error" role="alert">{advisorInstanceError}</p>
+        {/if}
         {#if advisorLibraryLoading}
-          <div class="advisor-library-loading"><span class="terminal-spinner"></span><span>Загрузка библиотеки…</span></div>
-        {:else}
+          <div class="advisor-library-loading"><span class="terminal-spinner"></span><span>Загрузка каталога…</span></div>
+        {:else if advisorPageTab === "library"}
           <section class="advisor-library-table-card">
             <div class="advisor-library-table-heading">
-              <strong>Советники</strong>
+              <strong>Версии советников</strong>
               <span>{advisorScripts.length}</span>
             </div>
             <div class="quote-table-wrap">
@@ -3082,10 +3286,15 @@
                       <td>{new Date(advisor.created_at).toLocaleString("ru-RU")}</td>
                       <td class="advisor-library-actions">
                         <button
+                          class="secondary-button advisor-instance-create-button"
+                          type="button"
+                          onclick={() => openAdvisorInstanceDialog(advisor)}
+                        >Создать экземпляр</button>
+                        <button
                           class="advisor-delete-button"
                           type="button"
                           aria-label={"Удалить советник " + advisor.name}
-                          title="Удалить советник"
+                          title="Удалить версию"
                           onclick={() => void deleteAdvisor(advisor)}
                           disabled={deletingAdvisorId !== "" || advisorLibrarySaving}
                         >
@@ -3098,7 +3307,62 @@
                   {:else}
                     <tr>
                       <td class="table-empty advisor-library-empty" colspan="4">
-                        Библиотека пуста. Нажмите «Добавить», чтобы загрузить советник.
+                        Библиотека пуста. Нажмите «Добавить советник», чтобы загрузить файл .adv.
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        {:else}
+          <section class="advisor-library-table-card">
+            <div class="advisor-library-table-heading">
+              <strong>Мои экземпляры</strong>
+              <span>{advisorInstances.length}</span>
+            </div>
+            <div class="quote-table-wrap">
+              <table class="quote-table advisor-library-table">
+                <thead>
+                  <tr>
+                    <th>Имя экземпляра</th>
+                    <th>Советник · версия</th>
+                    <th>Изменён</th>
+                    <th aria-label="Действия"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each advisorInstances as instance (instance.id)}
+                    <tr>
+                      <td class="advisor-library-name">{instance.name}</td>
+                      <td>{instance.advisor_name} <span class="advisor-version-badge">{instance.advisor_version}</span></td>
+                      <td>{new Date(instance.updated_at).toLocaleString("ru-RU")}</td>
+                      <td class="advisor-library-actions">
+                        <button
+                          class="secondary-button advisor-instance-create-button"
+                          type="button"
+                          onclick={() => {
+                            const script = advisorScripts.find((item) => item.id === instance.advisor_script_id);
+                            if (script) openAdvisorInstanceDialog(script, instance);
+                          }}
+                        >Настроить</button>
+                        <button
+                          class="advisor-delete-button"
+                          type="button"
+                          aria-label={"Удалить экземпляр " + instance.name}
+                          title="Удалить экземпляр"
+                          onclick={() => void deleteAdvisorInstance(instance)}
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M4 7h16M9 7V4h6v3m-9 0 1 13h10l1-13M10 11v5m4-5v5" />
+                          </svg>
+                        </button>
+                      </td>
+                    </tr>
+                  {:else}
+                    <tr>
+                      <td class="table-empty advisor-library-empty" colspan="4">
+                        Экземпляров пока нет. Создайте экземпляр из версии в библиотеке.
                       </td>
                     </tr>
                   {/each}
@@ -3479,7 +3743,7 @@
               disabled={!selectedSymbol || !selectedQuote}
               onclick={openNewOrder}
             >New Order</button>
-            {#if activeChartTab?.advisorId}
+            {#if activeChartTab?.advisorInstanceId}
               <button
                 class:active={activeChartTab.autoEnabled}
                 class="auto-mode-toggle"
@@ -3513,15 +3777,15 @@
                 </header>
                 {#if advisorLibraryLoading}
                   <p class="form-note">Загрузка библиотеки…</p>
-                {:else if advisorScripts.length === 0}
-                  <p class="form-note">Библиотека пуста. Откройте раздел «Советники» и добавьте файл .adv.</p>
+                {:else if advisorInstances.length === 0}
+                  <p class="form-note">Экземпляров пока нет. Создайте экземпляр в разделе «Советники», чтобы назначить его на график.</p>
                 {:else}
                   <label class="filter-field advisor-library-select">
-                    <span>Назначенный советник</span>
+                    <span>Назначенный экземпляр</span>
                     <select bind:value={advisorSelectedId}>
                       <option value="">Без советника</option>
-                      {#each advisorScripts as advisor (advisor.id)}
-                        <option value={advisor.id}>{advisor.name} · {advisor.version}</option>
+                      {#each advisorInstances as instance (instance.id)}
+                        <option value={instance.id}>{instance.name} · {instance.advisor_version}</option>
                       {/each}
                     </select>
                   </label>
@@ -3530,7 +3794,7 @@
                 <div class="account-modal-note">Auto выключен по умолчанию. До появления Strategy Runner переключатель сохраняет только состояние интерфейса.</div>
                 <div class="account-modal-actions">
                   <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
-                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorScripts.length === 0}>Назначить</button>
+                  <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0}>Назначить</button>
                 </div>
               </section>
             </div>
@@ -4191,6 +4455,113 @@
       </section>
     {/if}
   </main>
+
+  {#if advisorInstanceDialogOpen}
+    <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+      if (event.target === event.currentTarget && !advisorInstanceSaving) {
+        advisorInstanceDialogOpen = false;
+      }
+    }}>
+      <form
+        class="account-modal advisor-instance-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="advisor-instance-title"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void saveAdvisorInstance();
+        }}
+      >
+        <header class="account-modal-header">
+          <div>
+            <strong id="advisor-instance-title">
+              {advisorInstanceEditId ? "Настройки экземпляра" : "Создать экземпляр"}
+            </strong>
+            <span>
+              {selectedAdvisorInstanceScript?.name} · {selectedAdvisorInstanceScript?.version}
+            </span>
+          </div>
+          <button
+            type="button"
+            aria-label="Закрыть окно"
+            onclick={() => (advisorInstanceDialogOpen = false)}
+            disabled={advisorInstanceSaving}
+          >×</button>
+        </header>
+        <label class="filter-field advisor-instance-name">
+          <span>Имя экземпляра</span>
+          <input bind:value={advisorInstanceName} maxlength="120" required />
+        </label>
+        <div class="advisor-parameter-list">
+          <h3>Параметры советника</h3>
+          {#each advisorInstanceSchemaEntries as [key, definition] (key)}
+            <label class="filter-field advisor-parameter-field">
+              <span>{definition.label ?? key}</span>
+              {#if definition.type === "boolean"}
+                <span class="advisor-boolean-control">
+                  <input
+                    type="checkbox"
+                    checked={advisorInstanceParameters[key] === true}
+                    onchange={(event) => updateAdvisorInstanceParameter(key, event)}
+                  />
+                  <span>{advisorInstanceParameters[key] === true ? "Включено" : "Выключено"}</span>
+                </span>
+              {:else if definition.type === "choice"}
+                <select
+                  value={String(advisorInstanceParameters[key] ?? definition.default)}
+                  onchange={(event) => updateAdvisorInstanceParameter(key, event)}
+                >
+                  {#each definition.choices ?? [] as choice (choice)}
+                    <option value={choice}>{choice}</option>
+                  {/each}
+                </select>
+              {:else if definition.type === "string"}
+                <input
+                  type="text"
+                  value={String(advisorInstanceParameters[key] ?? "")}
+                  minlength={definition.min_length}
+                  maxlength={definition.max_length}
+                  oninput={(event) => updateAdvisorInstanceParameter(key, event)}
+                />
+              {:else}
+                <input
+                  type="number"
+                  step={definition.step ?? (definition.type === "integer" ? 1 : "any")}
+                  min={definition.minimum}
+                  max={definition.maximum}
+                  value={String(advisorInstanceParameters[key] ?? "")}
+                  oninput={(event) => updateAdvisorInstanceParameter(key, event)}
+                />
+              {/if}
+              {#if definition.description}
+                <small class="advisor-parameter-description">{definition.description}</small>
+              {/if}
+            </label>
+          {:else}
+            <p class="form-note">У этого советника нет настраиваемых параметров.</p>
+          {/each}
+        </div>
+        {#if advisorInstanceError}
+          <p class="inline-error" role="alert">{advisorInstanceError}</p>
+        {/if}
+        <p class="account-modal-note">
+          Экземпляр закреплён за выбранной версией исходника. Параметры сохраняются отдельно;
+          Python-код не исполняется.
+        </p>
+        <div class="account-modal-actions">
+          <button
+            class="secondary-button"
+            type="button"
+            onclick={() => (advisorInstanceDialogOpen = false)}
+            disabled={advisorInstanceSaving}
+          >Отмена</button>
+          <button class="primary-button" type="submit" disabled={advisorInstanceSaving}>
+            {advisorInstanceSaving ? "Сохранение…" : "Сохранить"}
+          </button>
+        </div>
+      </form>
+    </div>
+  {/if}
 
   {#if advisorAddOpen}
     <div class="account-modal-backdrop" role="presentation" onclick={(event) => {

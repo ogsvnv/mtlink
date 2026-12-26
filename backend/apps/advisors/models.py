@@ -16,6 +16,7 @@ class AdvisorScript(UUIDTimeStampedModel):
     code = models.TextField()
     sha256 = models.CharField(max_length=64)
     size_bytes = models.PositiveIntegerField()
+    parameter_schema = models.JSONField(default=dict)
 
     class Meta:
         ordering = ("-created_at",)
@@ -28,3 +29,24 @@ class AdvisorScript(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.name} ({self.version})"
+
+
+class AdvisorInstance(UUIDTimeStampedModel):
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="advisor_instances",
+    )
+    advisor_script = models.ForeignKey(
+        AdvisorScript,
+        on_delete=models.PROTECT,
+        related_name="instances",
+    )
+    name = models.CharField(max_length=120)
+    parameters = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ("-updated_at", "-created_at")
+
+    def __str__(self):
+        return f"{self.name} ({self.advisor_script.version})"
