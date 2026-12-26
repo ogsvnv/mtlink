@@ -4038,7 +4038,7 @@
                 {#if advisorLibraryLoading}
                   <p class="form-note">Загрузка библиотеки…</p>
                 {:else if advisorInstances.length === 0}
-                  <p class="form-note">Сначала откройте «Советники» → библиотеку версий, нажмите «Создать экземпляр» и сохраните параметры. Затем вернитесь к графику.</p>
+                  <p class="form-note">На графике пока нет доступных экземпляров. Создайте новый из загруженной версии, чтобы назначить его на эту вкладку.</p>
                 {:else}
                   <label class="filter-field advisor-library-select">
                     <span>Экземпляр советника</span>
