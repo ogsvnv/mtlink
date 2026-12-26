@@ -1181,6 +1181,33 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 }
 .advisor-library-modal { width: min(520px, 100%); }
 .advisor-library-select { margin-bottom: 14px; }
+.advisor-script-choice-list {
+  display: grid;
+  max-height: min(48vh, 420px);
+  gap: 9px;
+  overflow-y: auto;
+}
+.advisor-script-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px;
+  border: 1px solid rgba(133,155,184,.2);
+  border-radius: 8px;
+  background: rgba(7,14,25,.35);
+}
+.advisor-script-choice > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.advisor-script-choice strong {
+  color: #e4edf7;
+  font-size: 11px;
+}
 .advisor-library-upload {
   display: flex;
   align-items: center;
@@ -1198,6 +1225,8 @@ h1 { margin: 9px 0 6px; color: #f1f5fb; font-size: clamp(25px,3vw,31px); font-we
 @media (max-width: 680px) {
   .advisor-picker-trigger { max-width: 100%; margin-left: auto; }
   .advisor-library-upload { align-items: flex-start; flex-direction: column; }
+  .advisor-script-choice { align-items: stretch; flex-direction: column; }
+  .advisor-script-choice > button { width: 100%; }
 }
 
 
