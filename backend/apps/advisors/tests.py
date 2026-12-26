@@ -2,13 +2,15 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rest_framework.exceptions import ParseError
-
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
+from rest_framework.exceptions import ParseError
 
 from apps.advisors.models import AdvisorScript
-from apps.advisors.parsers import AdvisorJSONParser, MAX_ADVISOR_REQUEST_SIZE
+from apps.advisors.parsers import (
+    AdvisorJSONParser,
+    MAX_ADVISOR_REQUEST_SIZE,
+)
 
 
 User = get_user_model()
