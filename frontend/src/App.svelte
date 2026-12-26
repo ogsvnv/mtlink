@@ -397,6 +397,8 @@
   let advisorRunError = $state("");
   let advisorPageTab = $state<"library" | "instances">("library");
   let advisorAssignmentOpen = $state(false);
+  let advisorScriptPickerOpen = $state(false);
+  let advisorInstanceTargetChartId = $state("");
   let advisorAddOpen = $state(false);
   let advisorInstanceDialogOpen = $state(false);
   let advisorInstanceSaving = $state(false);
@@ -1659,8 +1661,10 @@
   function openAdvisorInstanceDialog(
     advisor: AdvisorLibraryItem,
     instance?: AdvisorInstanceItem,
+    assignToChartId = "",
   ): void {
     advisorInstanceError = "";
+    advisorInstanceTargetChartId = assignToChartId;
     advisorInstanceEditId = instance?.id ?? "";
     advisorInstanceScriptId = advisor.id;
     advisorInstanceName = instance?.name ?? advisor.name;
@@ -1740,6 +1744,13 @@
         instance,
         ...advisorInstances.filter((item) => item.id !== instance.id),
       ];
+      if (!isEditing && advisorInstanceTargetChartId) {
+        chartTabs = chartTabs.map((tab) => tab.id === advisorInstanceTargetChartId
+          ? { ...tab, advisorInstanceId: instance.id, autoEnabled: false }
+          : tab);
+        persistTerminalPreferences();
+      }
+      advisorInstanceTargetChartId = "";
       advisorInstanceDialogOpen = false;
       advisorInstanceError = "";
     } catch (error) {
@@ -1779,6 +1790,26 @@
         ? error.message
         : "Не удалось удалить экземпляр советника.";
     }
+  }
+
+  async function openAdvisorScriptPickerForChart(): Promise<void> {
+    if (!activeChartId) return;
+    advisorInstanceTargetChartId = activeChartId;
+    advisorLibraryError = "";
+    advisorScriptPickerOpen = true;
+    await loadAdvisorLibrary();
+  }
+
+  function createAdvisorInstanceFromChart(advisor: AdvisorLibraryItem): void {
+    const chartId = advisorInstanceTargetChartId || activeChartId;
+    advisorScriptPickerOpen = false;
+    openAdvisorInstanceDialog(advisor, undefined, chartId);
+  }
+
+  function closeAdvisorInstanceDialog(): void {
+    if (advisorInstanceSaving) return;
+    advisorInstanceDialogOpen = false;
+    advisorInstanceTargetChartId = "";
   }
 
   async function openAdvisorAssignment(): Promise<void> {
@@ -3946,10 +3977,52 @@
               <span>{Math.round(chartScale * 100)}%</span>
               <button aria-label="Увеличить масштаб" onclick={() => zoomChart(0.2)} disabled={chartScale >= 2.4}>+</button>
             </div>
-            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => void openAdvisorAssignment()}>
+            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => activeAdvisor ? void openAdvisorAssignment() : void openAdvisorScriptPickerForChart()}>
               {activeAdvisor ? activeAdvisor.name : "Добавить советник"}
             </button>
           </div>
+          {#if advisorScriptPickerOpen}
+            <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
+              if (event.target === event.currentTarget) {
+                advisorScriptPickerOpen = false;
+                advisorInstanceTargetChartId = "";
+              }
+            }}>
+              <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-script-picker-title">
+                <header class="account-modal-header">
+                  <div>
+                    <strong id="advisor-script-picker-title">Создать экземпляр для {selectedSymbol}</strong>
+                    <span>Выберите версию советника. После настройки экземпляр будет назначен на эту вкладку.</span>
+                  </div>
+                  <button type="button" aria-label="Закрыть окно" onclick={() => { advisorScriptPickerOpen = false; advisorInstanceTargetChartId = ""; }}>×</button>
+                </header>
+                {#if advisorLibraryLoading}
+                  <p class="form-note">Загрузка библиотеки…</p>
+                {:else if advisorScripts.length === 0}
+                  <p class="form-note">В библиотеке пока нет загруженных версий. Сначала добавьте файл .adv в разделе «Советники».</p>
+                  <div class="account-modal-actions">
+                    <button class="primary-button" type="button" onclick={() => { advisorScriptPickerOpen = false; advisorInstanceTargetChartId = ""; advisorPageTab = "library"; navigateToPage("advisors"); }}>Открыть библиотеку</button>
+                  </div>
+                {:else}
+                  <div class="advisor-script-choice-list">
+                    {#each advisorScripts as advisor (advisor.id)}
+                      <div class="advisor-script-choice">
+                        <div>
+                          <strong>{advisor.name}</strong>
+                          <span class="advisor-version-badge">{advisor.version}</span>
+                        </div>
+                        <button class="secondary-button advisor-instance-create-button" type="button" onclick={() => createAdvisorInstanceFromChart(advisor)}>Создать экземпляр</button>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+                {#if advisorLibraryError}<p class="inline-error" role="alert">{advisorLibraryError}</p>{/if}
+                <div class="account-modal-actions">
+                  <button class="secondary-button" type="button" onclick={() => { advisorScriptPickerOpen = false; advisorInstanceTargetChartId = ""; }}>Отмена</button>
+                </div>
+              </section>
+            </div>
+          {/if}
           {#if advisorAssignmentOpen}
             <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
               if (event.target === event.currentTarget) advisorAssignmentOpen = false;
@@ -3980,6 +4053,7 @@
                 {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
                 <div class="account-modal-note">Auto запускает выбранный экземпляр в изолированном контейнере на Demo Gateway или MT5 Demo. MT5 Real доступен только при включённом операторском разрешении, активном Risk Profile и явном подтверждении каждого запуска и перезапуска. Все заявки проходят серверный Risk Manager; Auto не отменяет ограничения Risk Profile.</div>
                 <div class="account-modal-actions">
+                  <button class="secondary-button" type="button" onclick={() => { advisorAssignmentOpen = false; void openAdvisorScriptPickerForChart(); }}>Создать новый экземпляр</button>
                   <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
                   <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0}>Назначить</button>
                 </div>
@@ -4646,7 +4720,7 @@
   {#if advisorInstanceDialogOpen}
     <div class="account-modal-backdrop" role="presentation" onclick={(event) => {
       if (event.target === event.currentTarget && !advisorInstanceSaving) {
-        advisorInstanceDialogOpen = false;
+        closeAdvisorInstanceDialog();
       }
     }}>
       <form
@@ -4671,7 +4745,7 @@
           <button
             type="button"
             aria-label="Закрыть окно"
-            onclick={() => (advisorInstanceDialogOpen = false)}
+            onclick={closeAdvisorInstanceDialog}
             disabled={advisorInstanceSaving}
           >×</button>
         </header>
@@ -4739,7 +4813,7 @@
           <button
             class="secondary-button"
             type="button"
-            onclick={() => (advisorInstanceDialogOpen = false)}
+            onclick={closeAdvisorInstanceDialog}
             disabled={advisorInstanceSaving}
           >Отмена</button>
           <button class="primary-button" type="submit" disabled={advisorInstanceSaving}>
