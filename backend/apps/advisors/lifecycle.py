@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.advisors.models import AdvisorRun
@@ -174,8 +175,8 @@ def claim_next_advisor_run(worker_id, now=None):
                 AdvisorRun.Status.RUNNING,
                 AdvisorRun.Status.STOPPING,
             ),
-            lease_expires_at__lte=now,
         )
+        .filter(Q(lease_expires_at__isnull=True) | Q(lease_expires_at__lte=now))
         .order_by("lease_expires_at")
     )
     for run in expired_runs:
