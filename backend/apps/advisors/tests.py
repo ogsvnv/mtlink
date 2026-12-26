@@ -952,6 +952,49 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(create_another.status_code, 409)
         self.assertEqual(AdvisorRun.objects.filter(advisor_instance=self.instance).count(), 1)
 
+    def test_stop_cancels_a_pending_restart(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-stop-restart"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-stop-restart",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+
+            restart = self.client.post(f"{self.runs_url}{run_id}/restart/")
+            self.assertTrue(restart.json()["restart_requested"])
+
+            stopped_by_user = self.client.post(f"{self.runs_url}{run_id}/stop/")
+            self.assertFalse(stopped_by_user.json()["restart_requested"])
+            self.assertEqual(
+                stopped_by_user.json()["desired_state"],
+                AdvisorRun.DesiredState.STOPPED,
+            )
+
+            worker_stopped = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-stop-restart",
+                    "generation": generation,
+                    "status": "stopped",
+                },
+            )
+
+        self.assertEqual(worker_stopped.json()["status"], AdvisorRun.Status.STOPPED)
+        self.assertFalse(worker_stopped.json()["restart_requested"])
+        self.assertEqual(worker_stopped.json()["generation"], generation)
+
     def test_start_rejects_second_active_run_for_same_instance_and_market_series(self):
         first = self.create_run()
         second = self.create_run()
