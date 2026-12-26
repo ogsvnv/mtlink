@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.advisors.models import AdvisorScript
+from apps.advisors.parsers import AdvisorJSONParser
 from apps.advisors.serializers import (
     MAX_USER_ADVISOR_SCRIPTS,
     MAX_USER_ADVISOR_STORAGE,
@@ -21,6 +22,8 @@ User = get_user_model()
 
 
 class AdvisorLibraryView(APIView):
+    parser_classes = [AdvisorJSONParser]
+
     def get(self, request):
         scripts = AdvisorScript.objects.filter(user=request.user)
         return Response(
