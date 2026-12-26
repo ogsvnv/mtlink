@@ -429,9 +429,14 @@ UTF-8, размер до 256 КиБ, синтаксис Python, статичес
 }
 ~~~
 
-В первом инкременте разрешён только Demo Gateway и режим сигналов. Конфигурация
-закрепляет `MarketDataFeed`, инструмент и таймфрейм. Реальные счета, торговые
-команды и доступ к credentials из Runner API не предоставляются.
+Конфигурация закрепляет `MarketDataFeed`, инструмент и таймфрейм. Поддерживаются
+Demo Gateway, MT5 Demo и MT5 Real. Для MT5 Real сервер проверяет активный
+BrokerServer, совпадение `is_demo` со средой счёта, TLS SNI и наличие
+зашифрованных credentials. Само создание конфигурации не разрешает торговлю:
+start/restart требуют `STRATEGY_RUNNER_ALLOW_LIVE_TRADING=true`, включённый
+Risk Profile, отсутствие halt и отдельное подтверждение пользователя.
+Время подтверждения хранится в `live_trading_confirmed_at` и сбрасывается при
+stop/failed. Исходник советника не получает credentials или доступ к Gateway.
 
 Состояния: `created`, `queued`, `starting`, `running`, `stopping`,
 `stopped`, `failed`. `desired_state` независимо отражает намерение
@@ -697,7 +702,7 @@ Demo Gateway использует фиксированный набор инст
 
 Синтаксическая проверка и AST-анализ метаданных не делают пользовательский Python безопасным. Django не исполняет сохранённый код. Его последующее выполнение возможно только в изолированном Strategy Runner с ограниченными ресурсами, файловой системой и сетевыми полномочиями.
 
-Назначение советника и состояние кнопки Auto хранятся в настройках конкретной вкладки графика. На вкладке допускается один advisor ID. Auto выключен по умолчанию; до реализации Runner это только сохранённый UI-флаг и он не запускает код и не отправляет торговые команды.
+Назначение советника хранится в настройках вкладки графика, состояние запуска — в AdvisorRun на сервере. На вкладке допускается один advisor ID. Auto выключен по умолчанию; при включении он создаёт/запускает AdvisorRun, при выключении запрашивает остановку worker.
 
 ## 7. Открытые вопросы
 
@@ -713,34 +718,57 @@ Demo Gateway использует фиксированный набор инст
 
 ## Внутренний API исполнения советников
 
-Endpoints доступны только доверенному Strategy Runner и требуют Authorization: Bearer <STRATEGY_RUNNER_TOKEN>. Токен должен содержать не менее 32 символов; при пустом значении внутренний API отключён. Каждый вызов проверяет worker_id, generation и действующую lease AdvisorRun.
+Endpoints доступны только доверенному Strategy Runner и требуют `Authorization: Bearer <STRATEGY_RUNNER_TOKEN>`. Токен должен содержать не менее 32 символов; при пустом значении внутренний API отключён. Каждый вызов проверяет `worker_id`, `generation` и действующую lease AdvisorRun.
 
 | Метод | Endpoint | Назначение |
 |---|---|---|
-| GET | /api/v1/internal/strategy-runner/runs/{run_id}/source/ | Получить исходник .adv и проверить SHA-256 |
-| GET | /api/v1/internal/strategy-runner/runs/{run_id}/market/ | Получить завершённые OHLCV-бары и последнюю котировку MarketDataFeed |
-| POST | /api/v1/internal/strategy-runner/runs/{run_id}/orders/ | Передать BUY/SELL intent через Trade Request и Risk Manager |
+| GET | `/api/v1/internal/strategy-runner/runs/{run_id}/source/` | Получить исходник `.adv` для действующей lease и проверить SHA-256 |
+| GET | `/api/v1/internal/strategy-runner/runs/{run_id}/market/` | Получить завершённые OHLCV-бары, котировку и открытые позиции инструмента запуска |
+| POST | `/api/v1/internal/strategy-runner/runs/{run_id}/orders/` | Передать BUY/SELL/CLOSE intent через Trade Request и Risk Manager |
 
-Для GET source и market обязательны query-параметры worker_id и generation. Для market дополнительно допускается limit от 1 до 500 (по умолчанию 200). Ответ market содержит symbol, timeframe, feed_id, source, synthetic, cached, quote и bars. Каждый бар содержит UTC-время, OHLCV, тип объёма и флаги is_complete/synthetic; незавершённые бары не выдаются.
+Для GET `source` и `market` обязательны query-параметры `worker_id` и `generation`. Для `market` дополнительно допускается `limit` от 1 до 500 (по умолчанию 200) и boolean `refresh_positions`. Ответ содержит `symbol`, `timeframe`, `feed_id`, `source`, `synthetic`, `cached`, `quote`, `positions` и `bars`. Каждый бар содержит UTC-время, OHLCV, тип объёма и флаги `is_complete`/`synthetic`; незавершённые бары не выдаются. `positions` содержит только открытые позиции текущего счёта и инструмента. Runner обновляет позиции периодически, а перед закрытием позиции backend выполняет синхронизацию через соответствующий Gateway.
 
-POST orders использует те же query-параметры и JSON:
+POST `orders` использует те же query-параметры и JSON для рыночной заявки:
 
 ```json
 {
   "command_id": "4c4bc7d5-62bb-4d6d-827e-4321abc12345",
   "operation": "market_buy",
   "volume": "0.01",
+  "bar_time": "2026-12-26T10:00:00+00:00",
   "stop_loss": "1.08000",
   "comment": "SMA crossover"
 }
 ```
 
-- command_id — UUID для идемпотентности команды внутри поколения запуска.
-- operation — только market_buy или market_sell.
-- volume — положительное Decimal.
-- stop_loss и take_profit — необязательные положительные Decimal.
-- comment — необязательная строка до 31 символа.
+Для закрытия открытой позиции:
 
-Команда принимается только при статусе running, действующей lease, совпадающих worker_id/generation, отсутствии запроса остановки/перезапуска и привязке к активному инструменту Demo Gateway. Сервер самостоятельно подставляет инструмент и владельца из AdvisorRun. Ключ идемпотентности формируется сервером; исходник не может передать произвольный account_id или symbol. Каждая команда создаёт TradeRequest с source=strategy и проходит стандартный Risk Manager; риск-отклонение возвращается как обычный TradeRequest со статусом risk_rejected.
+```json
+{
+  "command_id": "4c4bc7d5-62bb-4d6d-827e-4321abc12345",
+  "operation": "close_position",
+  "position_id": "06a5e2bf-a7e4-4afc-9627-cb23d404cd70",
+  "bar_time": "2026-12-26T10:00:00+00:00"
+}
+```
 
-API исполнения не возвращает broker credentials. Исходник передаётся только доверенному Runner; sandbox получает его через stdin и не имеет сети или доступа к Docker socket, БД, Redis и secrets.
+- `command_id` — UUID для идемпотентности внутри поколения запуска.
+- `operation` — `market_buy`, `market_sell` или `close_position`.
+- `bar_time` — время последнего завершённого бара текущего MarketDataFeed; сервер проверяет, что бар действительно последний и завершён.
+- `volume` — положительный Decimal для BUY/SELL; для CLOSE можно опустить, тогда закрывается весь объём позиции.
+- `position_id` — обязателен для CLOSE; позиция должна принадлежать счёту и инструменту AdvisorRun.
+- `stop_loss`, `take_profit` и `comment` применимы только к новым BUY/SELL заявкам.
+
+Backend ограничивает пять торговых intents на один завершённый бар и не полагается только на локальную квоту SDK. Повтор той же команды идемпотентен. Сервер самостоятельно подставляет счёт, владельца и инструмент из AdvisorRun; исходник не может передать произвольный account_id или symbol.
+
+### Ограничения Demo и MT5 Real
+
+- Demo Gateway и MT5 Demo доступны без включения live-режима.
+- Для MT5 проверяются активный профиль сервера, совпадение `BrokerServer.is_demo` со средой счёта, TLS SNI, наличие зашифрованных credentials и успешный `Gateway.test_connection`.
+- MT5 Real требует `STRATEGY_RUNNER_ALLOW_LIVE_TRADING=true` на backend. По умолчанию настройка `false`.
+- Для MT5 Real также требуется включённый `RiskProfile.trading_enabled`, отсутствие `RiskProfile.is_halted` и поле `confirm_live_trading: true` в каждом запросе start/restart. UI показывает отдельное подтверждение с именем счёта и инструментом.
+- Остановка сбрасывает `live_trading_confirmed_at`; новое включение требует нового подтверждения. Флаг оператора запрещает новые live-входы, но не блокирует CLOSE для уже подтверждённого запущенного советника.
+- Каждая операция вызывает общий `submit_trade_request(..., source=strategy)`, который выполняет стандартную проверку Risk Manager и направляет исполнение в Gateway. Стратегия не обращается к MT5 adapter напрямую.
+- Риск-отклонение возвращается как обычный TradeRequest со статусом `risk_rejected`. Неизвестный результат исполнения обрабатывается существующим торговым контуром.
+
+API исполнения не возвращает broker credentials. Исходник передаётся только доверенному Runner; sandbox получает его через stdin и не имеет сети или доступа к Docker socket, БД, Redis и secrets. Автоматизированные тесты проверяют live-маршрут на mock Gateway; в CI реальные заявки не отправляются.

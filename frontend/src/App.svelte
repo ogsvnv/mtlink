@@ -1814,13 +1814,39 @@
       || !selectedInstrument
     ) return;
 
-    if (
-      activeAccount.environment !== "demo"
-      || activeAccount.broker.adapter_key !== "demo-gateway"
-    ) {
-      advisorRunError = "Советники пока запускаются только на счёте Demo Gateway.";
+    const isDemoGateway = (
+      activeAccount.environment === "demo"
+      && activeAccount.broker.adapter_key === "demo-gateway"
+    );
+    const isMt5Account = (
+      activeAccount.broker.adapter_key === "mt5"
+      && (activeAccount.environment === "demo" || activeAccount.environment === "real")
+    );
+    if (!isDemoGateway && !isMt5Account) {
+      advisorRunError = "Советники поддерживают Demo Gateway и MT5.";
       return;
     }
+
+    const requiresLiveConfirmation = (
+      isMt5Account && activeAccount.environment === "real"
+    );
+    const willStart = activeAdvisorRun === null;
+    if (willStart && requiresLiveConfirmation) {
+      if (!riskProfile?.trading_enabled || riskProfile.is_halted) {
+        advisorRunError = riskProfile?.is_halted
+          ? "Торговля остановлена Risk Manager. Сначала устраните блокировку."
+          : "Сначала разрешите торговлю для этого счёта в настройках Risk.";
+        return;
+      }
+      const confirmed = window.confirm(
+        `Вы разрешаете советнику отправлять реальные торговые заявки через MT5 на счёте «${activeAccount.name}» по инструменту ${selectedInstrument.symbol}. Все заявки пройдут Risk Manager. Продолжить?`,
+      );
+      if (!confirmed) return;
+    }
+
+    const liveConfirmation = requiresLiveConfirmation
+      ? { confirm_live_trading: true }
+      : undefined;
 
     advisorRunBusy = true;
     advisorRunError = "";
@@ -1863,7 +1889,7 @@
         await sendAction(actionUrl(activeAdvisorRun.id, "stop"));
       } else if (matchingAdvisorRun) {
         const action = matchingAdvisorRun.status === "failed" ? "restart" : "start";
-        await sendAction(actionUrl(matchingAdvisorRun.id, action));
+        await sendAction(actionUrl(matchingAdvisorRun.id, action), liveConfirmation);
       } else {
         const created = await sendAction("/api/v1/advisor-runs/", {
           advisor_instance_id: activeChartTab.advisorInstanceId,
@@ -1873,7 +1899,7 @@
         });
         const runId = typeof created?.id === "string" ? created.id : "";
         if (!runId) throw new Error("Backend не вернул идентификатор запуска.");
-        await sendAction(actionUrl(runId, "start"));
+        await sendAction(actionUrl(runId, "start"), liveConfirmation);
       }
       await loadAdvisorRuns();
     } catch (error) {

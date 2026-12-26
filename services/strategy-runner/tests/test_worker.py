@@ -55,6 +55,7 @@ class SandboxWorkerTests(unittest.TestCase):
             "generation": 1,
             "bars": [],
             "quote": None,
+            "positions": [],
         }
 
     def test_initialization_and_new_bar_emit_trade_intent(self):
@@ -81,6 +82,10 @@ class SandboxWorkerTests(unittest.TestCase):
         intent = next(item["intent"] for item in events if item["type"] == "intent")
         self.assertEqual(intent["operation"], "market_buy")
         self.assertEqual(intent["volume"], "0.01")
+        self.assertEqual(
+            intent["bar_time"],
+            "2026-12-26T10:00:00+00:00",
+        )
 
     def test_historical_warmup_does_not_emit_orders(self):
         message = self.initialization()

@@ -48,18 +48,42 @@ class Advisor:
             crossed_down = self.previous_fast >= self.previous_slow and fast < slow
 
             if crossed_up:
-                context.orders.market_buy(
-                    self.volume,
-                    comment="SMA crossover",
+                opposite = [
+                    position
+                    for position in context.positions
+                    if position.side == "sell"
+                ]
+                has_long = any(
+                    position.side == "buy"
+                    for position in context.positions
                 )
+                for position in opposite[:5]:
+                    context.orders.close_position(position.id)
+                if len(opposite) <= 4 and not has_long:
+                    context.orders.market_buy(
+                        self.volume,
+                        comment="SMA crossover",
+                    )
                 context.log(
                     f"{context.symbol}: fast SMA crossed above slow SMA"
                 )
             elif crossed_down:
-                context.orders.market_sell(
-                    self.volume,
-                    comment="SMA crossover",
+                opposite = [
+                    position
+                    for position in context.positions
+                    if position.side == "buy"
+                ]
+                has_short = any(
+                    position.side == "sell"
+                    for position in context.positions
                 )
+                for position in opposite[:5]:
+                    context.orders.close_position(position.id)
+                if len(opposite) <= 4 and not has_short:
+                    context.orders.market_sell(
+                        self.volume,
+                        comment="SMA crossover",
+                    )
                 context.log(
                     f"{context.symbol}: fast SMA crossed below slow SMA"
                 )

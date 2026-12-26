@@ -130,6 +130,8 @@ jobs:
             exit 1
           fi
           grep -Fq 'git pull --no-tags --no-rebase --ff-only origin "$branch"' /tmp/mtlink-deploy-remote.sh
+      - name: Check deployment script is executable
+        run: test -x deploy.sh
       - name: Check deployment progress stages
         run: test "$(grep -Ec '^[[:space:]]*run_stage "[1-5]\.' deploy.sh)" -eq 5
       - name: Check whitespace

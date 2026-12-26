@@ -86,7 +86,14 @@ class RunnerAPI:
             params={"worker_id": worker_id, "generation": generation},
         )
 
-    def market(self, run_id, worker_id, generation):
+    def market(
+        self,
+        run_id,
+        worker_id,
+        generation,
+        *,
+        refresh_positions=False,
+    ):
         return self.request(
             "GET",
             f"/api/v1/internal/strategy-runner/runs/{run_id}/market/",
@@ -94,6 +101,7 @@ class RunnerAPI:
                 "worker_id": worker_id,
                 "generation": generation,
                 "limit": 200,
+                "refresh_positions": refresh_positions,
             },
         )
 
@@ -120,6 +128,7 @@ class ActiveRun:
     started_at: float = field(default_factory=time.monotonic)
     last_heartbeat: float = field(default_factory=time.monotonic)
     last_market_poll: float = 0.0
+    last_positions_sync: float = field(default_factory=time.monotonic)
     last_bar_time: str = ""
     pending_bar_time: str | None = None
     pending_bar_since: float | None = None
@@ -131,6 +140,9 @@ class ActiveRun:
     order_worker_stop: threading.Event = field(
         default_factory=threading.Event
     )
+    container_stopped: bool = False
+    terminal_state: str | None = None
+    terminal_error: tuple[str, str] | None = None
 
 
 class StrategyRunner:
@@ -178,7 +190,12 @@ class StrategyRunner:
             while True:
                 time.sleep(60)
 
-        self._remove_orphaned_containers()
+        while not self._remove_orphaned_containers():
+            LOGGER.error(
+                "Cannot verify that previous sandbox containers are stopped; "
+                "the Runner will not claim new runs."
+            )
+            time.sleep(5)
         LOGGER.info(
             "Strategy Runner started: instance=%s max_concurrent=%s image=%s",
             self.instance_id,
@@ -210,7 +227,12 @@ class StrategyRunner:
         generation = claim["generation"]
         try:
             source = self.api.source(run_id, worker_id, generation)
-            market = self.api.market(run_id, worker_id, generation)
+            market = self.api.market(
+                run_id,
+                worker_id,
+                generation,
+                refresh_positions=True,
+            )
         except RunnerAPIError as error:
             if error.status_code == 409:
                 self._acknowledge_unstarted_claim(run_id, worker_id, generation)
@@ -295,20 +317,30 @@ class StrategyRunner:
         self._start_order_worker(run_id, active)
         self._start_reader(process.stdout, active.messages)
         self._start_stderr_reader(process.stderr, run_id)
-        self._send(
-            active,
-            {
-                "type": "initialize",
-                "source": source["source"],
-                "sha256": source["sha256"],
-                "parameters": claim.get("parameters", {}),
-                "symbol": claim["symbol"],
-                "timeframe": claim["timeframe"],
-                "generation": generation,
-                "bars": market.get("bars", []),
-                "quote": market.get("quote"),
-            },
-        )
+        try:
+            self._send(
+                active,
+                {
+                    "type": "initialize",
+                    "source": source["source"],
+                    "sha256": source["sha256"],
+                    "parameters": claim.get("parameters", {}),
+                    "symbol": claim["symbol"],
+                    "timeframe": claim["timeframe"],
+                    "generation": generation,
+                    "bars": market.get("bars", []),
+                    "quote": market.get("quote"),
+                    "positions": market.get("positions", []),
+                },
+            )
+        except (OSError, BrokenPipeError, ValueError) as error:
+            self._fail_active(
+                run_id,
+                active,
+                "sandbox_initialization_failed",
+                str(error),
+            )
+            return
         LOGGER.info(
             "Sandbox started: run=%s generation=%s symbol=%s timeframe=%s",
             run_id,
@@ -392,6 +424,10 @@ class StrategyRunner:
     def _maintain_runs(self):
         for run_id, active in list(self.active.items()):
             now = time.monotonic()
+            if active.terminal_state:
+                self._finalize_active(run_id, active)
+                continue
+
             if not self._read_messages(run_id, active):
                 continue
 
@@ -461,7 +497,7 @@ class StrategyRunner:
             except queue.Empty:
                 return True
             if line is None:
-                return active.process.poll() is None
+                return True
             try:
                 message = json.loads(line)
             except (ValueError, TypeError):
@@ -537,18 +573,24 @@ class StrategyRunner:
         return True
 
     def _deliver_next_bar(self, run_id, active):
+        now = time.monotonic()
+        refresh_positions = now - active.last_positions_sync >= 15
         try:
             market = self.api.market(
                 run_id,
                 active.worker_id,
                 active.claim["generation"],
+                refresh_positions=refresh_positions,
             )
         except RunnerAPIError as error:
             if error.status_code == 409:
-                self._stop_active(run_id, active, acknowledge=False)
+                self._stop_active(run_id, active, acknowledge=True)
             else:
                 LOGGER.warning("Market data fetch failed for %s: %s", run_id, error)
             return
+
+        if refresh_positions:
+            active.last_positions_sync = now
 
         for bar in market.get("bars", []):
             bar_time = bar.get("time", "")
@@ -561,6 +603,7 @@ class StrategyRunner:
                         "type": "bar",
                         "bar": bar,
                         "quote": market.get("quote"),
+                        "positions": market.get("positions", []),
                     },
                 )
             except (OSError, BrokenPipeError, ValueError) as error:
@@ -588,7 +631,6 @@ class StrategyRunner:
                     self._submit_intent(run_id, active, intent)
                 finally:
                     active.order_queue.task_done()
-                    active.messages.put('{"type":"order_completed"}')
 
         threading.Thread(target=process_orders, daemon=True).start()
 
@@ -662,23 +704,20 @@ class StrategyRunner:
 
     def _fail_active(self, run_id, active, code, message):
         LOGGER.error("Advisor failed: run=%s code=%s message=%s", run_id, code, message)
+        active.terminal_state = "failed"
+        active.terminal_error = (code, message)
         active.order_worker_stop.set()
-        self._stop_container(active)
-        try:
-            self.api.heartbeat(
-                run_id,
-                active.worker_id,
-                active.claim["generation"],
-                "failed",
-                error=(code, message),
-            )
-        except RunnerAPIError as error:
-            LOGGER.warning("Could not report failure for %s: %s", run_id, error)
-        self.active.pop(run_id, None)
+        self._finalize_active(run_id, active)
 
     def _stop_active(self, run_id, active, *, acknowledge):
+        active.terminal_state = "stopped" if acknowledge else None
         active.order_worker_stop.set()
-        self._stop_container(active)
+        if not self._stop_container(active):
+            LOGGER.error(
+                "Sandbox stop is unconfirmed; run=%s remains leased until cleanup succeeds.",
+                run_id,
+            )
+            return False
         if acknowledge:
             try:
                 self.api.heartbeat(
@@ -688,21 +727,85 @@ class StrategyRunner:
                     "stopped",
                 )
             except RunnerAPIError as error:
-                LOGGER.warning("Stop acknowledgement failed for %s: %s", run_id, error)
+                if error.status_code != 409:
+                    LOGGER.warning(
+                        "Stop acknowledgement failed for %s: %s",
+                        run_id,
+                        error,
+                    )
+                    active.terminal_state = "stopped"
+                    return False
         self.active.pop(run_id, None)
+        return True
+
+    def _finalize_active(self, run_id, active):
+        if not active.container_stopped and not self._stop_container(active):
+            LOGGER.error(
+                "Sandbox termination is unconfirmed; refusing terminal state: run=%s",
+                run_id,
+            )
+            return False
+
+        state = active.terminal_state
+        if not state:
+            return False
+        try:
+            self.api.heartbeat(
+                run_id,
+                active.worker_id,
+                active.claim["generation"],
+                state,
+                error=active.terminal_error,
+            )
+        except RunnerAPIError as error:
+            if error.status_code != 409:
+                LOGGER.warning(
+                    "Could not report terminal state for %s: %s",
+                    run_id,
+                    error,
+                )
+                return False
+        self.active.pop(run_id, None)
+        return True
 
     @staticmethod
     def _stop_container(active):
-        try:
-            subprocess.run(
-                ["docker", "stop", "--time", "2", active.container_name],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=6,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if not active.container_stopped:
+            try:
+                removed = subprocess.run(
+                    ["docker", "rm", "-f", active.container_name],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                LOGGER.warning(
+                    "Could not remove sandbox container %s: %s",
+                    active.container_name,
+                    error,
+                )
+                return False
+
+            if removed.returncode != 0:
+                try:
+                    inspected = subprocess.run(
+                        ["docker", "inspect", active.container_name],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    return False
+                missing = (
+                    "no such object" in inspected.stderr.lower()
+                    or "no such container" in inspected.stderr.lower()
+                )
+                if inspected.returncode == 0 or not missing:
+                    return False
+            active.container_stopped = True
+
         if active.process.stdin is not None:
             try:
                 active.process.stdin.close()
@@ -712,7 +815,11 @@ class StrategyRunner:
             active.process.wait(timeout=4)
         except subprocess.TimeoutExpired:
             active.process.kill()
-            active.process.wait(timeout=2)
+            try:
+                active.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                return False
+        return active.process.poll() is not None
 
     def _remove_orphaned_containers(self):
         try:
@@ -729,22 +836,25 @@ class StrategyRunner:
                 text=True,
                 timeout=10,
             )
+            container_ids = [
+                item for item in listing.stdout.splitlines() if item
+            ]
+            if container_ids:
+                subprocess.run(
+                    ["docker", "rm", "-f", *container_ids],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                LOGGER.warning(
+                    "Removed %s orphaned sandbox container(s) from a previous Runner process.",
+                    len(container_ids),
+                )
         except (OSError, subprocess.SubprocessError) as error:
-            LOGGER.warning("Could not inspect old sandbox containers: %s", error)
-            return
-        container_ids = [item for item in listing.stdout.splitlines() if item]
-        if container_ids:
-            subprocess.run(
-                ["docker", "rm", "-f", *container_ids],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-            LOGGER.warning(
-                "Removed %s orphaned sandbox container(s) from a previous Runner process.",
-                len(container_ids),
-            )
+            LOGGER.warning("Could not clean previous sandbox containers: %s", error)
+            return False
+        return True
 
 
 def main():

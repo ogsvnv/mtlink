@@ -43,8 +43,42 @@ class StrategyContextTests(unittest.TestCase):
         self.assertEqual(command_id, intent["command_id"])
         self.assertEqual(intent["operation"], "market_buy")
         self.assertEqual(intent["volume"], "0.01")
+        self.assertEqual(
+            intent["bar_time"],
+            "2026-12-26T10:00:00+00:00",
+        )
         self.assertEqual(intent["stop_loss"], "1.10")
         self.assertNotIn("take_profit", intent)
+
+    def test_close_position_intent_includes_bar_time(self):
+        position_id = "06a5e2bf-a7e4-4afc-9627-cb23d404cd70"
+        command_id = self.context.orders.close_position(position_id)
+        intent = self.context.orders_buffer[0]
+        self.assertEqual(command_id, intent["command_id"])
+        self.assertEqual(intent["operation"], "close_position")
+        self.assertEqual(intent["position_id"], position_id)
+        self.assertEqual(
+            intent["bar_time"],
+            "2026-12-26T10:00:00+00:00",
+        )
+        self.assertNotIn("volume", intent)
+
+    def test_close_position_validates_identifier_and_partial_volume(self):
+        with self.assertRaises(ValueError):
+            self.context.orders.close_position("not-a-uuid")
+        with self.assertRaises(ValueError):
+            self.context.orders.close_position(
+                "06a5e2bf-a7e4-4afc-9627-cb23d404cd70",
+                volume="0",
+            )
+        self.context.orders.close_position(
+            "06a5e2bf-a7e4-4afc-9627-cb23d404cd70",
+            volume="0.01",
+        )
+        self.assertEqual(
+            self.context.orders_buffer[0]["volume"],
+            "0.01",
+        )
 
     def test_sell_alias_and_validation(self):
         self.context.orders.sell("0.02")

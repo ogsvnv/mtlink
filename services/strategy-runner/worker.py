@@ -69,13 +69,15 @@ def _invoke_on_bar(advisor, close, context):
     return method(close)
 
 
-def _context(metadata, bars, quote):
+def _context(metadata, bars, quote, bar_time, positions):
     return StrategyContext(
         symbol=metadata["symbol"],
         timeframe=metadata["timeframe"],
         generation=metadata["generation"],
         bars=bars,
         quote=quote,
+        bar_time=bar_time,
+        positions=positions,
     )
 
 
@@ -103,6 +105,7 @@ class Runtime:
         }
         self.bars = list(message.get("bars", []))[-500:]
         self.quote = message.get("quote")
+        self.positions = message.get("positions", [])
 
         # Historical warm-up reconstructs state, but never emits trade intents.
         for index, bar in enumerate(self.bars):
@@ -110,6 +113,8 @@ class Runtime:
                 self.metadata,
                 self.bars[:index + 1],
                 self.quote,
+                bar["time"],
+                self.positions,
             )
             _invoke_on_bar(
                 self.advisor,
@@ -120,7 +125,13 @@ class Runtime:
     def on_bar(self, bar):
         self.bars.append(bar)
         self.bars = self.bars[-500:]
-        context = _context(self.metadata, self.bars, self.quote)
+        context = _context(
+            self.metadata,
+            self.bars,
+            self.quote,
+            bar["time"],
+            self.positions,
+        )
         _invoke_on_bar(
             self.advisor,
             context.market.last.close,
@@ -146,6 +157,10 @@ def main():
                 if runtime is None:
                     raise ValueError("worker_not_initialized")
                 runtime.quote = message.get("quote", runtime.quote)
+                runtime.positions = message.get(
+                    "positions",
+                    runtime.positions,
+                )
                 runtime.on_bar(message["bar"])
             elif message_type == "stop":
                 emit("stopped")
