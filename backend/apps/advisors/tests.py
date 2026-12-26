@@ -861,6 +861,97 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(restarted.json()["status"], AdvisorRun.Status.QUEUED)
         self.assertEqual(restarted.json()["generation"], 3)
 
+    def test_restart_waits_for_current_worker_ack_before_new_generation_is_queued(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-before-restart"},
+            )
+            old_generation = claimed.json()["generation"]
+            running = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-before-restart",
+                    "generation": old_generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(running.json()["status"], AdvisorRun.Status.RUNNING)
+
+            restart = self.client.post(f"{self.runs_url}{run_id}/restart/")
+            self.assertEqual(restart.status_code, 202)
+            self.assertEqual(restart.json()["status"], AdvisorRun.Status.STOPPING)
+            self.assertEqual(restart.json()["desired_state"], "running")
+            self.assertTrue(restart.json()["restart_requested"])
+            self.assertEqual(restart.json()["generation"], old_generation)
+
+            second_worker_early = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-after-restart"},
+            )
+            self.assertEqual(second_worker_early.status_code, 204)
+
+            stopping = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-before-restart",
+                    "generation": old_generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(stopping.json()["status"], AdvisorRun.Status.STOPPING)
+            self.assertTrue(stopping.json()["restart_requested"])
+
+            stopped = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-before-restart",
+                    "generation": old_generation,
+                    "status": "stopped",
+                },
+            )
+            self.assertEqual(stopped.json()["status"], AdvisorRun.Status.QUEUED)
+            self.assertFalse(stopped.json()["restart_requested"])
+            self.assertEqual(stopped.json()["generation"], old_generation + 1)
+
+            second_worker = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-after-restart"},
+            )
+
+        self.assertEqual(second_worker.status_code, 200)
+        self.assertEqual(second_worker.json()["id"], run_id)
+        self.assertEqual(second_worker.json()["generation"], old_generation + 1)
+
+    def test_unconfirmed_worker_shutdown_blocks_restart_create_and_delete(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        run = AdvisorRun.objects.get(pk=run_id)
+        run.status = AdvisorRun.Status.FAILED
+        run.last_error_code = "heartbeat_timeout"
+        run.last_error_message = "Worker heartbeat expired."
+        run.save(
+            update_fields=(
+                "status",
+                "last_error_code",
+                "last_error_message",
+                "updated_at",
+            )
+        )
+
+        restart = self.client.post(f"{self.runs_url}{run_id}/restart/")
+        delete = self.client.delete(f"{self.runs_url}{run_id}/")
+        create_another = self.create_run(timeframe="M15")
+
+        self.assertEqual(restart.status_code, 409)
+        self.assertEqual(delete.status_code, 409)
+        self.assertEqual(create_another.status_code, 409)
+        self.assertEqual(AdvisorRun.objects.filter(advisor_instance=self.instance).count(), 1)
+
     def test_start_rejects_second_active_run_for_same_instance_and_market_series(self):
         first = self.create_run()
         second = self.create_run()
