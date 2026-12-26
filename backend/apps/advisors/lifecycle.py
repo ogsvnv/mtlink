@@ -196,6 +196,7 @@ def claim_next_advisor_run(worker_id, now=None):
             update_fields=(
                 "status",
                 "stopped_at",
+                "restart_requested",
                 "last_error_code",
                 "last_error_message",
                 "worker_id",
