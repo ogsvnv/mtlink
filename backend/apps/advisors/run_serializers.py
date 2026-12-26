@@ -37,6 +37,7 @@ class AdvisorRunSerializer(serializers.ModelSerializer):
             "parameters",
             "status",
             "desired_state",
+            "restart_requested",
             "generation",
             "lease_expires_at",
             "heartbeat_at",
@@ -209,6 +210,7 @@ class AdvisorRunSupervisorStateSerializer(serializers.ModelSerializer):
             "generation",
             "status",
             "desired_state",
+            "restart_requested",
             "lease_expires_at",
         )
         read_only_fields = fields
