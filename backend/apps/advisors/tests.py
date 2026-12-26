@@ -11,10 +11,7 @@ from rest_framework.exceptions import ParseError
 
 from apps.accounts.models import Broker, TradingAccount
 from apps.accounts.services import create_demo_account
-from apps.advisors.lifecycle import (
-    claim_next_advisor_run,
-    record_advisor_run_heartbeat,
-)
+from apps.advisors.lifecycle import claim_next_advisor_run
 from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
 from apps.market.models import TradingInstrument
 from apps.market.services import get_market_data_feed
@@ -943,6 +940,26 @@ class AdvisorRunApiTests(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.status, AdvisorRun.Status.QUEUED)
 
+    def test_claim_retry_returns_the_same_worker_lease(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            first = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-retry"},
+            )
+            retry = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-retry"},
+            )
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(retry.status_code, 200)
+        self.assertEqual(retry.json()["id"], first.json()["id"])
+        self.assertEqual(retry.json()["generation"], first.json()["generation"])
+
     def test_claim_returns_only_run_metadata_not_source_or_credentials(self):
         created = self.create_run()
         run_id = created.json()["id"]
@@ -1018,6 +1035,30 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(run.status, AdvisorRun.Status.FAILED)
         self.assertEqual(run.last_error_code, "heartbeat_timeout")
         self.assertEqual(run.worker_id, "")
+
+    def test_expired_stop_lease_is_not_reported_as_confirmed_stopped(self):
+        run = AdvisorRun.objects.create(
+            user=self.user,
+            advisor_instance=self.instance,
+            account=self.account,
+            instrument=self.instrument,
+            feed=get_market_data_feed(self.account),
+            name="Stop timeout",
+            timeframe="M5",
+            parameters=self.instance.parameters,
+            status=AdvisorRun.Status.STOPPING,
+            desired_state=AdvisorRun.DesiredState.STOPPED,
+            generation=1,
+            worker_id="lost-stop-worker",
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+
+        claim_next_advisor_run("worker-after-timeout")
+
+        run.refresh_from_db()
+        self.assertEqual(run.status, AdvisorRun.Status.FAILED)
+        self.assertEqual(run.last_error_code, "stop_unconfirmed")
+        self.assertNotEqual(run.status, AdvisorRun.Status.STOPPED)
 
     def test_run_cannot_be_deleted_while_active(self):
         created = self.create_run()
