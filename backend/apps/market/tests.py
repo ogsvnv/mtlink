@@ -9,9 +9,9 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import Broker, BrokerServer
 from apps.accounts.services import create_demo_account
+from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.contracts import GatewayCapabilities
 from apps.gateway.registry import get_gateway
-from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.consumers import (
     MarketStreamAccessError,
     build_market_stream_config,
@@ -228,7 +228,9 @@ class MarketBarsApiTests(TestCase):
         self.assertEqual(initial.status_code, 200)
 
         state = MarketBarCacheState.objects.get(account=self.account)
-        state.refreshed_at = now - timedelta(seconds=LIVE_BAR_CACHE_TTL.total_seconds() + 1)
+        state.refreshed_at = now - timedelta(
+            seconds=LIVE_BAR_CACHE_TTL.total_seconds() + 1
+        )
         state.save(update_fields=("refreshed_at", "updated_at"))
 
         gateway = get_gateway(self.account)
