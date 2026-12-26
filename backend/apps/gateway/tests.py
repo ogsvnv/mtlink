@@ -168,8 +168,10 @@ class MT5GatewayTests(TestCase):
             name=self.account.server,
         ).update(is_demo=False)
 
-        with self.assertRaises(GatewayUnavailable):
-            self.gateway.test_connection(self.account)
+        health = self.gateway.test_connection(self.account)
+
+        self.assertFalse(health.available)
+        self.assertIn("environment does not match", health.error_message)
 
     def test_gateway_exposes_mt5_trading_capabilities(self):
         self.assertTrue(self.gateway.capabilities.trading)
@@ -841,6 +843,10 @@ class MT5GatewayTests(TestCase):
     def test_real_mt5_account_can_read_quotes(self):
         self.account.environment = TradingAccount.Environment.REAL
         self.account.save(update_fields=("environment",))
+        BrokerServer.objects.filter(
+            broker=self.broker,
+            name=self.account.server,
+        ).update(is_demo=False)
 
         quotes = self.gateway.list_quotes(self.account)
 

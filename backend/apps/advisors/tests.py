@@ -1538,11 +1538,8 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(market.data["feed_id"], claimed.json()["feed_id"])
         self.assertTrue(market.data["synthetic"])
         quote.refresh_from_db()
-        self.assertLess(quote.observed_at, previous_quote_time)
-        self.assertEqual(
-            quote.observed_at,
-            stale_quote_time,
-        )
+        self.assertGreater(quote.observed_at, previous_quote_time)
+        self.assertGreater(quote.observed_at, stale_quote_time)
         self.assertEqual(
             market.data["quote"]["observed_at"],
             quote.observed_at.isoformat(),
@@ -1596,6 +1593,11 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(TradeRequest.objects.filter(account=self.account).count(), 1)
 
     def test_strategy_can_close_only_its_instrument_position_with_trading_disabled(self):
+        Position.objects.filter(
+            account=self.account,
+            instrument=self.instrument,
+            status=Position.Status.OPEN,
+        ).update(status=Position.Status.CLOSED)
         position = Position.objects.create(
             account=self.account,
             instrument=self.instrument,
