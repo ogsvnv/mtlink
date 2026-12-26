@@ -105,7 +105,7 @@ def validate_parameter_schema(parameter_schema):
             )
         if not isinstance(definition, dict):
             raise serializers.ValidationError(
-                f"Описание параметра {name} должно быть словарём."
+                f"PARAMETER_SCHEMA: описание параметра {name} должно быть словарём."
             )
 
         parameter_type = definition.get("type")
