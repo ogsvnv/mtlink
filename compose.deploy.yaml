@@ -8,5 +8,14 @@ services:
       DJANGO_DEBUG: "0"
     volumes: !reset []
 
+  celery-worker:
+    environment:
+      DJANGO_DEBUG: "0"
+    volumes: !reset []
+
+  celery-beat:
+    environment:
+      DJANGO_DEBUG: "0"
+
   frontend:
     volumes: !reset []

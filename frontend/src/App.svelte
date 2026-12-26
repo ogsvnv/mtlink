@@ -936,6 +936,28 @@
     }
   }
 
+  async function keepMarketBarsActive(
+    accountId: string,
+    symbol: string,
+    selectedTimeframe: string,
+  ): Promise<void> {
+    const csrfToken = readCookie("csrftoken") || await fetchCsrfToken();
+    const response = await fetch("/api/v1/market/bars/activity/", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken,
+      },
+      body: JSON.stringify({
+        account_id: accountId,
+        symbol,
+        timeframe: selectedTimeframe,
+      }),
+    });
+    if (response.status === 401 || response.status === 403) expireSession();
+  }
+
   function stopMarketStream(): void {
     marketStreamGeneration += 1;
     if (marketStreamRetryTimer !== null) {
@@ -3410,6 +3432,30 @@
     };
     terminalSyncError = "";
     timer = window.setTimeout(() => void sync(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    const accountId = selectedAccountId;
+    const symbol = selectedSymbol;
+    const selectedTimeframe = timeframe;
+    const ready = authState === "authenticated" && activePage === "terminal";
+    if (!accountId || !symbol || !ready) return;
+
+    let cancelled = false;
+    let timer: number | undefined;
+    const touch = async (): Promise<void> => {
+      try {
+        await keepMarketBarsActive(accountId, symbol, selectedTimeframe);
+      } catch {
+        // Activity pings are best-effort; the live quote stream remains independent.
+      }
+      if (!cancelled) timer = window.setTimeout(() => void touch(), 60000);
+    };
+    timer = window.setTimeout(() => void touch(), 60000);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta, timezone as datetime_timezone
+from functools import partial
 from math import ceil
 
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -12,17 +14,20 @@ from apps.accounts.models import TradingAccount
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
+from apps.market.models import MarketBarCacheState
 from apps.market.serializers import MarketBarSerializer
 from apps.market.services import (
     get_cached_market_bars,
     get_market_bar_cache_gaps,
     get_market_data_feed,
+    mark_market_bar_cache_accessed,
     store_market_bars,
 )
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     resolve_broker_instrument,
 )
+from apps.market.tasks import SELECTION_PREWARM_BARS, prewarm_market_bars
 
 
 class MarketBarsQuerySerializer(serializers.Serializer):
@@ -37,6 +42,12 @@ class MarketBarsQuerySerializer(serializers.Serializer):
         min_value=1,
         max_value=500,
     )
+
+
+class MarketBarsActivityQuerySerializer(serializers.Serializer):
+    account_id = serializers.UUIDField()
+    symbol = serializers.CharField(max_length=32)
+    timeframe = serializers.ChoiceField(choices=tuple(TIMEFRAME_MINUTES))
 
 
 class MarketBarsView(APIView):
@@ -194,6 +205,28 @@ class MarketBarsView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        mark_market_bar_cache_accessed(
+            account=account,
+            instrument=instrument,
+            feed=feed,
+            timeframe=query["timeframe"],
+            start=aligned_start,
+            end=aligned_end,
+            now=now,
+        )
+        if missing_ranges:
+            transaction.on_commit(
+                partial(
+                    prewarm_market_bars.delay,
+                    str(account.pk),
+                    str(instrument.pk),
+                    query["timeframe"],
+                    aligned_start.isoformat(),
+                    SELECTION_PREWARM_BARS,
+                ),
+                robust=True,
+            )
+
         return Response(
             {
                 "symbol": instrument.symbol,
@@ -212,4 +245,38 @@ class MarketBarsView(APIView):
                 "updated_at": now,
                 "results": MarketBarSerializer(bars[: query["limit"]], many=True).data,
             }
+        )
+
+
+
+class MarketBarsActivityView(APIView):
+    def post(self, request):
+        serializer = MarketBarsActivityQuerySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        query = serializer.validated_data
+
+        account = get_object_or_404(
+            TradingAccount.objects.select_related("broker"),
+            pk=query["account_id"],
+            user=request.user,
+        )
+        try:
+            instrument = resolve_broker_instrument(
+                account.broker, query["symbol"]
+            )
+        except AmbiguousBrokerSymbolError as error:
+            raise serializers.ValidationError({"symbol": str(error)}) from None
+        if instrument is None:
+            raise Http404("Instrument not found for this account broker.")
+
+        feed = get_market_data_feed(account)
+        updated = MarketBarCacheState.objects.filter(
+            account=account,
+            instrument=instrument,
+            feed=feed,
+            timeframe=query["timeframe"],
+        ).update(last_requested_at=timezone.now())
+        return Response(
+            {"active": updated > 0},
+            status=status.HTTP_202_ACCEPTED,
         )

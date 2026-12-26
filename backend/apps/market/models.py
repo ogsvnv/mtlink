@@ -307,6 +307,11 @@ class MarketBarCacheState(UUIDTimeStampedModel):
     coverage_start = models.DateTimeField()
     coverage_end = models.DateTimeField()
     refreshed_at = models.DateTimeField()
+    last_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+    )
     source = models.CharField(max_length=64)
     synthetic = models.BooleanField(default=False)
 

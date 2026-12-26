@@ -13,6 +13,7 @@ MT Link не требует установленного терминала Meta
 - Backend: Django + Django REST Framework.
 - Frontend: Svelte 5 + TypeScript.
 - Database: PostgreSQL.
+- Background jobs: Celery worker + Celery Beat; Redis используется как broker.
 - Gateway: broker-neutral контракт чтения и исполнения; адаптеры изолированы друг от друга.
 - Demo Gateway предоставляет персональные тестовые счета и симулирует исполнение команд в PostgreSQL без внешних подключений.
 - MT5 Gateway подключается к торговым серверам через внутренний Go-сервис. Поддерживаются чтение счёта и торговые операции; пользователь выбирает активного брокера и заранее настроенный торговый сервер. WebSocket, TLS и смещение времени задаются отдельно для каждого торгового сервера в Django Admin.
@@ -40,6 +41,8 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ~~~bash
 docker compose up --build
 ~~~
+
+Compose запускает PostgreSQL, Redis, Django, Celery worker и Celery Beat. Worker прогревает историю OHLCV после подключения счёта и при первом открытии нового диапазона графика. Beat раз в минуту проверяет недавно используемые графики и обновляет только текущие свечи; неактивные более 10 минут ряды перестают опрашиваться. Redis служит очередью фоновых задач, а не хранилищем торгового состояния.
 
 Откройте http://localhost:5173/ и зарегистрируйтесь или войдите через экраны MT Link.
 
