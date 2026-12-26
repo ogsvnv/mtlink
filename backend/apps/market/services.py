@@ -60,7 +60,7 @@ def get_market_data_feed(account):
     return feed
 
 
-def get_cached_market_bars(
+def get_market_bar_cache_gaps(
     account,
     instrument,
     feed,
@@ -75,18 +75,78 @@ def get_cached_market_bars(
         int(now.timestamp()) // interval_seconds * interval_seconds,
         tz=datetime_timezone.utc,
     )
-    includes_current_bar = start <= current_bucket < end
     states = MarketBarCacheState.objects.filter(
         account=account,
         instrument=instrument,
         feed=feed,
         timeframe=timeframe,
-        coverage_start__lte=start,
-        coverage_end__gte=end,
+        coverage_start__lt=end,
+        coverage_end__gt=start,
     )
-    if includes_current_bar:
-        states = states.filter(refreshed_at__gte=now - LIVE_BAR_CACHE_TTL)
-    state = states.order_by("-refreshed_at").first()
+
+    covered_ranges = []
+    stale_cutoff = now - LIVE_BAR_CACHE_TTL
+    for state in states:
+        covered_start = max(start, state.coverage_start)
+        covered_end = min(end, state.coverage_end)
+        if covered_start >= covered_end:
+            continue
+
+        if (
+            state.refreshed_at < stale_cutoff
+            and covered_start <= current_bucket < covered_end
+        ):
+            if covered_start < current_bucket:
+                covered_ranges.append((covered_start, current_bucket))
+            continue
+
+        covered_ranges.append((covered_start, covered_end))
+
+    gaps = []
+    cursor = start
+    for covered_start, covered_end in sorted(covered_ranges):
+        if covered_end <= cursor:
+            continue
+        if covered_start > cursor:
+            gaps.append((cursor, covered_start))
+        cursor = max(cursor, covered_end)
+        if cursor >= end:
+            break
+
+    if cursor < end:
+        gaps.append((cursor, end))
+    return gaps
+
+
+def get_cached_market_bars(
+    account,
+    instrument,
+    feed,
+    timeframe,
+    start,
+    end,
+    now=None,
+):
+    now = now or timezone.now()
+    if get_market_bar_cache_gaps(
+        account=account,
+        instrument=instrument,
+        feed=feed,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+        now=now,
+    ):
+        return None
+
+    state = MarketBarCacheState.objects.filter(
+        account=account,
+        instrument=instrument,
+        feed=feed,
+        timeframe=timeframe,
+        coverage_start__lt=end,
+        coverage_end__gt=start,
+    ).order_by("-refreshed_at").first()
     if state is None:
         return None
 
@@ -117,8 +177,24 @@ def store_market_bars(
 ):
     now = now or timezone.now()
     interval = timedelta(minutes=TIMEFRAME_MINUTES[timeframe])
-    bars_by_time = {bar.time: bar for bar in bars}
+    interval_seconds = int(interval.total_seconds())
+    bars_by_time = {}
     rows = []
+
+    for bar in bars:
+        bar_time = bar.time
+        if timezone.is_naive(bar_time):
+            raise GatewayUnavailable("Gateway returned a naive candle timestamp.")
+        bar_time = bar_time.astimezone(datetime_timezone.utc)
+        if (
+            bar_time < start
+            or bar_time >= end
+            or int(bar_time.timestamp()) % interval_seconds
+        ):
+            raise GatewayUnavailable(
+                "Gateway returned a candle outside the requested range or timeframe."
+            )
+        bars_by_time[bar_time] = bar
 
     for bar_time, bar in sorted(bars_by_time.items()):
         if (
