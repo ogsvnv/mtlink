@@ -347,30 +347,35 @@ class AdvisorRunDetailView(APIView):
         return Response(AdvisorRunSerializer(self.get_run(request, run_id)).data)
 
     def delete(self, request, run_id):
-        run = self.get_run(request, run_id)
-        if (
-            run.status == AdvisorRun.Status.FAILED
-            and run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed")
-        ):
-            return Response(
-                {
-                    "detail": (
-                        "Нельзя удалить запуск с неподтверждённой остановкой "
-                        "до сверки Supervisor."
-                    )
-                },
-                status=status.HTTP_409_CONFLICT,
+        with transaction.atomic():
+            run = get_object_or_404(
+                AdvisorRun.objects.select_for_update(),
+                pk=run_id,
+                user=request.user,
             )
-        if run.status not in (
-            AdvisorRun.Status.CREATED,
-            AdvisorRun.Status.STOPPED,
-            AdvisorRun.Status.FAILED,
-        ):
-            return Response(
-                {"detail": "Сначала остановите запуск."},
-                status=status.HTTP_409_CONFLICT,
-            )
-        run.delete()
+            if (
+                run.status == AdvisorRun.Status.FAILED
+                and run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed")
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "Нельзя удалить запуск с неподтверждённой остановкой "
+                            "до сверки Supervisor."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if run.status not in (
+                AdvisorRun.Status.CREATED,
+                AdvisorRun.Status.STOPPED,
+                AdvisorRun.Status.FAILED,
+            ):
+                return Response(
+                    {"detail": "Сначала остановите запуск."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            run.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -448,16 +453,6 @@ class AdvisorRunClaimView(APIView):
         if run is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
 
-        run = (
-            AdvisorRun.objects
-            .select_related(
-                "advisor_instance__advisor_script",
-                "account",
-                "instrument",
-                "feed",
-            )
-            .get(pk=run.pk)
-        )
         return Response(AdvisorRunClaimSerializer(run).data)
 
 
