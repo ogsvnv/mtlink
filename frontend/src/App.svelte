@@ -3450,7 +3450,7 @@
               ← Вернуться в терминал
             </button>
             <button class="primary-button" type="button" onclick={openAdvisorAddDialog}>
-              Добавить советник
+              Загрузить файл .adv
             </button>
           </div>
         </div>
@@ -3521,7 +3521,7 @@
                   {:else}
                     <tr>
                       <td class="table-empty advisor-library-empty" colspan="4">
-                        Библиотека пуста. Нажмите «Добавить советник», чтобы загрузить файл .adv.
+                        Библиотека пуста. Нажмите «Загрузить файл .adv», чтобы добавить исходник советника.
                       </td>
                     </tr>
                   {/each}
@@ -4832,7 +4832,7 @@
       <section class="account-modal advisor-library-modal" role="dialog" aria-modal="true" aria-labelledby="advisor-add-title">
         <header class="account-modal-header">
           <div>
-            <strong id="advisor-add-title">Добавить советник</strong>
+            <strong id="advisor-add-title">Загрузить советник в библиотеку</strong>
             <span>Поддерживается формат MT Link Advisor SDK 0.1.</span>
           </div>
           <button type="button" aria-label="Закрыть окно" onclick={() => (advisorAddOpen = false)} disabled={advisorLibrarySaving}>×</button>
