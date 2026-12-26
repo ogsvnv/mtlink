@@ -1,0 +1,216 @@
+from rest_framework import serializers
+
+from apps.accounts.models import TradingAccount
+from apps.advisors.models import AdvisorInstance, AdvisorRun
+from apps.market.constants import TIMEFRAME_MINUTES
+from apps.market.models import TradingInstrument
+
+
+class AdvisorRunSerializer(serializers.ModelSerializer):
+    advisor_instance_id = serializers.UUIDField(read_only=True)
+    advisor_name = serializers.CharField(
+        source="advisor_instance.name",
+        read_only=True,
+    )
+    advisor_version = serializers.CharField(
+        source="advisor_instance.advisor_script.version",
+        read_only=True,
+    )
+    account_id = serializers.UUIDField(read_only=True)
+    instrument_id = serializers.UUIDField(read_only=True)
+    symbol = serializers.CharField(source="instrument.symbol", read_only=True)
+    feed_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = AdvisorRun
+        fields = (
+            "id",
+            "name",
+            "advisor_instance_id",
+            "advisor_name",
+            "advisor_version",
+            "account_id",
+            "instrument_id",
+            "symbol",
+            "feed_id",
+            "timeframe",
+            "parameters",
+            "status",
+            "desired_state",
+            "generation",
+            "worker_id",
+            "lease_expires_at",
+            "heartbeat_at",
+            "started_at",
+            "stopped_at",
+            "last_error_code",
+            "last_error_message",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class AdvisorRunCreateSerializer(serializers.Serializer):
+    advisor_instance_id = serializers.PrimaryKeyRelatedField(
+        source="advisor_instance",
+        queryset=AdvisorInstance.objects.none(),
+    )
+    account_id = serializers.PrimaryKeyRelatedField(
+        source="account",
+        queryset=TradingAccount.objects.none(),
+    )
+    instrument_id = serializers.PrimaryKeyRelatedField(
+        source="instrument",
+        queryset=TradingInstrument.objects.none(),
+    )
+    timeframe = serializers.ChoiceField(choices=tuple(TIMEFRAME_MINUTES))
+    name = serializers.CharField(max_length=120, required=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        user = self.context["request"].user
+        self.fields["advisor_instance_id"].queryset = AdvisorInstance.objects.filter(
+            user=user
+        )
+        self.fields["account_id"].queryset = TradingAccount.objects.filter(
+            user=user
+        )
+        self.fields["instrument_id"].queryset = TradingInstrument.objects.filter(
+            is_active=True
+        )
+
+    def validate(self, attrs):
+        instance = attrs["advisor_instance"]
+        account = attrs["account"]
+        instrument = attrs["instrument"]
+
+        if (
+            account.environment != TradingAccount.Environment.DEMO
+            or account.broker.adapter_key != "demo-gateway"
+        ):
+            raise serializers.ValidationError(
+                {
+                    "account_id": (
+                        "На этом этапе советники можно запускать только "
+                        "на счетах Demo Gateway."
+                    )
+                }
+            )
+        if instrument.broker_id != account.broker_id or not instrument.is_active:
+            raise serializers.ValidationError(
+                {
+                    "instrument_id": (
+                        "Инструмент должен быть активен и принадлежать "
+                        "выбранному Demo Gateway."
+                    )
+                }
+            )
+
+        name = attrs.get("name") or (
+            f"{instance.name} · {instrument.symbol} · {attrs['timeframe']}"
+        )
+        name = name.strip()
+        if not name or "\x00" in name:
+            raise serializers.ValidationError(
+                {"name": "Имя запуска должно быть непустой строкой."}
+            )
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise serializers.ValidationError(
+                {"name": "Имя запуска содержит некорректный Unicode."}
+            ) from None
+
+        attrs["name"] = name
+        attrs["parameters"] = dict(instance.parameters)
+        return attrs
+
+
+class AdvisorRunClaimRequestSerializer(serializers.Serializer):
+    worker_id = serializers.RegexField(
+        regex=r"^[A-Za-z0-9_.:-]{1,128}$",
+        max_length=128,
+    )
+
+
+class AdvisorRunHeartbeatSerializer(serializers.Serializer):
+    worker_id = serializers.RegexField(
+        regex=r"^[A-Za-z0-9_.:-]{1,128}$",
+        max_length=128,
+    )
+    generation = serializers.IntegerField(min_value=1)
+    status = serializers.ChoiceField(
+        choices=(
+            AdvisorRun.Status.STARTING,
+            AdvisorRun.Status.RUNNING,
+            AdvisorRun.Status.STOPPING,
+            AdvisorRun.Status.STOPPED,
+            AdvisorRun.Status.FAILED,
+        )
+    )
+    error_code = serializers.RegexField(
+        regex=r"^[a-z0-9_.-]{1,64}$",
+        max_length=64,
+        required=False,
+        default="",
+    )
+    error_message = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        default="",
+        trim_whitespace=True,
+    )
+
+
+class AdvisorRunClaimSerializer(serializers.ModelSerializer):
+    advisor_instance_id = serializers.UUIDField(read_only=True)
+    advisor_script_id = serializers.UUIDField(
+        source="advisor_instance.advisor_script_id",
+        read_only=True,
+    )
+    advisor_script_sha256 = serializers.CharField(
+        source="advisor_instance.advisor_script.sha256",
+        read_only=True,
+    )
+    advisor_version = serializers.CharField(
+        source="advisor_instance.advisor_script.version",
+        read_only=True,
+    )
+    account_id = serializers.UUIDField(read_only=True)
+    instrument_id = serializers.UUIDField(read_only=True)
+    symbol = serializers.CharField(source="instrument.symbol", read_only=True)
+    feed_id = serializers.UUIDField(read_only=True)
+
+    class Meta:
+        model = AdvisorRun
+        fields = (
+            "id",
+            "generation",
+            "desired_state",
+            "advisor_instance_id",
+            "advisor_script_id",
+            "advisor_script_sha256",
+            "advisor_version",
+            "account_id",
+            "instrument_id",
+            "symbol",
+            "feed_id",
+            "timeframe",
+            "parameters",
+        )
+        read_only_fields = fields
+
+
+class AdvisorRunSupervisorStateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AdvisorRun
+        fields = (
+            "id",
+            "generation",
+            "status",
+            "desired_state",
+            "lease_expires_at",
+        )
+        read_only_fields = fields
