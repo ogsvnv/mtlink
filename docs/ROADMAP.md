@@ -165,7 +165,8 @@ Backend-часть этапа реализована: endpoints `/api/v1/auth/re
 - [ ] Реализовать SDK для получения рыночных событий и отправки команд.
 - [x] Добавить управляющую модель `AdvisorRun`: привязка к DEMO-счёту, инструменту, MarketDataFeed, таймфрейму и снимку параметров.
 - [x] Реализовать start/stop/restart state machine, уникальность активного запуска и fencing token поколения.
-- [x] Добавить внутренний Bearer API Supervisor: claim, heartbeat, lease timeout и отклонение устаревших поколений.
+- [x] Добавить внутренний Bearer API Supervisor: claim, heartbeat, lease timeout, идемпотентный claim и отклонение устаревших поколений.
+- [x] Блокировать повторный запуск/удаление при неподтверждённом завершении worker до сверки Supervisor.
 - [ ] Реализовать изолированный execution worker и Supervisor, который запускает/останавливает sandbox-процессы.
 - [ ] Изолировать выполнение и ограничить CPU/RAM/процессы/время.
 - [ ] Запретить доступ к БД, Redis, секретам, Docker socket и host network.
