@@ -1,16 +1,37 @@
 import hashlib
 
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.advisors.models import AdvisorInstance, AdvisorScript
+from apps.advisors.authentication import StrategyRunnerAuthentication
+from apps.advisors.lifecycle import (
+    AdvisorRunStateConflict,
+    InvalidAdvisorRunHeartbeat,
+    StaleAdvisorRunLease,
+    claim_next_advisor_run,
+    record_advisor_run_heartbeat,
+    restart_advisor_run,
+    start_advisor_run,
+    stop_advisor_run,
+)
+from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
+from apps.advisors.run_serializers import (
+    AdvisorRunClaimRequestSerializer,
+    AdvisorRunClaimSerializer,
+    AdvisorRunCreateSerializer,
+    AdvisorRunHeartbeatSerializer,
+    AdvisorRunSerializer,
+    AdvisorRunSupervisorStateSerializer,
+)
 from apps.advisors.parsers import AdvisorJSONParser
+from apps.market.services import get_market_data_feed
 from apps.advisors.serializers import (
     MAX_USER_ADVISOR_SCRIPTS,
     MAX_USER_ADVISOR_STORAGE,
@@ -196,5 +217,273 @@ class AdvisorInstanceDetailView(APIView):
 
     def delete(self, request, instance_id):
         instance = self.get_instance(request, instance_id)
-        instance.delete()
+        try:
+            instance.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "Нельзя удалить экземпляр, пока существуют его запуски. "
+                        "Сначала удалите историю запусков."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+MAX_USER_ADVISOR_RUNS = 100
+
+
+class AdvisorRunListCreateView(APIView):
+    parser_classes = [AdvisorJSONParser]
+
+    def get(self, request):
+        runs = (
+            AdvisorRun.objects
+            .filter(user=request.user)
+            .select_related(
+                "advisor_instance__advisor_script",
+                "account",
+                "instrument",
+                "feed",
+            )
+        )
+        return Response(
+            {"results": AdvisorRunSerializer(runs, many=True).data}
+        )
+
+    def post(self, request):
+        serializer = AdvisorRunCreateSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            if AdvisorRun.objects.filter(user=user).count() >= (
+                MAX_USER_ADVISOR_RUNS
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "detail": (
+                            "Достигнут лимит количества запусков советников "
+                            f"({MAX_USER_ADVISOR_RUNS})."
+                        )
+                    }
+                )
+
+            try:
+                instance = AdvisorInstance.objects.select_for_update().get(
+                    pk=values["advisor_instance"].pk,
+                    user=user,
+                )
+            except AdvisorInstance.DoesNotExist:
+                return Response(
+                    {"detail": "Экземпляр советника больше не существует."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            account = values["account"]
+            instrument = values["instrument"]
+            if AdvisorRun.objects.filter(
+                user=user,
+                advisor_instance=instance,
+                status=AdvisorRun.Status.FAILED,
+                last_error_code__in=("heartbeat_timeout", "stop_unconfirmed"),
+            ).exists():
+                return Response(
+                    {
+                        "detail": (
+                            "У этого экземпляра есть запуск с неподтверждённой "
+                            "остановкой. Сначала требуется сверка Supervisor."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            feed = get_market_data_feed(account)
+            run = AdvisorRun.objects.create(
+                user=user,
+                advisor_instance=instance,
+                account=account,
+                instrument=instrument,
+                feed=feed,
+                name=values["name"],
+                timeframe=values["timeframe"],
+                parameters=dict(instance.parameters),
+            )
+
+        run = (
+            AdvisorRun.objects
+            .select_related(
+                "advisor_instance__advisor_script",
+                "account",
+                "instrument",
+                "feed",
+            )
+            .get(pk=run.pk)
+        )
+        return Response(
+            AdvisorRunSerializer(run).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdvisorRunDetailView(APIView):
+    def get_run(self, request, run_id):
+        return get_object_or_404(
+            AdvisorRun.objects.select_related(
+                "advisor_instance__advisor_script",
+                "account",
+                "instrument",
+                "feed",
+            ),
+            pk=run_id,
+            user=request.user,
+        )
+
+    def get(self, request, run_id):
+        return Response(AdvisorRunSerializer(self.get_run(request, run_id)).data)
+
+    def delete(self, request, run_id):
+        with transaction.atomic():
+            run = get_object_or_404(
+                AdvisorRun.objects.select_for_update(),
+                pk=run_id,
+                user=request.user,
+            )
+            if (
+                run.status == AdvisorRun.Status.FAILED
+                and run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed")
+            ):
+                return Response(
+                    {
+                        "detail": (
+                            "Нельзя удалить запуск с неподтверждённой остановкой "
+                            "до сверки Supervisor."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if run.status not in (
+                AdvisorRun.Status.CREATED,
+                AdvisorRun.Status.STOPPED,
+                AdvisorRun.Status.FAILED,
+            ):
+                return Response(
+                    {"detail": "Сначала остановите запуск."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            run.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdvisorRunLifecycleView(APIView):
+    actions = {
+        "start": start_advisor_run,
+        "stop": stop_advisor_run,
+        "restart": restart_advisor_run,
+    }
+
+    def post(self, request, run_id, action):
+        operation = self.actions.get(action)
+        if operation is None:
+            return Response(
+                {"detail": "Неизвестная операция управления запуском."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            run = operation(run_id, request.user)
+        except AdvisorRun.DoesNotExist:
+            return Response(
+                {"detail": "Запуск не найден."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except IntegrityError:
+            return Response(
+                {
+                    "detail": (
+                        "Для этого экземпляра, счёта, инструмента и таймфрейма "
+                        "уже существует активный запуск."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        except AdvisorRunStateConflict as error:
+            return Response(
+                {"detail": str(error)},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        run = (
+            AdvisorRun.objects
+            .select_related(
+                "advisor_instance__advisor_script",
+                "account",
+                "instrument",
+                "feed",
+            )
+            .get(pk=run.pk)
+        )
+        response_status = (
+            status.HTTP_202_ACCEPTED
+            if run.status in (
+                AdvisorRun.Status.QUEUED,
+                AdvisorRun.Status.STOPPING,
+            )
+            else status.HTTP_200_OK
+        )
+        return Response(
+            AdvisorRunSerializer(run).data,
+            status=response_status,
+        )
+
+
+class AdvisorRunClaimView(APIView):
+    authentication_classes = (StrategyRunnerAuthentication,)
+    permission_classes = (IsAuthenticated,)
+    parser_classes = [AdvisorJSONParser]
+
+    def post(self, request):
+        serializer = AdvisorRunClaimRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        run = claim_next_advisor_run(serializer.validated_data["worker_id"])
+        if run is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+
+        return Response(AdvisorRunClaimSerializer(run).data)
+
+
+class AdvisorRunHeartbeatView(APIView):
+    authentication_classes = (StrategyRunnerAuthentication,)
+    permission_classes = (IsAuthenticated,)
+    parser_classes = [AdvisorJSONParser]
+
+    def post(self, request, run_id):
+        serializer = AdvisorRunHeartbeatSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        values = serializer.validated_data
+
+        try:
+            run = record_advisor_run_heartbeat(
+                run_id=run_id,
+                worker_id=values["worker_id"],
+                generation=values["generation"],
+                worker_state=values["status"],
+                error_code=values["error_code"],
+                error_message=values["error_message"],
+            )
+        except StaleAdvisorRunLease:
+            return Response(
+                {"detail": "Run lease is stale. The worker must stop this run."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except InvalidAdvisorRunHeartbeat as error:
+            return Response(
+                {"detail": str(error)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(AdvisorRunSupervisorStateSerializer(run).data)

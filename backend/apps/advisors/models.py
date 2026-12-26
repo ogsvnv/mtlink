@@ -50,3 +50,100 @@ class AdvisorInstance(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.name} ({self.advisor_script.version})"
+
+
+class AdvisorRun(UUIDTimeStampedModel):
+    class Status(models.TextChoices):
+        CREATED = "created", "Created"
+        QUEUED = "queued", "Queued"
+        STARTING = "starting", "Starting"
+        RUNNING = "running", "Running"
+        STOPPING = "stopping", "Stopping"
+        STOPPED = "stopped", "Stopped"
+        FAILED = "failed", "Failed"
+
+    class DesiredState(models.TextChoices):
+        RUNNING = "running", "Running"
+        STOPPED = "stopped", "Stopped"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="advisor_runs",
+    )
+    advisor_instance = models.ForeignKey(
+        AdvisorInstance,
+        on_delete=models.PROTECT,
+        related_name="runs",
+    )
+    account = models.ForeignKey(
+        "accounts.TradingAccount",
+        on_delete=models.PROTECT,
+        related_name="advisor_runs",
+    )
+    instrument = models.ForeignKey(
+        "market.TradingInstrument",
+        on_delete=models.PROTECT,
+        related_name="advisor_runs",
+    )
+    feed = models.ForeignKey(
+        "market.MarketDataFeed",
+        on_delete=models.PROTECT,
+        related_name="advisor_runs",
+    )
+    name = models.CharField(max_length=120)
+    timeframe = models.CharField(max_length=4)
+    parameters = models.JSONField(default=dict)
+    status = models.CharField(
+        max_length=12,
+        choices=Status.choices,
+        default=Status.CREATED,
+    )
+    desired_state = models.CharField(
+        max_length=8,
+        choices=DesiredState.choices,
+        default=DesiredState.STOPPED,
+    )
+    restart_requested = models.BooleanField(default=False)
+    generation = models.PositiveIntegerField(default=0)
+    worker_id = models.CharField(max_length=128, blank=True)
+    lease_expires_at = models.DateTimeField(null=True, blank=True)
+    heartbeat_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    stopped_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=64, blank=True)
+    last_error_message = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("advisor_instance", "account", "instrument", "timeframe"),
+                condition=models.Q(
+                    status__in=(
+                        "queued",
+                        "starting",
+                        "running",
+                        "stopping",
+                    )
+                ),
+                name="unique_active_advisor_run",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("status", "lease_expires_at"),
+                name="advisor_run_lease_idx",
+            ),
+            models.Index(
+                fields=("user", "-created_at"),
+                name="advisor_run_user_created_idx",
+            ),
+            models.Index(
+                fields=("worker_id", "status"),
+                name="advisor_run_worker_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} [{self.status}]"

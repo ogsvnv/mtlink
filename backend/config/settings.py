@@ -116,6 +116,18 @@ MT5_ADAPTER_URL = os.getenv("MT5_ADAPTER_URL", "").rstrip("/")
 MT5_ADAPTER_API_TOKEN = os.getenv("MT5_ADAPTER_API_TOKEN", "")
 MT5_ADAPTER_TIMEOUT = float(os.getenv("MT5_ADAPTER_TIMEOUT", "20"))
 MT5_CREDENTIAL_ENCRYPTION_KEY = os.getenv("MT5_CREDENTIAL_ENCRYPTION_KEY", "")
+STRATEGY_RUNNER_TOKEN = os.getenv("STRATEGY_RUNNER_TOKEN", "")
+STRATEGY_RUNNER_LEASE_SECONDS = int(
+    os.getenv("STRATEGY_RUNNER_LEASE_SECONDS", "30")
+)
+if not 10 <= STRATEGY_RUNNER_LEASE_SECONDS <= 300:
+    raise ImproperlyConfigured(
+        "STRATEGY_RUNNER_LEASE_SECONDS must be between 10 and 300 seconds."
+    )
+if STRATEGY_RUNNER_TOKEN and len(STRATEGY_RUNNER_TOKEN) < 32:
+    raise ImproperlyConfigured(
+        "STRATEGY_RUNNER_TOKEN must contain at least 32 characters."
+    )
 
 # Лимит попыток входа и регистрации на один IP-адрес.
 AUTH_ATTEMPT_THROTTLE_RATE = os.getenv("AUTH_ATTEMPT_THROTTLE_RATE", "20/min")

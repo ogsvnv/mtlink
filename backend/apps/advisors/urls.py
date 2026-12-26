@@ -5,6 +5,11 @@ from apps.advisors.views import (
     AdvisorInstanceListView,
     AdvisorLibraryDetailView,
     AdvisorLibraryView,
+    AdvisorRunClaimView,
+    AdvisorRunDetailView,
+    AdvisorRunHeartbeatView,
+    AdvisorRunLifecycleView,
+    AdvisorRunListCreateView,
 )
 
 urlpatterns = [
@@ -27,5 +32,30 @@ urlpatterns = [
         "advisor-instances/<uuid:instance_id>/",
         AdvisorInstanceDetailView.as_view(),
         name="advisor-instance-detail",
+    ),
+    path(
+        "advisor-runs/",
+        AdvisorRunListCreateView.as_view(),
+        name="advisor-run-list",
+    ),
+    path(
+        "advisor-runs/<uuid:run_id>/",
+        AdvisorRunDetailView.as_view(),
+        name="advisor-run-detail",
+    ),
+    path(
+        "advisor-runs/<uuid:run_id>/<str:action>/",
+        AdvisorRunLifecycleView.as_view(),
+        name="advisor-run-lifecycle",
+    ),
+    path(
+        "internal/strategy-runner/runs/claim/",
+        AdvisorRunClaimView.as_view(),
+        name="advisor-run-claim",
+    ),
+    path(
+        "internal/strategy-runner/runs/<uuid:run_id>/heartbeat/",
+        AdvisorRunHeartbeatView.as_view(),
+        name="advisor-run-heartbeat",
     ),
 ]
