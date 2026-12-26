@@ -1816,7 +1816,7 @@
     advisorLibraryError = "";
     advisorSelectedId = activeChartTab?.advisorInstanceId ?? "";
     advisorAssignmentOpen = true;
-    await loadAdvisorLibrary();
+    await Promise.all([loadAdvisorLibrary(), loadAdvisorRuns()]);
     advisorSelectedId = activeChartTab?.advisorInstanceId ?? "";
   }
 
