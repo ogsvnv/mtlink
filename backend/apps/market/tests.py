@@ -10,6 +10,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import Broker, BrokerServer
 from apps.accounts.services import create_demo_account
 from apps.gateway.contracts import GatewayCapabilities
+from apps.gateway.registry import get_gateway
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.market.consumers import (
     MarketStreamAccessError,
@@ -24,7 +25,7 @@ from apps.market.models import (
     MarketDataFeed,
     TradingInstrument,
 )
-from apps.market.services import get_market_data_feed
+from apps.market.services import LIVE_BAR_CACHE_TTL, get_market_data_feed
 from apps.market.symbols import (
     AmbiguousBrokerSymbolError,
     BrokerSymbolNormalizer,
@@ -146,6 +147,113 @@ class MarketBarsApiTests(TestCase):
 
         self.assertEqual(first.data["results"], second.data["results"])
         self.assertTrue(second.data["cached"])
+
+    def test_overlapping_request_fetches_only_uncovered_tail(self):
+        first_end = self.start + timedelta(minutes=10)
+        self.assertEqual(
+            self.get_bars(to=first_end.isoformat()).status_code,
+            200,
+        )
+
+        gateway = get_gateway(self.account)
+        with (
+            patch("apps.market.views.get_gateway", return_value=gateway),
+            patch.object(gateway, "list_bars", wraps=gateway.list_bars) as list_bars,
+        ):
+            response = self.get_bars(
+                **{
+                    "from": (self.start + timedelta(minutes=5)).isoformat(),
+                    "to": (self.start + timedelta(minutes=15)).isoformat(),
+                }
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["cached"])
+        self.assertEqual(len(response.data["results"]), 2)
+        list_bars.assert_called_once()
+        self.assertEqual(
+            list_bars.call_args.kwargs["start"],
+            self.start + timedelta(minutes=10),
+        )
+        self.assertEqual(
+            list_bars.call_args.kwargs["end"],
+            self.start + timedelta(minutes=15),
+        )
+
+    def test_internal_cache_gap_is_filled_without_refetching_neighbors(self):
+        self.assertEqual(
+            self.get_bars(to=(self.start + timedelta(minutes=5)).isoformat()).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.get_bars(
+                **{
+                    "from": (self.start + timedelta(minutes=10)).isoformat(),
+                    "to": (self.start + timedelta(minutes=15)).isoformat(),
+                }
+            ).status_code,
+            200,
+        )
+
+        gateway = get_gateway(self.account)
+        with (
+            patch("apps.market.views.get_gateway", return_value=gateway),
+            patch.object(gateway, "list_bars", wraps=gateway.list_bars) as list_bars,
+        ):
+            response = self.get_bars(
+                to=(self.start + timedelta(minutes=15)).isoformat()
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["cached"])
+        self.assertEqual(len(response.data["results"]), 3)
+        list_bars.assert_called_once()
+        self.assertEqual(
+            list_bars.call_args.kwargs["start"],
+            self.start + timedelta(minutes=5),
+        )
+        self.assertEqual(
+            list_bars.call_args.kwargs["end"],
+            self.start + timedelta(minutes=10),
+        )
+        self.assertEqual(
+            MarketBarCacheState.objects.filter(account=self.account).count(),
+            3,
+        )
+
+    def test_stale_current_candle_refreshes_without_refetching_closed_history(self):
+        now = self.start + timedelta(minutes=7)
+        with patch("apps.market.views.timezone.now", return_value=now):
+            initial = self.get_bars(to=now.isoformat())
+        self.assertEqual(initial.status_code, 200)
+
+        state = MarketBarCacheState.objects.get(account=self.account)
+        state.refreshed_at = now - timedelta(seconds=LIVE_BAR_CACHE_TTL.total_seconds() + 1)
+        state.save(update_fields=("refreshed_at", "updated_at"))
+
+        gateway = get_gateway(self.account)
+        with (
+            patch("apps.market.views.timezone.now", return_value=now),
+            patch("apps.market.views.get_gateway", return_value=gateway),
+            patch.object(gateway, "list_bars", wraps=gateway.list_bars) as list_bars,
+        ):
+            refreshed = self.get_bars(to=now.isoformat())
+
+        self.assertEqual(refreshed.status_code, 200)
+        self.assertFalse(refreshed.data["cached"])
+        list_bars.assert_called_once()
+        self.assertEqual(
+            list_bars.call_args.kwargs["start"],
+            self.start + timedelta(minutes=5),
+        )
+        self.assertEqual(
+            list_bars.call_args.kwargs["end"],
+            self.start + timedelta(minutes=10),
+        )
+        self.assertEqual(
+            MarketBarCacheState.objects.filter(account=self.account).count(),
+            2,
+        )
 
     def test_moving_end_within_same_candle_reuses_cache(self):
         first = self.get_bars(to=(self.start + timedelta(minutes=12)).isoformat())

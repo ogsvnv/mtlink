@@ -15,6 +15,7 @@ from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.serializers import MarketBarSerializer
 from apps.market.services import (
     get_cached_market_bars,
+    get_market_bar_cache_gaps,
     get_market_data_feed,
     store_market_bars,
 )
@@ -122,61 +123,76 @@ class MarketBarsView(APIView):
             tz=datetime_timezone.utc,
         )
         feed = get_market_data_feed(account)
-        cached = get_cached_market_bars(
+        missing_ranges = get_market_bar_cache_gaps(
             account=account,
             instrument=instrument,
             feed=feed,
             timeframe=query["timeframe"],
             start=aligned_start,
-            end=end,
+            end=aligned_end,
             now=now,
         )
-        cache_hit = cached is not None
-        if cache_hit:
-            cache_state, bars = cached
-            source = cache_state.source
-            synthetic = cache_state.synthetic
-            cache_updated_at = cache_state.refreshed_at
-        else:
-            try:
+        cache_hit = not missing_ranges
+        try:
+            if missing_ranges:
                 gateway = get_gateway(account)
                 if not gateway.capabilities.historical_data:
                     raise GatewayUnavailable(
                         "Historical market data is not supported by this gateway."
                     )
-                bars = gateway.list_bars(
-                    account=account,
-                    instrument=instrument,
-                    timeframe=query["timeframe"],
-                    start=aligned_start,
-                    end=end,
-                    limit=query["limit"],
+                for gap_start, gap_end in missing_ranges:
+                    gap_limit = ceil(
+                        (gap_end - gap_start).total_seconds()
+                        / interval.total_seconds()
+                    )
+                    bars = gateway.list_bars(
+                        account=account,
+                        instrument=instrument,
+                        timeframe=query["timeframe"],
+                        start=gap_start,
+                        end=gap_end,
+                        limit=gap_limit,
+                    )
+                    store_market_bars(
+                        account=account,
+                        instrument=instrument,
+                        feed=feed,
+                        timeframe=query["timeframe"],
+                        start=gap_start,
+                        end=gap_end,
+                        bars=bars,
+                        source=gateway.source,
+                        synthetic=gateway.capabilities.synthetic_data,
+                        now=now,
+                    )
+
+            cached = get_cached_market_bars(
+                account=account,
+                instrument=instrument,
+                feed=feed,
+                timeframe=query["timeframe"],
+                start=aligned_start,
+                end=aligned_end,
+                now=now,
+            )
+            if cached is None:
+                raise GatewayUnavailable(
+                    "The requested market data range could not be cached."
                 )
-                cache_state = store_market_bars(
-                    account=account,
-                    instrument=instrument,
-                    feed=feed,
-                    timeframe=query["timeframe"],
-                    start=aligned_start,
-                    end=aligned_end,
-                    bars=bars,
-                    source=gateway.source,
-                    synthetic=gateway.capabilities.synthetic_data,
-                    now=now,
-                )
-                source = gateway.source
-                synthetic = gateway.capabilities.synthetic_data
-                cache_updated_at = cache_state.refreshed_at
-            except GatewayUnavailable as error:
-                return Response(
-                    {
-                        "detail": (
-                            str(error)
-                            or "Gateway is not available for this account."
-                        )
-                    },
-                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
-                )
+            cache_state, bars = cached
+            source = cache_state.source
+            synthetic = cache_state.synthetic
+            cache_updated_at = cache_state.refreshed_at
+        except GatewayUnavailable as error:
+            return Response(
+                {
+                    "detail": (
+                        str(error)
+                        or "Gateway is not available for this account."
+                    )
+                },
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
 
         return Response(
             {
