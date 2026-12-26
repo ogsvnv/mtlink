@@ -287,6 +287,21 @@ class AdvisorRunListCreateView(APIView):
                 )
             account = values["account"]
             instrument = values["instrument"]
+            if AdvisorRun.objects.filter(
+                user=user,
+                advisor_instance=instance,
+                status=AdvisorRun.Status.FAILED,
+                last_error_code__in=("heartbeat_timeout", "stop_unconfirmed"),
+            ).exists():
+                return Response(
+                    {
+                        "detail": (
+                            "У этого экземпляра есть запуск с неподтверждённой "
+                            "остановкой. Сначала требуется сверка Supervisor."
+                        )
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
             feed = get_market_data_feed(account)
             run = AdvisorRun.objects.create(
                 user=user,
@@ -333,6 +348,19 @@ class AdvisorRunDetailView(APIView):
 
     def delete(self, request, run_id):
         run = self.get_run(request, run_id)
+        if (
+            run.status == AdvisorRun.Status.FAILED
+            and run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed")
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Нельзя удалить запуск с неподтверждённой остановкой "
+                        "до сверки Supervisor."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         if run.status not in (
             AdvisorRun.Status.CREATED,
             AdvisorRun.Status.STOPPED,
