@@ -636,3 +636,37 @@ class AccountApiTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
+
+
+    @patch("apps.accounts.views.prewarm_account_market_data.delay")
+    def test_demo_account_creation_schedules_market_history_prewarm(
+        self,
+        prewarm,
+    ):
+        self.client.force_authenticate(self.user)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                "/api/v1/accounts/demo/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 201)
+        prewarm.assert_called_once_with(response.data["id"])
+
+    @patch("apps.accounts.views.prewarm_account_market_data.delay")
+    def test_successful_connection_schedules_market_history_prewarm(
+        self,
+        prewarm,
+    ):
+        account, _ = create_demo_account(self.user)
+        self.client.force_authenticate(self.user)
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/v1/accounts/{account.pk}/test-connection/",
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, 200)
+        prewarm.assert_called_once_with(str(account.pk))

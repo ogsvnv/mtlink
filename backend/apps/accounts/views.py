@@ -1,4 +1,7 @@
+from functools import partial
+
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.decorators import method_decorator
@@ -24,6 +27,7 @@ from apps.accounts.services import create_demo_account
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.models import TradingInstrument
+from apps.market.tasks import prewarm_account_market_data
 from apps.market.serializers import (
     QuoteSerializer,
     TradingInstrumentSerializer,
@@ -95,6 +99,11 @@ class DemoAccountCreateView(APIView):
         response_status = (
             status.HTTP_201_CREATED if created else status.HTTP_200_OK
         )
+        if created:
+            transaction.on_commit(
+                partial(prewarm_account_market_data.delay, str(account.pk)),
+                robust=True,
+            )
         return Response(
             TradingAccountSerializer(account).data,
             status=response_status,
@@ -287,6 +296,11 @@ class AccountConnectionTestView(APIView):
         )
         connection.last_error_code = health.error_code or ""
         connection.save()
+        if health.available:
+            transaction.on_commit(
+                partial(prewarm_account_market_data.delay, str(account.pk)),
+                robust=True,
+            )
 
         return Response(
             {

@@ -163,6 +163,25 @@ def get_cached_market_bars(
     return state, bars
 
 
+def mark_market_bar_cache_accessed(
+    account,
+    instrument,
+    feed,
+    timeframe,
+    start,
+    end,
+    now=None,
+):
+    return MarketBarCacheState.objects.filter(
+        account=account,
+        instrument=instrument,
+        feed=feed,
+        timeframe=timeframe,
+        coverage_start__lt=end,
+        coverage_end__gt=start,
+    ).update(last_requested_at=now or timezone.now())
+
+
 def store_market_bars(
     account,
     instrument,

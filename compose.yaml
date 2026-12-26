@@ -14,6 +14,18 @@ services:
       retries: 10
     restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   mt5-adapter:
     image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-mt5-adapter:${MTLINK_IMAGE_TAG:-latest}
     build:
@@ -56,6 +68,7 @@ services:
       STRATEGY_RUNNER_TOKEN: ${STRATEGY_RUNNER_TOKEN:-}
       STRATEGY_RUNNER_ALLOW_LIVE_TRADING: ${STRATEGY_RUNNER_ALLOW_LIVE_TRADING:-false}
       STRATEGY_RUNNER_LEASE_SECONDS: ${STRATEGY_RUNNER_LEASE_SECONDS:-30}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/2}
     networks:
       - default
       - strategy-control
@@ -68,6 +81,62 @@ services:
         condition: service_healthy
       mt5-adapter:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-worker:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-backend:${MTLINK_IMAGE_TAG:-latest}
+    build:
+      context: ./backend
+    command: celery -A config worker --loglevel=INFO --concurrency=2
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-development-only-change-me}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${POSTGRES_DB:-mtlink}
+      DB_USER: ${POSTGRES_USER:-mtlink}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-change-this-local-password}
+      DB_HOST: db
+      DB_PORT: 5432
+      MT5_ADAPTER_URL: http://mt5-adapter:8081
+      MT5_ADAPTER_API_TOKEN: ${MT5_ADAPTER_API_TOKEN:?Set MT5_ADAPTER_API_TOKEN in .env}
+      MT5_ADAPTER_TIMEOUT: ${MT5_ADAPTER_TIMEOUT:-55}
+      MT5_CREDENTIAL_ENCRYPTION_KEY: ${MT5_CREDENTIAL_ENCRYPTION_KEY:?Set MT5_CREDENTIAL_ENCRYPTION_KEY in .env}
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/2}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mt5-adapter:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    restart: unless-stopped
+
+  celery-beat:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-backend:${MTLINK_IMAGE_TAG:-latest}
+    build:
+      context: ./backend
+    command: celery -A config beat --loglevel=INFO --schedule=/var/lib/celery/celerybeat-schedule
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-development-only-change-me}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-1}
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${POSTGRES_DB:-mtlink}
+      DB_USER: ${POSTGRES_USER:-mtlink}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-change-this-local-password}
+      DB_HOST: db
+      DB_PORT: 5432
+      CELERY_BROKER_URL: ${CELERY_BROKER_URL:-redis://redis:6379/2}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - celery_beat_data:/var/lib/celery
     restart: unless-stopped
 
   strategy-runner:
@@ -128,7 +197,9 @@ services:
 
 volumes:
   postgres_data:
+  redis_data:
   frontend_node_modules:
+  celery_beat_data:
 
 networks:
   default: {}
