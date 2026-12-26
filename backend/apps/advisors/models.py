@@ -104,6 +104,7 @@ class AdvisorRun(UUIDTimeStampedModel):
         choices=DesiredState.choices,
         default=DesiredState.STOPPED,
     )
+    restart_requested = models.BooleanField(default=False)
     generation = models.PositiveIntegerField(default=0)
     worker_id = models.CharField(max_length=128, blank=True)
     lease_expires_at = models.DateTimeField(null=True, blank=True)
