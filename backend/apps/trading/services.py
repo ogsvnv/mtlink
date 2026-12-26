@@ -64,6 +64,7 @@ def _get_or_create_idempotent_request(
     payload,
     idempotency_key,
     payload_hash,
+    source=TradeRequest.Source.MANUAL,
 ):
     existing = TradeRequest.objects.filter(
         user=user,
@@ -139,7 +140,7 @@ def _get_or_create_idempotent_request(
         position=position,
         order=order,
         operation=operation,
-        source=TradeRequest.Source.MANUAL,
+        source=source,
         side=side,
         order_type=order_type,
         price=price,
@@ -170,7 +171,13 @@ def _get_or_create_idempotent_request(
 
 
 @transaction.atomic
-def submit_trade_request(user, account_id, payload, idempotency_key):
+def submit_trade_request(
+    user,
+    account_id,
+    payload,
+    idempotency_key,
+    source=TradeRequest.Source.MANUAL,
+):
     if not idempotency_key or len(idempotency_key) > 128:
         raise ValueError("Idempotency-Key must contain 1 to 128 characters.")
 
@@ -187,6 +194,7 @@ def submit_trade_request(user, account_id, payload, idempotency_key):
         payload=payload,
         idempotency_key=idempotency_key,
         payload_hash=request_hash,
+        source=source,
     )
     if not created:
         return trade_request, False

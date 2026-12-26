@@ -710,3 +710,37 @@ Demo Gateway использует фиксированный набор инст
 - сроки хранения событий, тиков и журналов.
 
 До закрытия этих вопросов API считается предварительным.
+
+## Внутренний API исполнения советников
+
+Endpoints доступны только доверенному Strategy Runner и требуют Authorization: Bearer <STRATEGY_RUNNER_TOKEN>. Токен должен содержать не менее 32 символов; при пустом значении внутренний API отключён. Каждый вызов проверяет worker_id, generation и действующую lease AdvisorRun.
+
+| Метод | Endpoint | Назначение |
+|---|---|---|
+| GET | /api/v1/internal/strategy-runner/runs/{run_id}/source/ | Получить исходник .adv и проверить SHA-256 |
+| GET | /api/v1/internal/strategy-runner/runs/{run_id}/market/ | Получить завершённые OHLCV-бары и последнюю котировку MarketDataFeed |
+| POST | /api/v1/internal/strategy-runner/runs/{run_id}/orders/ | Передать BUY/SELL intent через Trade Request и Risk Manager |
+
+Для GET source и market обязательны query-параметры worker_id и generation. Для market дополнительно допускается limit от 1 до 500 (по умолчанию 200). Ответ market содержит symbol, timeframe, feed_id, source, synthetic, cached, quote и bars. Каждый бар содержит UTC-время, OHLCV, тип объёма и флаги is_complete/synthetic; незавершённые бары не выдаются.
+
+POST orders использует те же query-параметры и JSON:
+
+```json
+{
+  "command_id": "4c4bc7d5-62bb-4d6d-827e-4321abc12345",
+  "operation": "market_buy",
+  "volume": "0.01",
+  "stop_loss": "1.08000",
+  "comment": "SMA crossover"
+}
+```
+
+- command_id — UUID для идемпотентности команды внутри поколения запуска.
+- operation — только market_buy или market_sell.
+- volume — положительное Decimal.
+- stop_loss и take_profit — необязательные положительные Decimal.
+- comment — необязательная строка до 31 символа.
+
+Команда принимается только при статусе running, действующей lease, совпадающих worker_id/generation, отсутствии запроса остановки/перезапуска и привязке к активному инструменту Demo Gateway. Сервер самостоятельно подставляет инструмент и владельца из AdvisorRun. Ключ идемпотентности формируется сервером; исходник не может передать произвольный account_id или symbol. Каждая команда создаёт TradeRequest с source=strategy и проходит стандартный Risk Manager; риск-отклонение возвращается как обычный TradeRequest со статусом risk_rejected.
+
+API исполнения не возвращает broker credentials. Исходник передаётся только доверенному Runner; sandbox получает его через stdin и не имеет сети или доступа к Docker socket, БД, Redis и secrets.

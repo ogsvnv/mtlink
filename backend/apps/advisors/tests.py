@@ -1,3 +1,5 @@
+import hashlib
+import uuid
 from datetime import timedelta
 from importlib import import_module
 from io import BytesIO
@@ -13,9 +15,9 @@ from apps.accounts.models import Broker, TradingAccount
 from apps.accounts.services import create_demo_account
 from apps.advisors.lifecycle import claim_next_advisor_run
 from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
-from apps.market.models import TradingInstrument
+from apps.market.models import Quote, TradingInstrument
 from apps.market.services import get_market_data_feed
-from apps.trading.models import TradeRequest
+from apps.trading.models import Position, RiskProfile, TradeRequest
 from apps.advisors.parsers import (
     AdvisorJSONParser,
     MAX_ADVISOR_REQUEST_SIZE,
@@ -682,7 +684,9 @@ class AdvisorRunApiTests(TestCase):
             name="SMA crossover",
             version="1.2.0",
             code=VALID_ADVISOR_SOURCE,
-            sha256="a" * 64,
+            sha256=hashlib.sha256(
+                VALID_ADVISOR_SOURCE.encode("utf-8")
+            ).hexdigest(),
             size_bytes=len(VALID_ADVISOR_SOURCE.encode("utf-8")),
             parameter_schema={
                 "fast_period": {
@@ -720,6 +724,12 @@ class AdvisorRunApiTests(TestCase):
             url,
             payload,
             content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.runner_token}",
+        )
+
+    def runner_get(self, url):
+        return self.client.get(
+            url,
             HTTP_AUTHORIZATION=f"Bearer {self.runner_token}",
         )
 
@@ -1113,6 +1123,180 @@ class AdvisorRunApiTests(TestCase):
         self.assertIn("advisor_script_sha256", response.json())
         self.assertNotIn("code", response.json())
         self.assertNotIn("password", response.json())
+        self.assertEqual(TradeRequest.objects.count(), 0)
+
+    def test_runner_reads_verified_source_and_cached_closed_bars(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        quote = Quote.objects.get(
+            account=self.account,
+            instrument=self.instrument,
+        )
+        previous_quote_time = quote.observed_at
+        Quote.objects.filter(pk=quote.pk).update(
+            observed_at=timezone.now() - timedelta(hours=1)
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "market-worker"},
+            )
+            generation = claimed.json()["generation"]
+            query = f"?worker_id=market-worker&generation={generation}"
+            source = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/source/{query}"
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+
+        self.assertEqual(source.status_code, 200, source.data)
+        self.assertEqual(source.data["source"], VALID_ADVISOR_SOURCE)
+        self.assertEqual(
+            source.data["sha256"],
+            hashlib.sha256(VALID_ADVISOR_SOURCE.encode("utf-8")).hexdigest(),
+        )
+        self.assertEqual(source.data["sdk_version"], "0.1")
+        self.assertEqual(market.status_code, 200, market.data)
+        self.assertEqual(market.data["symbol"], "EURUSD")
+        self.assertEqual(market.data["feed_id"], claimed.json()["feed_id"])
+        self.assertTrue(market.data["synthetic"])
+        quote.refresh_from_db()
+        self.assertGreater(quote.observed_at, previous_quote_time)
+        self.assertTrue(market.data["bars"])
+        self.assertTrue(all(bar["is_complete"] for bar in market.data["bars"]))
+        self.assertLessEqual(len(market.data["bars"]), 200)
+
+    def test_strategy_order_executes_on_demo_through_risk_manager(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "demo-trading-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "demo-trading-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query = (
+                f"?worker_id=demo-trading-worker&generation={generation}"
+            )
+            market = self.runner_get(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/market/{query}"
+            )
+            response = self.runner_post(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/{query}",
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "market_buy",
+                    "volume": "0.01",
+                    "comment": "SMA test",
+                },
+            )
+
+        self.assertEqual(market.status_code, 200, market.data)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["source"], TradeRequest.Source.STRATEGY)
+        self.assertEqual(response.data["status"], TradeRequest.Status.FILLED)
+        self.assertEqual(response.data["risk_code"], "approved")
+        self.assertEqual(Position.objects.filter(account=self.account).count(), 3)
+        self.assertEqual(TradeRequest.objects.filter(account=self.account).count(), 1)
+
+    def test_strategy_order_is_idempotent_and_passes_risk_manager(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+        RiskProfile.objects.filter(account=self.account).update(
+            trading_enabled=False
+        )
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "trading-worker"},
+            )
+            generation = claimed.json()["generation"]
+            heartbeat = self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "trading-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(heartbeat.json()["status"], AdvisorRun.Status.RUNNING)
+            orders_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=trading-worker&generation={generation}"
+            )
+            command_id = str(uuid.uuid4())
+            payload = {
+                "command_id": command_id,
+                "operation": "market_buy",
+                "volume": "0.01",
+            }
+            first = self.runner_post(orders_url, payload)
+            duplicate = self.runner_post(orders_url, payload)
+
+        self.assertEqual(first.status_code, 201, first.data)
+        self.assertEqual(first.data["source"], TradeRequest.Source.STRATEGY)
+        self.assertEqual(first.data["status"], TradeRequest.Status.RISK_REJECTED)
+        self.assertEqual(first.data["risk_code"], "trading_disabled")
+        self.assertEqual(duplicate.status_code, 200, duplicate.data)
+        self.assertEqual(duplicate.data["id"], first.data["id"])
+        self.assertEqual(
+            TradeRequest.objects.filter(account=self.account).count(),
+            1,
+        )
+
+    def test_strategy_order_is_rejected_after_restart_is_requested(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "restart-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "restart-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            restart = self.client.post(
+                f"{self.runs_url}{run_id}/restart/"
+            )
+            orders_url = (
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/orders/"
+                f"?worker_id=restart-worker&generation={generation}"
+            )
+            response = self.runner_post(
+                orders_url,
+                {
+                    "command_id": str(uuid.uuid4()),
+                    "operation": "market_buy",
+                    "volume": "0.01",
+                },
+            )
+
+        self.assertEqual(restart.status_code, 202)
+        self.assertEqual(response.status_code, 409)
         self.assertEqual(TradeRequest.objects.count(), 0)
 
     def test_stale_generation_cannot_send_heartbeat_after_restart(self):

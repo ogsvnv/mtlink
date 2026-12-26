@@ -83,9 +83,14 @@ class DemoGateway:
         quotes = Quote.objects.filter(account=account)
         if symbols is not None:
             quotes = quotes.filter(instrument__symbol__in=symbols)
-        return list(
+        result = list(
             quotes.select_related("instrument").order_by("instrument__symbol")
         )
+        observed_at = timezone.now()
+        for quote in result:
+            quote.observed_at = observed_at
+            quote.save(update_fields=("observed_at", "updated_at"))
+        return result
 
     def list_bars(
         self,

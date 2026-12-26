@@ -91,7 +91,11 @@ Svelte-приложение после аутентификации открыв
 
 Django не исполняет пользовательский код. AdvisorScript хранит исходный .adv-текст, NAME, VERSION разработчика, SDK_VERSION контракта, SHA-256 и извлечённую PARAMETER_SCHEMA. Сервер проверяет AST и метаданные без выполнения. AdvisorInstance ссылается на конкретную версию AdvisorScript через защищённый от удаления FK и хранит отдельные значения параметров. Схема и значения валидируются на сервере; библиотека и экземпляры изолированы по владельцу. Брокерская логика конкретного провайдера не размещается во views или моделях.
 
-AdvisorRun управляется через state machine и внутренний Bearer API Supervisor. Claim выдаёт только run metadata и snapshot параметров, но не исходный код и не credentials. Heartbeat продлевает lease только для совпадающих worker_id и generation. Перезапуск активного worker двухфазный: текущий процесс сначала подтверждает stopped, затем generation увеличивается и только после этого run снова попадает в очередь. До подтверждения новая lease не выдаётся. Просроченная остановка помечается failed/stop_unconfirmed, а не stopped; новый запуск блокируется до сверки. Этот control plane не является sandbox: execution worker ещё не реализован, пользовательский код не исполняется.
+AdvisorRun управляется через state machine и внутренний Bearer API Supervisor. Claim выдаёт run metadata и snapshot параметров; отдельные endpoints возвращают исходник только для действующей lease и проверяют SHA-256. Heartbeat продлевает lease только для совпадающих worker_id и generation. Перезапуск активного worker двухфазный: старый контейнер подтверждает остановку, затем generation увеличивается и run снова попадает в очередь. Просроченная остановка помечается failed/stop_unconfirmed, а не stopped.
+
+Доверенный сервис Strategy Runner имеет Docker socket и доступен backend по отдельной внутренней сети. Он запускает контейнер на каждый AdvisorRun, передавая исходник и данные через stdin. Контейнер советника работает без host network, credentials, БД, Redis, bind mounts и Docker socket; root FS read-only, процесс выполняется под отдельным UID с ограничениями CPU, RAM, PID и callback timeout. Supervisor контролирует heartbeat, состояние процесса и stop/restart, удаляет orphaned sandbox containers после перезапуска.
+
+SDK получает завершённые OHLCV-бары и последнюю котировку своего инструмента из привязанного MarketDataFeed. Старый on_bar(close) остаётся совместимым; новый код может принимать второй аргумент context с market view, логированием и BUY/SELL intents. Intents проходят внутренний API, создают TradeRequest с source=STRATEGY и передаются стандартному Risk Manager. На первом этапе поддерживается только Demo Gateway.
 
 ### 3.3. PostgreSQL
 
@@ -105,7 +109,7 @@ MarketDataFeed хранит неизменяемый снимок источни
 
 Предусмотрены для синхронизации счетов и истории, отправки команд в Gateway, выполнения бэктестов и периодических задач. В текущей реализации Supervisor control plane хранит состояние запусков и worker lease в PostgreSQL; Celery/Redis worker для исполнения советников пока не развёрнут.
 
-Redis не является долговременным источником торгового состояния. Критические команды сохраняются в PostgreSQL до публикации в очередь.
+Redis не является долговременным источником торгового состояния. Критические команды сохраняются в PostgreSQL до публикации в очередь. Strategy Runner не использует Redis/Celery для claim/heartbeat: lifecycle хранится в PostgreSQL, а trusted supervisor работает отдельным long-running Compose service.
 
 Рекомендуется transactional outbox: бизнес-транзакция сохраняет команду и outbox-запись атомарно; отдельный обработчик публикует событие в очередь. Обработчики должны быть идемпотентными.
 

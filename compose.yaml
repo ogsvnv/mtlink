@@ -55,6 +55,9 @@ services:
       AUTH_ATTEMPT_THROTTLE_RATE: ${AUTH_ATTEMPT_THROTTLE_RATE:-20/min}
       STRATEGY_RUNNER_TOKEN: ${STRATEGY_RUNNER_TOKEN:-}
       STRATEGY_RUNNER_LEASE_SECONDS: ${STRATEGY_RUNNER_LEASE_SECONDS:-30}
+    networks:
+      - default
+      - strategy-control
     volumes:
       - ./backend:/app
     ports:
@@ -65,6 +68,46 @@ services:
       mt5-adapter:
         condition: service_healthy
     restart: unless-stopped
+
+  strategy-runner:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-strategy-runner:${MTLINK_IMAGE_TAG:-latest}
+    build:
+      context: ./services/strategy-runner
+      target: runner
+    environment:
+      MTLINK_API_URL: http://backend:8000
+      STRATEGY_RUNNER_TOKEN: ${STRATEGY_RUNNER_TOKEN:-}
+      STRATEGY_RUNNER_INSTANCE_ID: ${STRATEGY_RUNNER_INSTANCE_ID:-compose}
+      STRATEGY_RUNNER_SANDBOX_IMAGE: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-advisor-sandbox:${MTLINK_IMAGE_TAG:-latest}
+      STRATEGY_RUNNER_MAX_CONCURRENT: ${STRATEGY_RUNNER_MAX_CONCURRENT:-2}
+      STRATEGY_RUNNER_POLL_SECONDS: ${STRATEGY_RUNNER_POLL_SECONDS:-2}
+      STRATEGY_RUNNER_LEASE_SECONDS: ${STRATEGY_RUNNER_LEASE_SECONDS:-30}
+      STRATEGY_RUNNER_CALLBACK_TIMEOUT: ${STRATEGY_RUNNER_CALLBACK_TIMEOUT:-15}
+      STRATEGY_RUNNER_STARTUP_TIMEOUT: ${STRATEGY_RUNNER_STARTUP_TIMEOUT:-45}
+      STRATEGY_RUNNER_LOG_LEVEL: ${STRATEGY_RUNNER_LOG_LEVEL:-INFO}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - strategy-control
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  advisor-sandbox:
+    image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-advisor-sandbox:${MTLINK_IMAGE_TAG:-latest}
+    build:
+      context: ./services/strategy-runner
+      target: sandbox
+    profiles:
+      - build
+    network_mode: none
 
   frontend:
     image: ${MTLINK_REGISTRY:-ghcr.io/ogsvnv}/mtlink-frontend:${MTLINK_IMAGE_TAG:-latest}
@@ -85,3 +128,8 @@ services:
 volumes:
   postgres_data:
   frontend_node_modules:
+
+networks:
+  default: {}
+  strategy-control:
+    internal: true
