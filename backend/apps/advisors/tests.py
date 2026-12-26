@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from rest_framework.exceptions import ParseError
 
-from apps.advisors.models import AdvisorScript
+from apps.advisors.models import AdvisorInstance, AdvisorScript
 from apps.advisors.parsers import (
     AdvisorJSONParser,
     MAX_ADVISOR_REQUEST_SIZE,
@@ -65,6 +65,16 @@ class AdvisorLibraryApiTests(TestCase):
         self.assertEqual(response.json()["id"], str(script.id))
         self.assertEqual(response.json()["version"], "1.2.0")
         self.assertEqual(script.size_bytes, len(script.code.encode("utf-8")))
+        self.assertEqual(
+            script.parameter_schema,
+            {
+                "fast_period": {
+                    "type": "integer",
+                    "default": 10,
+                    "minimum": 1,
+                },
+            },
+        )
 
     def test_rejects_missing_developer_version(self):
         source = VALID_ADVISOR_SOURCE.replace('VERSION = "1.2.0"\n', "")
@@ -316,5 +326,303 @@ class AdvisorLibraryApiTests(TestCase):
         self.client.logout()
 
         response = self.client.get(self.url)
+
+        self.assertIn(response.status_code, (401, 403))
+
+
+
+class AdvisorInstanceApiTests(TestCase):
+    library_url = "/api/v1/advisors/library/"
+    instances_url = "/api/v1/advisor-instances/"
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="instance-user",
+            password="strong-test-password-2026",
+        )
+        self.other_user = User.objects.create_user(
+            username="instance-other-user",
+            password="strong-test-password-2026",
+        )
+        self.client = Client()
+        self.client.force_login(self.user)
+        response = self.client.post(
+            self.library_url,
+            {"code": VALID_ADVISOR_SOURCE},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.script = AdvisorScript.objects.get(user=self.user)
+
+    def create_instance(self, **overrides):
+        payload = {
+            "advisor_script_id": str(self.script.id),
+            **overrides,
+        }
+        return self.client.post(
+            self.instances_url,
+            payload,
+            content_type="application/json",
+        )
+
+    def test_create_instance_uses_schema_defaults_and_pins_version(self):
+        response = self.create_instance()
+
+        self.assertEqual(response.status_code, 201)
+        instance = AdvisorInstance.objects.get()
+        self.assertEqual(instance.user, self.user)
+        self.assertEqual(instance.advisor_script, self.script)
+        self.assertEqual(instance.name, "SMA crossover")
+        self.assertEqual(instance.parameters, {"fast_period": 10})
+        self.assertEqual(response.json()["advisor_script_id"], str(self.script.id))
+        self.assertEqual(response.json()["advisor_version"], "1.2.0")
+        self.assertEqual(
+            response.json()["parameter_schema"],
+            self.script.parameter_schema,
+        )
+
+    def test_create_instance_accepts_valid_parameter_values(self):
+        response = self.create_instance(
+            name="EURUSD fast",
+            parameters={"fast_period": 20},
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["name"], "EURUSD fast")
+        self.assertEqual(response.json()["parameters"], {"fast_period": 20})
+
+    def test_create_instance_rejects_unknown_parameter(self):
+        response = self.create_instance(
+            parameters={"fast_period": 10, "not_defined": 1},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorInstance.objects.exists())
+
+    def test_instance_quota_is_enforced(self):
+        with patch("apps.advisors.views.MAX_USER_ADVISOR_INSTANCES", 1):
+            first = self.create_instance()
+            second = self.create_instance(name="Second instance")
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 400)
+        self.assertEqual(AdvisorInstance.objects.filter(user=self.user).count(), 1)
+
+    def test_schema_rejects_unhashable_parameter_type_without_server_error(self):
+        source = VALID_ADVISOR_SOURCE.replace('"type": "integer"', '"type": []')
+        response = self.client.post(
+            self.library_url,
+            {"code": source},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(AdvisorScript.objects.filter(user=self.user).count(), 1)
+
+    def test_schema_rejects_non_finite_numeric_default(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            '"default": 10',
+            '"default": 1e9999',
+        )
+        response = self.client.post(
+            self.library_url,
+            {"code": source},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_create_instance_rejects_wrong_type_and_out_of_range(self):
+        wrong_type = self.create_instance(parameters={"fast_period": True})
+        out_of_range = self.create_instance(parameters={"fast_period": 0})
+
+        self.assertEqual(wrong_type.status_code, 400)
+        self.assertEqual(out_of_range.status_code, 400)
+        self.assertFalse(AdvisorInstance.objects.exists())
+
+    def test_create_instance_supports_all_parameter_types(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            '"fast_period": {"type": "integer", "default": 10, "minimum": 1},',
+            '"amount": {"type": "number", "default": 1.5, "minimum": 0.5, '
+            '"maximum": 5.0, "step": 0.5},\n'
+            '    "enabled": {"type": "boolean", "default": True},\n'
+            '    "label": {"type": "string", "default": "EURUSD", '
+            '"min_length": 3, "max_length": 20},\n'
+            '    "mode": {"type": "choice", "default": "cross", '
+            '"choices": ["cross", "direction"]},',
+        )
+        upload = self.client.post(
+            self.library_url,
+            {"code": source},
+            content_type="application/json",
+        )
+        self.assertEqual(upload.status_code, 201)
+
+        response = self.client.post(
+            self.instances_url,
+            {
+                "advisor_script_id": upload.json()["id"],
+                "parameters": {
+                    "amount": 2.5,
+                    "enabled": False,
+                    "label": "Gold",
+                    "mode": "direction",
+                },
+            },
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.json()["parameters"],
+            {
+                "amount": 2.5,
+                "enabled": False,
+                "label": "Gold",
+                "mode": "direction",
+            },
+        )
+
+    def test_create_instance_rejects_value_off_numeric_step(self):
+        source = VALID_ADVISOR_SOURCE.replace(
+            '"minimum": 1}',
+            '"minimum": 0, "step": 2}',
+        )
+        upload = self.client.post(
+            self.library_url,
+            {"code": source},
+            content_type="application/json",
+        )
+        self.assertEqual(upload.status_code, 201)
+
+        response = self.client.post(
+            self.instances_url,
+            {
+                "advisor_script_id": upload.json()["id"],
+                "parameters": {"fast_period": 11},
+            },
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_patch_instance_updates_parameters_and_preserves_omitted_values(self):
+        created = self.create_instance()
+        instance_id = created.json()["id"]
+
+        response = self.client.patch(
+            f"{self.instances_url}{instance_id}/",
+            {"name": "SMA EURUSD", "parameters": {"fast_period": 15}},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["name"], "SMA EURUSD")
+        self.assertEqual(response.json()["parameters"], {"fast_period": 15})
+
+    def test_patch_instance_rejects_invalid_parameters(self):
+        created = self.create_instance()
+        response = self.client.patch(
+            f"{self.instances_url}{created.json()['id']}/",
+            {"parameters": {"fast_period": -1}},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            AdvisorInstance.objects.get().parameters,
+            {"fast_period": 10},
+        )
+
+    def test_patch_cannot_change_pinned_script_version(self):
+        created = self.create_instance()
+        response = self.client.patch(
+            f"{self.instances_url}{created.json()['id']}/",
+            {"advisor_script_id": str(self.script.id)},
+            content_type="application/json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_list_instances_is_scoped_to_current_user(self):
+        own = self.create_instance()
+        self.client.force_login(self.other_user)
+        other_source = VALID_ADVISOR_SOURCE.replace(
+            "SMA crossover",
+            "Other advisor",
+        )
+        upload = self.client.post(
+            self.library_url,
+            {"code": other_source},
+            content_type="application/json",
+        )
+        self.assertEqual(upload.status_code, 201)
+        self.client.post(
+            self.instances_url,
+            {"advisor_script_id": upload.json()["id"]},
+            content_type="application/json",
+        )
+
+        self.client.force_login(self.user)
+        response = self.client.get(self.instances_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in response.json()["results"]],
+            [own.json()["id"]],
+        )
+
+    def test_user_cannot_create_instance_from_another_users_script(self):
+        self.client.force_login(self.other_user)
+        response = self.create_instance()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorInstance.objects.exists())
+
+    def test_user_cannot_read_update_or_delete_another_users_instance(self):
+        created = self.create_instance()
+        instance_id = created.json()["id"]
+        self.client.force_login(self.other_user)
+
+        get_response = self.client.get(f"{self.instances_url}{instance_id}/")
+        patch_response = self.client.patch(
+            f"{self.instances_url}{instance_id}/",
+            {"name": "Changed"},
+            content_type="application/json",
+        )
+        delete_response = self.client.delete(f"{self.instances_url}{instance_id}/")
+
+        self.assertEqual(get_response.status_code, 404)
+        self.assertEqual(patch_response.status_code, 404)
+        self.assertEqual(delete_response.status_code, 404)
+        self.assertTrue(AdvisorInstance.objects.filter(pk=instance_id).exists())
+
+    def test_script_version_cannot_be_deleted_while_instance_exists(self):
+        self.create_instance()
+
+        response = self.client.delete(
+            f"{self.library_url}{self.script.id}/"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(AdvisorScript.objects.filter(pk=self.script.id).exists())
+
+    def test_delete_instance_releases_script_version(self):
+        created = self.create_instance()
+        instance_id = created.json()["id"]
+
+        response = self.client.delete(f"{self.instances_url}{instance_id}/")
+        script_response = self.client.delete(
+            f"{self.library_url}{self.script.id}/"
+        )
+
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(script_response.status_code, 204)
+        self.assertFalse(AdvisorInstance.objects.exists())
+
+    def test_instance_api_requires_authentication(self):
+        self.client.logout()
+
+        response = self.client.get(self.instances_url)
 
         self.assertIn(response.status_code, (401, 403))

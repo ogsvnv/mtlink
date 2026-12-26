@@ -3,22 +3,27 @@ import hashlib
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Count, Sum
+from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.advisors.models import AdvisorScript
+from apps.advisors.models import AdvisorInstance, AdvisorScript
 from apps.advisors.parsers import AdvisorJSONParser
 from apps.advisors.serializers import (
     MAX_USER_ADVISOR_SCRIPTS,
     MAX_USER_ADVISOR_STORAGE,
+    AdvisorInstanceCreateSerializer,
+    AdvisorInstanceSerializer,
+    AdvisorInstanceUpdateSerializer,
     AdvisorScriptCreateSerializer,
     AdvisorScriptSerializer,
 )
 
 
 User = get_user_model()
+MAX_USER_ADVISOR_INSTANCES = 100
 
 
 class AdvisorLibraryView(APIView):
@@ -79,6 +84,7 @@ class AdvisorLibraryView(APIView):
                 code=code,
                 sha256=digest,
                 size_bytes=size_bytes,
+                parameter_schema=serializer.validated_data["parameter_schema"],
             )
 
         return Response(
@@ -94,5 +100,97 @@ class AdvisorLibraryDetailView(APIView):
             pk=advisor_id,
             user=request.user,
         )
-        script.delete()
+        try:
+            script.delete()
+        except ProtectedError:
+            return Response(
+                {
+                    "detail": (
+                        "Нельзя удалить версию, пока существуют её экземпляры. "
+                        "Сначала удалите или переназначьте экземпляры."
+                    )
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AdvisorInstanceListView(APIView):
+    def get(self, request):
+        instances = (
+            AdvisorInstance.objects
+            .filter(user=request.user)
+            .select_related("advisor_script")
+        )
+        return Response(
+            {"results": AdvisorInstanceSerializer(instances, many=True).data}
+        )
+
+    def post(self, request):
+        serializer = AdvisorInstanceCreateSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+
+        values = dict(serializer.validated_data)
+        script = values.pop("advisor_script")
+
+        with transaction.atomic():
+            user = User.objects.select_for_update().get(pk=request.user.pk)
+            script = get_object_or_404(
+                AdvisorScript.objects.select_for_update(),
+                pk=script.pk,
+                user=user,
+            )
+            if AdvisorInstance.objects.filter(user=user).count() >= (
+                MAX_USER_ADVISOR_INSTANCES
+            ):
+                raise serializers.ValidationError(
+                    {
+                        "detail": (
+                            "Достигнут лимит количества экземпляров советников "
+                            f"({MAX_USER_ADVISOR_INSTANCES})."
+                        )
+                    }
+                )
+            instance = AdvisorInstance.objects.create(
+                user=user,
+                advisor_script=script,
+                **values,
+            )
+
+        return Response(
+            AdvisorInstanceSerializer(instance).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class AdvisorInstanceDetailView(APIView):
+    def get_instance(self, request, instance_id):
+        return get_object_or_404(
+            AdvisorInstance.objects.select_related("advisor_script"),
+            pk=instance_id,
+            user=request.user,
+        )
+
+    def get(self, request, instance_id):
+        instance = self.get_instance(request, instance_id)
+        return Response(AdvisorInstanceSerializer(instance).data)
+
+    def patch(self, request, instance_id):
+        instance = self.get_instance(request, instance_id)
+        serializer = AdvisorInstanceUpdateSerializer(
+            instance,
+            data=request.data,
+            partial=True,
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        instance.refresh_from_db()
+        return Response(AdvisorInstanceSerializer(instance).data)
+
+    def delete(self, request, instance_id):
+        instance = self.get_instance(request, instance_id)
+        instance.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)

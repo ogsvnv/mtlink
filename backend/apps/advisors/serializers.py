@@ -1,8 +1,13 @@
 import ast
+from collections.abc import Mapping
 
 from rest_framework import serializers
 
-from apps.advisors.models import AdvisorScript
+from apps.advisors.models import AdvisorInstance, AdvisorScript
+from apps.advisors.schema import (
+    validate_parameter_schema,
+    validate_parameter_values,
+)
 
 
 MAX_ADVISOR_CODE_SIZE = 256 * 1024
@@ -95,13 +100,7 @@ def validate_advisor_source(code):
         ) from None
 
     parameter_schema = metadata["PARAMETER_SCHEMA"]
-    if not isinstance(parameter_schema, dict) or any(
-        not isinstance(key, str) or not isinstance(value, dict)
-        for key, value in parameter_schema.items()
-    ):
-        raise serializers.ValidationError(
-            "PARAMETER_SCHEMA должен быть словарём описаний параметров."
-        )
+    validate_parameter_schema(parameter_schema)
 
     version = metadata["VERSION"]
     if not isinstance(version, str) or not version.strip() or len(version) > 32:
@@ -151,6 +150,7 @@ def validate_advisor_source(code):
         "name": name.strip(),
         "version": version.strip(),
         "sdk_version": sdk_version,
+        "parameter_schema": parameter_schema,
     }
 
 
@@ -163,6 +163,7 @@ class AdvisorScriptSerializer(serializers.ModelSerializer):
             "version",
             "sha256",
             "size_bytes",
+            "parameter_schema",
             "created_at",
         )
         read_only_fields = fields
@@ -180,4 +181,122 @@ class AdvisorScriptCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         attrs.update(self.context["advisor_metadata"])
+        return attrs
+
+
+class AdvisorInstanceSerializer(serializers.ModelSerializer):
+    advisor_script_id = serializers.UUIDField(read_only=True)
+    advisor_name = serializers.CharField(
+        source="advisor_script.name",
+        read_only=True,
+    )
+    advisor_version = serializers.CharField(
+        source="advisor_script.version",
+        read_only=True,
+    )
+    parameter_schema = serializers.JSONField(
+        source="advisor_script.parameter_schema",
+        read_only=True,
+    )
+
+    class Meta:
+        model = AdvisorInstance
+        fields = (
+            "id",
+            "name",
+            "advisor_script_id",
+            "advisor_name",
+            "advisor_version",
+            "parameters",
+            "parameter_schema",
+            "created_at",
+            "updated_at",
+        )
+        read_only_fields = fields
+
+
+class AdvisorInstanceCreateSerializer(serializers.Serializer):
+    advisor_script_id = serializers.PrimaryKeyRelatedField(
+        source="advisor_script",
+        queryset=AdvisorScript.objects.none(),
+    )
+    name = serializers.CharField(max_length=120, required=False)
+    parameters = serializers.JSONField(required=False, default=dict)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["advisor_script_id"].queryset = AdvisorScript.objects.filter(
+            user=self.context["request"].user
+        )
+
+    def validate(self, attrs):
+        script = attrs["advisor_script"]
+        name = attrs.get("name", script.name).strip()
+        if not name:
+            raise serializers.ValidationError(
+                {"name": "Имя экземпляра не должно быть пустым."}
+            )
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise serializers.ValidationError(
+                {"name": "Имя содержит некорректный Unicode."}
+            ) from None
+        if "\x00" in name:
+            raise serializers.ValidationError(
+                {"name": "Имя содержит недопустимый нулевой символ."}
+            )
+
+        attrs["name"] = name
+        attrs["parameters"] = validate_parameter_values(
+            script.parameter_schema,
+            attrs.get("parameters", {}),
+        )
+        return attrs
+
+
+class AdvisorInstanceUpdateSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(max_length=120, required=False)
+    parameters = serializers.JSONField(required=False)
+
+    class Meta:
+        model = AdvisorInstance
+        fields = ("name", "parameters")
+
+    def to_internal_value(self, data):
+        if not isinstance(data, Mapping):
+            raise serializers.ValidationError("Ожидается JSON-объект.")
+        unknown_fields = set(data) - {"name", "parameters"}
+        if unknown_fields:
+            raise serializers.ValidationError(
+                "Изменять разрешено только name и parameters. "
+                "Версия исходника экземпляра неизменяема."
+            )
+        return super().to_internal_value(data)
+
+    def validate_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                "Имя экземпляра не должно быть пустым."
+            )
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise serializers.ValidationError(
+                "Имя содержит некорректный Unicode."
+            ) from None
+        if "\x00" in value:
+            raise serializers.ValidationError(
+                "Имя содержит недопустимый нулевой символ."
+            )
+        return value
+
+    def validate(self, attrs):
+        if "parameters" in attrs:
+            attrs["parameters"] = validate_parameter_values(
+                self.instance.advisor_script.parameter_schema,
+                attrs["parameters"],
+                current=self.instance.parameters,
+            )
         return attrs
