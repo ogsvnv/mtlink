@@ -2,6 +2,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone as datetime_timezone
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers, status
@@ -11,11 +12,14 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import TradingAccount
 from apps.advisors.authentication import StrategyRunnerAuthentication
-from apps.advisors.models import AdvisorRun
+from apps.advisors.models import AdvisorLog, AdvisorRun
+from apps.advisors.parsers import AdvisorJSONParser
+from apps.advisors.run_serializers import AdvisorRunLogsBatchSerializer
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import MarketBar, Quote
+from apps.journal.services import sanitize_text
 from apps.market.services import get_cached_market_bars, store_market_bars
 from apps.trading.models import Position, TradeRequest
 from apps.trading.serializers import TradeRequestSerializer
@@ -517,4 +521,63 @@ class AdvisorRunTradeIntentView(APIView):
         return Response(
             TradeRequestSerializer(trade_request).data,
             status=response_status,
+        )
+
+
+MAX_USER_ADVISOR_LOGS = 10000
+
+
+class AdvisorRunLogsView(APIView):
+    authentication_classes = (StrategyRunnerAuthentication,)
+    permission_classes = (IsAuthenticated,)
+    parser_classes = [AdvisorJSONParser]
+
+    def post(self, request, run_id):
+        query = RunnerWorkerQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        batch = AdvisorRunLogsBatchSerializer(data=request.data)
+        batch.is_valid(raise_exception=True)
+
+        events = batch.validated_data["events"]
+        with transaction.atomic():
+            run = _get_leased_run(
+                run_id,
+                query.validated_data,
+                running_only=True,
+            )
+            if run is None:
+                return Response(
+                    {"detail": "Run lease is stale, stopping, or not running."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            get_user_model().objects.select_for_update().get(pk=run.user_id)
+            records = [
+                AdvisorLog(
+                    user_id=run.user_id,
+                    advisor_instance_id=run.advisor_instance_id,
+                    run_id=run.pk,
+                    event_id=item["event_id"],
+                    advisor_name=run.advisor_instance.name,
+                    run_name=run.name,
+                    symbol=run.instrument.symbol,
+                    timeframe=run.timeframe,
+                    generation=run.generation,
+                    level=item["level"],
+                    message=sanitize_text(item["message"])[:1000],
+                )
+                for item in events
+            ]
+            AdvisorLog.objects.bulk_create(records, ignore_conflicts=True)
+            overflow_ids = list(
+                AdvisorLog.objects.filter(user_id=run.user_id)
+                .order_by("-created_at", "-pk")
+                .values_list("pk", flat=True)[MAX_USER_ADVISOR_LOGS:]
+            )
+            if overflow_ids:
+                AdvisorLog.objects.filter(pk__in=overflow_ids).delete()
+
+        return Response(
+            {"accepted": len(events)},
+            status=status.HTTP_202_ACCEPTED,
         )

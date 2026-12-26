@@ -300,9 +300,29 @@
     desired_state: "running" | "stopped";
     restart_requested: boolean;
     generation: number;
+    heartbeat_at: string | null;
+    lease_expires_at: string | null;
     last_error_code: string;
+    last_error_message: string;
+    name: string;
+    advisor_name: string;
+    account_name: string;
+    account_environment: "demo" | "real";
     created_at: string;
     updated_at: string;
+  };
+  type AdvisorLogItem = {
+    id: string;
+    advisor_instance_id: string | null;
+    advisor_name: string;
+    run_id: string | null;
+    run_name: string;
+    symbol: string;
+    timeframe: string;
+    generation: number;
+    level: "debug" | "info" | "warning" | "error";
+    message: string;
+    created_at: string;
   };
   type TerminalChartTab = {
     id: string;
@@ -393,6 +413,14 @@
   let advisorScripts = $state<AdvisorLibraryItem[]>([]);
   let advisorInstances = $state<AdvisorInstanceItem[]>([]);
   let advisorRuns = $state<AdvisorRunItem[]>([]);
+  let advisorLogs = $state<AdvisorLogItem[]>([]);
+  let advisorLogNext = $state<string | null>(null);
+  let advisorLogLoading = $state(false);
+  let advisorLogLoadingMore = $state(false);
+  let advisorLogError = $state("");
+  let advisorLogLevelFilter = $state("");
+  let advisorLogInstanceFilter = $state("");
+  let advisorLogRequestVersion = 0;
   let advisorRunBusy = $state(false);
   let advisorRunError = $state("");
   let advisorPageTab = $state<"library" | "instances">("library");
@@ -1606,6 +1634,90 @@
     }
   }
 
+  async function loadAdvisorLogs(
+    append = false,
+    silent = false,
+  ): Promise<void> {
+    if (
+      (append && (!advisorLogNext || advisorLogLoadingMore))
+      || (silent && (advisorLogLoading || advisorLogLoadingMore))
+    ) return;
+
+    const requestVersion = ++advisorLogRequestVersion;
+    if (append) {
+      advisorLogLoadingMore = true;
+    } else if (!silent) {
+      advisorLogLoading = true;
+      advisorLogLoadingMore = false;
+      advisorLogError = "";
+      advisorLogs = [];
+      advisorLogNext = null;
+    }
+
+    try {
+      let requestUrl: string;
+      if (append && advisorLogNext) {
+        requestUrl = advisorLogNext;
+      } else {
+        const url = new URL("/api/v1/advisor-logs/", window.location.origin);
+        url.searchParams.set("page_size", "50");
+        if (advisorLogLevelFilter) {
+          url.searchParams.set("level", advisorLogLevelFilter);
+        }
+        if (advisorLogInstanceFilter) {
+          url.searchParams.set("advisor_instance_id", advisorLogInstanceFilter);
+        }
+        requestUrl = url.toString();
+      }
+
+      const response = await fetch(requestUrl, { credentials: "same-origin" });
+      if (response.status === 401 || response.status === 403) {
+        expireSession();
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(await describeFailedResponse(response, "журнал советников"));
+      }
+      const payload = await response.json() as {
+        next?: string | null;
+        results?: AdvisorLogItem[];
+      };
+      if (requestVersion !== advisorLogRequestVersion) return;
+      if (!Array.isArray(payload.results)) {
+        throw new Error("Некорректный ответ журнала советников.");
+      }
+
+      if (silent) {
+        const freshIds = new Set(payload.results.map((item) => item.id));
+        advisorLogs = [
+          ...payload.results,
+          ...advisorLogs.filter((item) => !freshIds.has(item.id)),
+        ].slice(0, 300);
+      } else if (append) {
+        const existingIds = new Set(advisorLogs.map((item) => item.id));
+        advisorLogs = [
+          ...advisorLogs,
+          ...payload.results.filter((item) => !existingIds.has(item.id)),
+        ];
+        advisorLogNext = payload.next ?? null;
+      } else {
+        advisorLogs = payload.results;
+        advisorLogNext = payload.next ?? null;
+      }
+      advisorLogError = "";
+    } catch (error) {
+      if (requestVersion !== advisorLogRequestVersion) return;
+      advisorLogError = error instanceof Error
+        ? error.message
+        : "Не удалось обновить журнал советников.";
+    } finally {
+      if (requestVersion === advisorLogRequestVersion) {
+        advisorLogLoading = false;
+        advisorLogLoadingMore = false;
+      }
+    }
+  }
+
   async function loadAdvisorLibrary(): Promise<void> {
     advisorLibraryLoading = true;
     advisorLibraryError = "";
@@ -2593,6 +2705,9 @@
     if (panel === "journal" && selectedAccountId) {
       void loadJournal(selectedAccountId);
     }
+    if (panel === "advisor") {
+      void loadAdvisorLogs();
+    }
   }
 
   function handleBrokerChange(event: Event): void {
@@ -3249,6 +3364,24 @@
     let timer: number | undefined;
     const poll = async (): Promise<void> => {
       await loadAdvisorRuns();
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 3000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  });
+
+  $effect(() => {
+    const ready = authState === "authenticated"
+      && activePage === "terminal"
+      && activePanel === "advisor";
+    if (!ready) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async (): Promise<void> => {
+      await loadAdvisorLogs(false, true);
       if (!cancelled) timer = window.setTimeout(() => void poll(), 3000);
     };
     void poll();
@@ -4707,11 +4840,150 @@
               {/if}
             {/if}
           {:else}
-            <div class="terminal-placeholder">
-              <span class="terminal-placeholder-icon">⌘</span>
-              <strong>Советники появятся после запуска Strategy Runner</strong>
-              <p>Каталог, запуск экземпляров, настройки по parameter_schema и журнал Advisor будут добавлены отдельным этапом. Переключение счёта в терминале не меняет привязку уже запущенного экземпляра.</p>
-            </div>
+            <section class="advisor-monitor-section">
+              <div class="section-heading monitor-heading advisor-monitor-toolbar">
+                <div>
+                  <h2>Запуски Strategy Runner <span class="count-badge">{advisorRuns.length}</span></h2>
+                  <p>Состояние всех запусков, независимо от выбранного торгового счёта</p>
+                </div>
+                <button
+                  class="secondary-button"
+                  type="button"
+                  onclick={() => { void loadAdvisorRuns(); void loadAdvisorLogs(); }}
+                  disabled={advisorRunBusy}
+                >Обновить</button>
+              </div>
+              {#if advisorRunError}
+                <p class="inline-error" role="alert">{advisorRunError}</p>
+              {/if}
+              <div class="quote-table-wrap">
+                <table class="quote-table data-table advisor-run-table">
+                  <thead>
+                    <tr><th>Советник</th><th>Счёт / инструмент</th><th>Состояние</th><th>Heartbeat</th><th>Ошибка</th></tr>
+                  </thead>
+                  <tbody>
+                    {#each advisorRuns as run (run.id)}
+                      <tr>
+                        <td>
+                          <strong>{run.advisor_name}</strong>
+                          <small>{run.name}</small>
+                        </td>
+                        <td>
+                          <strong>{run.account_name} · {run.account_environment.toUpperCase()}</strong>
+                          <small>{run.symbol} · {run.timeframe}</small>
+                        </td>
+                        <td>
+                          <span class={`journal-level journal-level-${run.status === "running" ? "info" : run.status === "failed" ? "error" : run.status === "stopping" ? "warning" : "debug"}`}>
+                            {run.status === "created" ? "Создан"
+                              : run.status === "queued" ? "В очереди"
+                              : run.status === "starting" ? "Запуск"
+                              : run.status === "running" ? "Работает"
+                              : run.status === "stopping" ? "Останавливается"
+                              : run.status === "stopped" ? "Остановлен"
+                              : "Ошибка"}
+                          </span>
+                          {#if run.lease_expires_at}
+                            <small>Lease до {formatDateTime(run.lease_expires_at)}</small>
+                          {/if}
+                        </td>
+                        <td>{run.heartbeat_at ? formatDateTime(run.heartbeat_at) : "—"}</td>
+                        <td class="advisor-log-message">
+                          {#if run.last_error_code}
+                            <strong>{run.last_error_code}</strong>
+                            <p>{run.last_error_message || "Подробности отсутствуют."}</p>
+                          {:else}
+                            —
+                          {/if}
+                        </td>
+                      </tr>
+                    {:else}
+                      <tr><td colspan="5" class="table-empty">Запусков пока нет</td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="advisor-monitor-section">
+              <div class="terminal-journal-toolbar">
+                <div class="terminal-history-filters">
+                  <div>
+                    <strong>Журнал советников <span class="count-badge">{advisorLogs.length}</span></strong>
+                    <span>Все экземпляры, независимо от выбранного счёта</span>
+                  </div>
+                  <label class="filter-field">
+                    <span>Уровень</span>
+                    <select
+                      bind:value={advisorLogLevelFilter}
+                      onchange={() => void loadAdvisorLogs()}
+                    >
+                      <option value="">Все</option>
+                      <option value="debug">Отладка</option>
+                      <option value="info">Информация</option>
+                      <option value="warning">Предупреждения</option>
+                      <option value="error">Ошибки</option>
+                    </select>
+                  </label>
+                  <label class="filter-field">
+                    <span>Экземпляр</span>
+                    <select
+                      bind:value={advisorLogInstanceFilter}
+                      onchange={() => void loadAdvisorLogs()}
+                    >
+                      <option value="">Все экземпляры</option>
+                      {#each advisorInstances as instance (instance.id)}
+                        <option value={instance.id}>{instance.name}</option>
+                      {/each}
+                    </select>
+                  </label>
+                </div>
+              </div>
+              {#if advisorLogError}
+                <p class="inline-error" role="alert">{advisorLogError}</p>
+              {:else if advisorLogLoading && advisorLogs.length === 0}
+                <div class="terminal-placeholder"><span class="terminal-spinner"></span><strong>Загрузка журнала советников…</strong></div>
+              {:else}
+                <div class="quote-table-wrap journal-table-wrap">
+                  <table class="quote-table data-table journal-table advisor-log-table">
+                    <thead>
+                      <tr><th>Время</th><th>Советник / запуск</th><th>Уровень</th><th>Сообщение</th></tr>
+                    </thead>
+                    <tbody>
+                      {#each advisorLogs as event (event.id)}
+                        <tr>
+                          <td>{formatDateTime(event.created_at)}</td>
+                          <td>
+                            <strong>{event.advisor_name}</strong>
+                            <small>{event.run_name} · {event.symbol} · {event.timeframe} · gen {event.generation}</small>
+                          </td>
+                          <td>
+                            <span class={`journal-level journal-level-${event.level === "error" ? "error" : event.level === "warning" ? "warning" : event.level === "info" ? "info" : "debug"}`}>
+                              {event.level === "debug" ? "Отладка"
+                                : event.level === "info" ? "Информация"
+                                : event.level === "warning" ? "Предупреждение"
+                                : "Ошибка"}
+                            </span>
+                          </td>
+                          <td class="advisor-log-message">{event.message}</td>
+                        </tr>
+                      {:else}
+                        <tr><td colspan="4" class="table-empty">Записей пока нет. SDK-журналы появятся после выполнения on_bar.</td></tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+                {#if advisorLogNext}
+                  <div class="journal-load-more">
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      onclick={() => void loadAdvisorLogs(true)}
+                      disabled={advisorLogLoadingMore}
+                    >{advisorLogLoadingMore ? "Загрузка…" : "Загрузить ещё"}</button>
+                  </div>
+                {/if}
+              {/if}
+            </section>
           {/if}
         </div>
       </section>

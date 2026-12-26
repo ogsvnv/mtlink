@@ -1,7 +1,7 @@
 from rest_framework import serializers
 
 from apps.accounts.models import BrokerServer, TradingAccount
-from apps.advisors.models import AdvisorInstance, AdvisorRun
+from apps.advisors.models import AdvisorInstance, AdvisorLog, AdvisorRun
 from apps.market.constants import TIMEFRAME_MINUTES
 from apps.market.models import TradingInstrument
 
@@ -17,6 +17,7 @@ class AdvisorRunSerializer(serializers.ModelSerializer):
         read_only=True,
     )
     account_id = serializers.UUIDField(read_only=True)
+    account_name = serializers.CharField(source="account.name", read_only=True)
     account_environment = serializers.CharField(
         source="account.environment",
         read_only=True,
@@ -35,6 +36,7 @@ class AdvisorRunSerializer(serializers.ModelSerializer):
             "advisor_name",
             "advisor_version",
             "account_id",
+            "account_name",
             "account_environment",
             "instrument_id",
             "live_trading_confirmed_at",
@@ -51,6 +53,7 @@ class AdvisorRunSerializer(serializers.ModelSerializer):
             "started_at",
             "stopped_at",
             "last_error_code",
+            "last_error_message",
             "created_at",
             "updated_at",
         )
@@ -242,3 +245,50 @@ class AdvisorRunSupervisorStateSerializer(serializers.ModelSerializer):
             "lease_expires_at",
         )
         read_only_fields = fields
+
+
+class AdvisorLogEventSerializer(serializers.Serializer):
+    event_id = serializers.UUIDField()
+    level = serializers.ChoiceField(choices=AdvisorLog.Level.choices)
+    message = serializers.CharField(max_length=1000, trim_whitespace=True)
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError("Ожидается JSON-объект.")
+        unknown = set(data) - {"event_id", "level", "message"}
+        if unknown:
+            raise serializers.ValidationError(
+                {field: "Неизвестное поле." for field in sorted(unknown)}
+            )
+        return super().to_internal_value(data)
+
+    def validate_message(self, value):
+        if not value:
+            raise serializers.ValidationError("Сообщение не должно быть пустым.")
+        return value
+
+
+class AdvisorRunLogsBatchSerializer(serializers.Serializer):
+    events = serializers.ListField(
+        child=AdvisorLogEventSerializer(),
+        allow_empty=False,
+        max_length=100,
+    )
+
+    def to_internal_value(self, data):
+        if not isinstance(data, dict):
+            raise serializers.ValidationError("Ожидается JSON-объект.")
+        unknown = set(data) - {"events"}
+        if unknown:
+            raise serializers.ValidationError(
+                {field: "Неизвестное поле." for field in sorted(unknown)}
+            )
+        return super().to_internal_value(data)
+
+
+class AdvisorLogFilterSerializer(serializers.Serializer):
+    level = serializers.ChoiceField(
+        choices=AdvisorLog.Level.choices,
+        required=False,
+    )
+    advisor_instance_id = serializers.UUIDField(required=False)

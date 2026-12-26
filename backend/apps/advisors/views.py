@@ -6,6 +6,7 @@ from django.db.models import Count, Sum
 from django.db.models.deletion import ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers, status
+from rest_framework.pagination import CursorPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -21,7 +22,7 @@ from apps.advisors.lifecycle import (
     start_advisor_run,
     stop_advisor_run,
 )
-from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
+from apps.advisors.models import AdvisorInstance, AdvisorLog, AdvisorRun, AdvisorScript
 from apps.advisors.run_serializers import (
     AdvisorRunClaimRequestSerializer,
     AdvisorRunClaimSerializer,
@@ -29,6 +30,7 @@ from apps.advisors.run_serializers import (
     AdvisorRunHeartbeatSerializer,
     AdvisorRunSerializer,
     AdvisorRunSupervisorStateSerializer,
+    AdvisorLogFilterSerializer,
 )
 from apps.advisors.parsers import AdvisorJSONParser
 from apps.market.services import get_market_data_feed
@@ -496,3 +498,53 @@ class AdvisorRunHeartbeatView(APIView):
             )
 
         return Response(AdvisorRunSupervisorStateSerializer(run).data)
+
+
+class AdvisorLogSerializer(serializers.ModelSerializer):
+    advisor_instance_id = serializers.UUIDField(read_only=True, allow_null=True)
+    run_id = serializers.UUIDField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = AdvisorLog
+        fields = (
+            "id",
+            "advisor_instance_id",
+            "advisor_name",
+            "run_id",
+            "run_name",
+            "symbol",
+            "timeframe",
+            "generation",
+            "level",
+            "message",
+            "created_at",
+        )
+        read_only_fields = fields
+
+
+class AdvisorLogCursorPagination(CursorPagination):
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 100
+    ordering = ("-created_at", "-id")
+
+
+class AdvisorLogListView(APIView):
+    def get(self, request):
+        filters = AdvisorLogFilterSerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        values = filters.validated_data
+
+        queryset = AdvisorLog.objects.filter(user=request.user)
+        if "level" in values:
+            queryset = queryset.filter(level=values["level"])
+        if "advisor_instance_id" in values:
+            queryset = queryset.filter(
+                advisor_instance_id=values["advisor_instance_id"]
+            )
+
+        paginator = AdvisorLogCursorPagination()
+        page = paginator.paginate_queryset(queryset, request, view=self)
+        return paginator.get_paginated_response(
+            AdvisorLogSerializer(page, many=True).data
+        )
