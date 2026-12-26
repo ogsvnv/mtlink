@@ -538,19 +538,19 @@ class AdvisorRunLogsView(APIView):
         batch = AdvisorRunLogsBatchSerializer(data=request.data)
         batch.is_valid(raise_exception=True)
 
-        run = _get_leased_run(
-            run_id,
-            query.validated_data,
-            running_only=True,
-        )
-        if run is None:
-            return Response(
-                {"detail": "Run lease is stale, stopping, or not running."},
-                status=status.HTTP_409_CONFLICT,
-            )
-
         events = batch.validated_data["events"]
         with transaction.atomic():
+            run = _get_leased_run(
+                run_id,
+                query.validated_data,
+                running_only=True,
+            )
+            if run is None:
+                return Response(
+                    {"detail": "Run lease is stale, stopping, or not running."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+
             get_user_model().objects.select_for_update().get(pk=run.user_id)
             records = [
                 AdvisorLog(
