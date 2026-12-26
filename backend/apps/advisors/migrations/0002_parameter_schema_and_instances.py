@@ -1,6 +1,7 @@
 import ast
 import math
 import uuid
+from decimal import Decimal, InvalidOperation
 
 import django.db.models.deletion
 from django.conf import settings
@@ -69,7 +70,10 @@ def _extract_schema(source):
                     not isinstance(choices, list)
                     or not choices
                     or len(choices) > 50
-                    or any(not isinstance(item, str) or not item for item in choices)
+                    or any(
+                        not isinstance(item, str) or not item or len(item) > 120
+                        for item in choices
+                    )
                     or len(set(choices)) != len(choices)
                     or default not in choices
                 ):
@@ -102,6 +106,13 @@ def _extract_schema(source):
                 or len(description) > 500
             ):
                 return {}
+            for text in (label, description, *choices if parameter_type == "choice" else ()):
+                if "\x00" in text:
+                    return {}
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError:
+                    return {}
 
             if parameter_type in {"integer", "number"}:
                 for field in ("minimum", "maximum", "step"):
@@ -116,8 +127,17 @@ def _extract_schema(source):
                         or (type(value) is float and not math.isfinite(value))
                     ):
                         return {}
-                if "step" in definition and definition["step"] <= 0:
-                    return {}
+                if "step" in definition:
+                    if definition["step"] <= 0:
+                        return {}
+                    try:
+                        origin = Decimal(str(definition.get("minimum", 0)))
+                        step = Decimal(str(definition["step"]))
+                        offset = (Decimal(str(default)) - origin) / step
+                    except (InvalidOperation, ZeroDivisionError):
+                        return {}
+                    if offset != offset.to_integral_value():
+                        return {}
                 if (
                     "minimum" in definition
                     and "maximum" in definition
