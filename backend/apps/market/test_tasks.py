@@ -76,6 +76,7 @@ class MarketDataTasksTests(TestCase):
         self.assertEqual(
             list(
                 MarketBar.objects.filter(account=self.account)
+                .order_by()
                 .values_list("instrument__symbol", flat=True)
                 .distinct()
             ),

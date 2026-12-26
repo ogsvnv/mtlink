@@ -637,7 +637,6 @@ class AccountApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(TradingAccount.objects.filter(user=self.user).count(), 0)
 
-
     @patch("apps.accounts.views.prewarm_account_market_data.delay")
     def test_demo_account_creation_schedules_market_history_prewarm(
         self,
