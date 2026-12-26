@@ -275,10 +275,16 @@ class AdvisorRunListCreateView(APIView):
                     }
                 )
 
-            instance = AdvisorInstance.objects.select_for_update().get(
-                pk=values["advisor_instance"].pk,
-                user=user,
-            )
+            try:
+                instance = AdvisorInstance.objects.select_for_update().get(
+                    pk=values["advisor_instance"].pk,
+                    user=user,
+                )
+            except AdvisorInstance.DoesNotExist:
+                return Response(
+                    {"detail": "Экземпляр советника больше не существует."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
             account = values["account"]
             instrument = values["instrument"]
             feed = get_market_data_feed(account)
@@ -405,6 +411,7 @@ class AdvisorRunLifecycleView(APIView):
 class AdvisorRunClaimView(APIView):
     authentication_classes = (StrategyRunnerAuthentication,)
     permission_classes = (IsAuthenticated,)
+    parser_classes = [AdvisorJSONParser]
 
     def post(self, request):
         serializer = AdvisorRunClaimRequestSerializer(data=request.data)
