@@ -3935,7 +3935,7 @@
                 disabled={advisorRunBusy || activeAdvisorRun?.status === "stopping" || !activeAccount || !selectedInstrument}
                 title={activeAdvisorRun
                   ? `Советник: ${activeAdvisorRun.status}`
-                  : "Запустить советник в изолированном Demo-контейнере"}
+                  : "Запустить советник в изолированном контейнере"}
                 onclick={() => void toggleActiveAdvisorAuto()}
               >{advisorRunBusy ? "…" : activeAdvisorRun?.status === "starting" || activeAdvisorRun?.status === "queued" ? "Auto…" : "Auto"}</button>
             {/if}
@@ -3978,7 +3978,7 @@
                   </label>
                 {/if}
                 {#if advisorLibraryError}<p class="inline-error">{advisorLibraryError}</p>{/if}
-                <div class="account-modal-note">Auto запускает выбранный экземпляр в изолированном контейнере. Пока поддерживаются только счета Demo Gateway. Все заявки проходят серверный Risk Manager; включение Auto не отменяет ограничения Risk Profile.</div>
+                <div class="account-modal-note">Auto запускает выбранный экземпляр в изолированном контейнере на Demo Gateway или MT5 Demo. MT5 Real доступен только при включённом операторском разрешении, активном Risk Profile и явном подтверждении каждого запуска и перезапуска. Все заявки проходят серверный Risk Manager; Auto не отменяет ограничения Risk Profile.</div>
                 <div class="account-modal-actions">
                   <button class="secondary-button" type="button" onclick={() => (advisorAssignmentOpen = false)}>Отмена</button>
                   <button class="primary-button" type="button" onclick={() => assignAdvisorToActiveChart(advisorSelectedId)} disabled={advisorLibraryLoading || advisorInstances.length === 0}>Назначить</button>
