@@ -57,9 +57,15 @@ def start_advisor_run(run_id, user):
         raise AdvisorRunStateConflict(
             "The previous runner is still stopping. Retry after it stops."
         )
+    if run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed"):
+        raise AdvisorRunStateConflict(
+            "The previous worker shutdown is unconfirmed. "
+            "Do not start another worker for this run."
+        )
 
     run.generation += 1
     run.desired_state = AdvisorRun.DesiredState.RUNNING
+    run.restart_requested = False
     run.status = AdvisorRun.Status.QUEUED
     _clear_lease(run)
     run.heartbeat_at = None
@@ -75,6 +81,7 @@ def start_advisor_run(run_id, user):
 def stop_advisor_run(run_id, user):
     run = AdvisorRun.objects.select_for_update().get(pk=run_id, user=user)
     run.desired_state = AdvisorRun.DesiredState.STOPPED
+    run.restart_requested = False
 
     if run.status == AdvisorRun.Status.QUEUED:
         run.generation += 1
@@ -96,10 +103,38 @@ def stop_advisor_run(run_id, user):
 
 
 @transaction.atomic
-def restart_advisor_run(run_id, user):
+def restart_advisor_run(run_id, user, now=None):
+    now = now or timezone.now()
     run = AdvisorRun.objects.select_for_update().get(pk=run_id, user=user)
+    if run.status in (
+        AdvisorRun.Status.STARTING,
+        AdvisorRun.Status.RUNNING,
+        AdvisorRun.Status.STOPPING,
+    ):
+        if (
+            run.worker_id
+            and run.lease_expires_at is not None
+            and run.lease_expires_at > now
+        ):
+            run.desired_state = AdvisorRun.DesiredState.RUNNING
+            run.restart_requested = True
+            run.status = AdvisorRun.Status.STOPPING
+            run.save()
+            return run
+        raise AdvisorRunStateConflict(
+            "The current worker lease is missing or expired. "
+            "The previous process shutdown is unconfirmed."
+        )
+
+    if run.last_error_code in ("heartbeat_timeout", "stop_unconfirmed"):
+        raise AdvisorRunStateConflict(
+            "The previous worker shutdown is unconfirmed. "
+            "Do not start another worker for this run."
+        )
+
     run.generation += 1
     run.desired_state = AdvisorRun.DesiredState.RUNNING
+    run.restart_requested = False
     run.status = AdvisorRun.Status.QUEUED
     _clear_lease(run)
     run.heartbeat_at = None
@@ -146,6 +181,7 @@ def claim_next_advisor_run(worker_id, now=None):
     for run in expired_runs:
         run.status = AdvisorRun.Status.FAILED
         run.stopped_at = now
+        run.restart_requested = False
         if run.desired_state == AdvisorRun.DesiredState.STOPPED:
             run.last_error_code = "stop_unconfirmed"
             run.last_error_message = (
@@ -229,7 +265,23 @@ def record_advisor_run_heartbeat(
     elif run.desired_state == AdvisorRun.DesiredState.STOPPED:
         if worker_state == AdvisorRun.Status.STOPPED:
             run.status = AdvisorRun.Status.STOPPED
+            run.restart_requested = False
             run.stopped_at = now
+            _clear_lease(run)
+        else:
+            run.status = AdvisorRun.Status.STOPPING
+            run.heartbeat_at = now
+            run.lease_expires_at = _lease_expiry(now)
+    elif run.restart_requested:
+        if worker_state == AdvisorRun.Status.STOPPED:
+            run.generation += 1
+            run.restart_requested = False
+            run.status = AdvisorRun.Status.QUEUED
+            run.heartbeat_at = None
+            run.started_at = None
+            run.stopped_at = now
+            run.last_error_code = ""
+            run.last_error_message = ""
             _clear_lease(run)
         else:
             run.status = AdvisorRun.Status.STOPPING
