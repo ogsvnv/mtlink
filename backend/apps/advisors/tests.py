@@ -1,5 +1,6 @@
 from io import BytesIO
 from types import SimpleNamespace
+from importlib import import_module
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -626,3 +627,22 @@ class AdvisorInstanceApiTests(TestCase):
         response = self.client.get(self.instances_url)
 
         self.assertIn(response.status_code, (401, 403))
+
+
+
+class AdvisorSchemaMigrationTests(TestCase):
+    def test_migration_backfill_rejects_nul_containing_choice(self):
+        migration = import_module(
+            "apps.advisors.migrations.0002_parameter_schema_and_instances"
+        )
+        source = r'''
+PARAMETER_SCHEMA = {
+    "mode": {
+        "type": "choice",
+        "default": "safe",
+        "choices": ["safe", "\x00"],
+    },
+}
+'''
+
+        self.assertEqual(migration._extract_schema(source), {})
