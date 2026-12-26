@@ -3545,7 +3545,7 @@
                   {:else}
                     <tr>
                       <td class="table-empty advisor-library-empty" colspan="4">
-                        Экземпляров пока нет. Создайте экземпляр из версии в библиотеке.
+                        Экземпляров пока нет. Откройте вкладку версий советников и нажмите «Создать экземпляр».
                       </td>
                     </tr>
                   {/each}
@@ -3958,17 +3958,17 @@
                 <header class="account-modal-header">
                   <div>
                     <strong id="advisor-assignment-title">Советник для {selectedSymbol}</strong>
-                    <span>На вкладке может быть назначен один советник.</span>
+                    <span>Выберите настроенный экземпляр. На вкладке может быть назначен один советник.</span>
                   </div>
                   <button type="button" aria-label="Закрыть окно" onclick={() => (advisorAssignmentOpen = false)}>×</button>
                 </header>
                 {#if advisorLibraryLoading}
                   <p class="form-note">Загрузка библиотеки…</p>
                 {:else if advisorInstances.length === 0}
-                  <p class="form-note">Экземпляров пока нет. Создайте экземпляр в разделе «Советники», чтобы назначить его на график.</p>
+                  <p class="form-note">Сначала откройте «Советники» → библиотеку версий, нажмите «Создать экземпляр» и сохраните параметры. Затем вернитесь к графику.</p>
                 {:else}
                   <label class="filter-field advisor-library-select">
-                    <span>Назначенный экземпляр</span>
+                    <span>Экземпляр советника</span>
                     <select bind:value={advisorSelectedId}>
                       <option value="">Без советника</option>
                       {#each advisorInstances as instance (instance.id)}
@@ -4732,7 +4732,7 @@
           <p class="inline-error" role="alert">{advisorInstanceError}</p>
         {/if}
         <p class="account-modal-note">
-          Экземпляр закреплён за выбранной версией исходника. Параметры сохраняются отдельно;
+          Экземпляр — конфигурация выбранной версии советника. Параметры сохраняются отдельно;
           Python-код не исполняется.
         </p>
         <div class="account-modal-actions">
