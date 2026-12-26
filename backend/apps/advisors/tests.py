@@ -1183,6 +1183,53 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(run.last_error_code, "heartbeat_timeout")
         self.assertEqual(run.worker_id, "")
 
+    def test_worker_failure_clears_pending_restart_flag(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-failing-during-restart"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "worker-failing-during-restart",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+
+            restart = self.client.post(f"{self.runs_url}{run_id}/restart/")
+            self.assertTrue(restart.json()["restart_requested"])
+
+            failed = self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "worker-failing-during-restart",
+                    "generation": generation,
+                    "status": "failed",
+                    "error_code": "runner_crashed",
+                },
+            )
+            next_claim = self.runner_post(
+                self.claim_url,
+                {"worker_id": "replacement-worker"},
+            )
+
+        self.assertEqual(failed.status_code, 200)
+        self.assertEqual(failed.json()["status"], AdvisorRun.Status.FAILED)
+        self.assertFalse(failed.json()["restart_requested"])
+        self.assertIsNone(failed.json()["lease_expires_at"])
+        self.assertEqual(next_claim.status_code, 204)
+
+        run = AdvisorRun.objects.get(pk=run_id)
+        self.assertEqual(run.last_error_code, "runner_crashed")
+        self.assertFalse(run.restart_requested)
+
     def test_expired_lease_clears_pending_restart_flag(self):
         run = AdvisorRun.objects.create(
             user=self.user,
