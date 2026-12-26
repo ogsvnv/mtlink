@@ -120,9 +120,13 @@ STRATEGY_RUNNER_TOKEN = os.getenv("STRATEGY_RUNNER_TOKEN", "")
 STRATEGY_RUNNER_LEASE_SECONDS = int(
     os.getenv("STRATEGY_RUNNER_LEASE_SECONDS", "30")
 )
-if STRATEGY_RUNNER_LEASE_SECONDS < 10:
+if not 10 <= STRATEGY_RUNNER_LEASE_SECONDS <= 300:
     raise ImproperlyConfigured(
-        "STRATEGY_RUNNER_LEASE_SECONDS must be at least 10 seconds."
+        "STRATEGY_RUNNER_LEASE_SECONDS must be between 10 and 300 seconds."
+    )
+if STRATEGY_RUNNER_TOKEN and len(STRATEGY_RUNNER_TOKEN) < 32:
+    raise ImproperlyConfigured(
+        "STRATEGY_RUNNER_TOKEN must contain at least 32 characters."
     )
 
 # Лимит попыток входа и регистрации на один IP-адрес.
