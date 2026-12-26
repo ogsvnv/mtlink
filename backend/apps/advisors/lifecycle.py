@@ -260,6 +260,7 @@ def record_advisor_run_heartbeat(
 
     if worker_state == AdvisorRun.Status.FAILED:
         run.status = AdvisorRun.Status.FAILED
+        run.restart_requested = False
         run.last_error_code = error_code or "runner_failed"
         run.last_error_message = error_message[:255]
         run.stopped_at = now
