@@ -1183,6 +1183,32 @@ class AdvisorRunApiTests(TestCase):
         self.assertEqual(run.last_error_code, "heartbeat_timeout")
         self.assertEqual(run.worker_id, "")
 
+    def test_expired_lease_clears_pending_restart_flag(self):
+        run = AdvisorRun.objects.create(
+            user=self.user,
+            advisor_instance=self.instance,
+            account=self.account,
+            instrument=self.instrument,
+            feed=get_market_data_feed(self.account),
+            name="Restart timeout",
+            timeframe="M5",
+            parameters=self.instance.parameters,
+            status=AdvisorRun.Status.STOPPING,
+            desired_state=AdvisorRun.DesiredState.RUNNING,
+            restart_requested=True,
+            generation=1,
+            worker_id="lost-restart-worker",
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+
+        claimed = claim_next_advisor_run("worker-after-restart-timeout")
+
+        self.assertIsNone(claimed)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AdvisorRun.Status.FAILED)
+        self.assertEqual(run.last_error_code, "heartbeat_timeout")
+        self.assertFalse(run.restart_requested)
+
     def test_active_run_without_lease_is_failed_on_supervisor_poll(self):
         run = AdvisorRun.objects.create(
             user=self.user,
