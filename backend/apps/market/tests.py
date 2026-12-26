@@ -182,7 +182,9 @@ class MarketBarsApiTests(TestCase):
 
     def test_internal_cache_gap_is_filled_without_refetching_neighbors(self):
         self.assertEqual(
-            self.get_bars(to=(self.start + timedelta(minutes=5)).isoformat()).status_code,
+            self.get_bars(
+                to=(self.start + timedelta(minutes=5)).isoformat()
+            ).status_code,
             200,
         )
         self.assertEqual(
