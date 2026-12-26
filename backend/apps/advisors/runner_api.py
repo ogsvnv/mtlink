@@ -13,6 +13,7 @@ from rest_framework.views import APIView
 from apps.accounts.models import TradingAccount
 from apps.advisors.authentication import StrategyRunnerAuthentication
 from apps.advisors.models import AdvisorLog, AdvisorRun
+from apps.advisors.parsers import AdvisorJSONParser
 from apps.advisors.run_serializers import AdvisorRunLogsBatchSerializer
 from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
