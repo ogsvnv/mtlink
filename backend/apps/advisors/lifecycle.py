@@ -86,10 +86,7 @@ def stop_advisor_run(run_id, user):
         AdvisorRun.Status.RUNNING,
     ):
         run.status = AdvisorRun.Status.STOPPING
-    elif run.status in (
-        AdvisorRun.Status.CREATED,
-        AdvisorRun.Status.FAILED,
-    ):
+    elif run.status == AdvisorRun.Status.CREATED:
         run.status = AdvisorRun.Status.STOPPED
         _clear_lease(run)
         run.stopped_at = timezone.now()
