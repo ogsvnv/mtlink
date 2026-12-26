@@ -259,6 +259,77 @@ class MarketBarsApiTests(TestCase):
             2,
         )
 
+    @patch("apps.market.views.prewarm_market_bars.delay")
+    def test_market_request_marks_cache_active_and_schedules_history_prewarm(
+        self,
+        prewarm,
+    ):
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.get_bars()
+
+        self.assertEqual(response.status_code, 200)
+        prewarm.assert_called_once_with(
+            str(self.account.pk),
+            str(TradingInstrument.objects.get(
+                broker=self.account.broker,
+                symbol="EURUSD",
+            ).pk),
+            "M5",
+            self.start.isoformat(),
+            100,
+        )
+        state = MarketBarCacheState.objects.get(account=self.account)
+        self.assertIsNotNone(state.last_requested_at)
+
+    def test_market_activity_ping_updates_recently_used_range(self):
+        self.get_bars()
+        state = MarketBarCacheState.objects.get(account=self.account)
+        previous_access = self.start
+        state.last_requested_at = previous_access
+        state.save(update_fields=("last_requested_at", "updated_at"))
+
+        response = self.client.post(
+            "/api/v1/market/bars/activity/",
+            {
+                "account_id": str(self.account.pk),
+                "symbol": "EURUSD",
+                "timeframe": "M5",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.data["active"])
+        state.refresh_from_db()
+        self.assertGreater(state.last_requested_at, previous_access)
+
+    def test_user_cannot_mark_another_users_market_range_active(self):
+        other_account, _ = create_demo_account(self.other_user)
+        response = self.client.post(
+            "/api/v1/market/bars/activity/",
+            {
+                "account_id": str(other_account.pk),
+                "symbol": "EURUSD",
+                "timeframe": "M5",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_market_activity_ping_requires_authentication(self):
+        self.client.force_authenticate(user=None)
+        response = self.client.post(
+            "/api/v1/market/bars/activity/",
+            {
+                "account_id": str(self.account.pk),
+                "symbol": "EURUSD",
+                "timeframe": "M5",
+            },
+            format="json",
+        )
+        self.assertIn(response.status_code, (401, 403))
+
     def test_moving_end_within_same_candle_reuses_cache(self):
         first = self.get_bars(to=(self.start + timedelta(minutes=12)).isoformat())
         with patch("apps.market.views.get_gateway") as get_gateway:

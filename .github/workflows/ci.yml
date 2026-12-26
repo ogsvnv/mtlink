@@ -147,6 +147,10 @@ jobs:
           docker compose -f compose.yaml -f compose.deploy.yaml config --quiet
       - name: Build deployment images
         run: docker compose build backend frontend mt5-adapter strategy-runner advisor-sandbox
+      - name: Check Celery worker and beat entrypoints
+        run: |
+          docker compose run --rm --no-deps celery-worker celery --version
+          docker compose run --rm --no-deps celery-beat celery --version
       - name: Test Strategy Runner and SDK
         run: |
           docker compose run --rm --no-deps strategy-runner \
