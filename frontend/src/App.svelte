@@ -3977,8 +3977,8 @@
               <span>{Math.round(chartScale * 100)}%</span>
               <button aria-label="Увеличить масштаб" onclick={() => zoomChart(0.2)} disabled={chartScale >= 2.4}>+</button>
             </div>
-            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => activeAdvisor ? void openAdvisorAssignment() : void openAdvisorScriptPickerForChart()}>
-              {activeAdvisor ? activeAdvisor.name : "Добавить советник"}
+            <button class="secondary-button advisor-picker-trigger" type="button" onclick={() => activeChartTab?.advisorInstanceId ? void openAdvisorAssignment() : void openAdvisorScriptPickerForChart()}>
+              {activeAdvisor?.name ?? (activeChartTab?.advisorInstanceId ? "Советник назначен" : "Добавить советник")}
             </button>
           </div>
           {#if advisorScriptPickerOpen}
