@@ -660,6 +660,7 @@ PARAMETER_SCHEMA = {
 class AdvisorRunApiTests(TestCase):
     runs_url = "/api/v1/advisor-runs/"
     claim_url = "/api/v1/internal/strategy-runner/runs/claim/"
+    heartbeat_url = "/api/v1/internal/strategy-runner/runs/{run_id}/heartbeat/"
     runner_token = "test-strategy-runner-token-32-bytes"
 
     def setUp(self):
@@ -873,7 +874,7 @@ class AdvisorRunApiTests(TestCase):
             )
             old_generation = claimed.json()["generation"]
             running = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-before-restart",
                     "generation": old_generation,
@@ -896,7 +897,7 @@ class AdvisorRunApiTests(TestCase):
             self.assertEqual(second_worker_early.status_code, 204)
 
             stopping = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-before-restart",
                     "generation": old_generation,
@@ -907,7 +908,7 @@ class AdvisorRunApiTests(TestCase):
             self.assertTrue(stopping.json()["restart_requested"])
 
             stopped = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-before-restart",
                     "generation": old_generation,
@@ -964,7 +965,7 @@ class AdvisorRunApiTests(TestCase):
             )
             generation = claimed.json()["generation"]
             self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-stop-restart",
                     "generation": generation,
@@ -983,7 +984,7 @@ class AdvisorRunApiTests(TestCase):
             )
 
             worker_stopped = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-stop-restart",
                     "generation": generation,
@@ -1021,7 +1022,7 @@ class AdvisorRunApiTests(TestCase):
             self.assertEqual(claimed.status_code, 200)
             generation = claimed.json()["generation"]
             running = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-1",
                     "generation": generation,
@@ -1036,7 +1037,7 @@ class AdvisorRunApiTests(TestCase):
 
         with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
             stop_requested = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-1",
                     "generation": generation,
@@ -1047,7 +1048,7 @@ class AdvisorRunApiTests(TestCase):
             self.assertEqual(stop_requested.json()["status"], AdvisorRun.Status.STOPPING)
 
             stopped = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-1",
                     "generation": generation,
@@ -1131,7 +1132,7 @@ class AdvisorRunApiTests(TestCase):
 
         with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
             stale = self.runner_post(
-                f"{self.runs_url}{run_id}/heartbeat/",
+                self.heartbeat_url.format(run_id=run_id),
                 {
                     "worker_id": "worker-1",
                     "generation": old_generation,
