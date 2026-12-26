@@ -110,7 +110,7 @@ class AdvisorRunCreateSerializer(serializers.Serializer):
         name = attrs.get("name") or (
             f"{instance.name} · {instrument.symbol} · {attrs['timeframe']}"
         )
-        name = name.strip()
+        name = name.strip()[:120]
         if not name or "\x00" in name:
             raise serializers.ValidationError(
                 {"name": "Имя запуска должно быть непустой строкой."}
