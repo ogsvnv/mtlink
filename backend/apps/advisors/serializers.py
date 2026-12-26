@@ -269,8 +269,12 @@ class AdvisorInstanceUpdateSerializer(serializers.ModelSerializer):
         unknown_fields = set(data) - {"name", "parameters"}
         if unknown_fields:
             raise serializers.ValidationError(
-                "Изменять разрешено только name и parameters. "
-                "Версия исходника экземпляра неизменяема."
+                {
+                    "advisor_script_id": (
+                        "Версия исходника экземпляра неизменяема. "
+                        "Изменять разрешено только name и parameters."
+                    )
+                }
             )
         return super().to_internal_value(data)
 
