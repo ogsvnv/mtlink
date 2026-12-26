@@ -19,7 +19,7 @@ from apps.accounts.models import (
 )
 from apps.accounts.services import create_demo_account
 from apps.advisors.lifecycle import claim_next_advisor_run
-from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
+from apps.advisors.models import AdvisorInstance, AdvisorLog, AdvisorRun, AdvisorScript
 from apps.market.models import MarketBar, Quote, TradingInstrument
 from apps.market.services import get_market_data_feed
 from apps.trading.models import Position, RiskProfile, TradeRequest
@@ -723,6 +723,109 @@ class AdvisorRunApiTests(TestCase):
             payload,
             content_type="application/json",
         )
+
+    def test_runner_logs_are_persisted_and_visible_across_accounts(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+        event_id = str(uuid.uuid4())
+        payload = {
+            "events": [
+                {
+                    "event_id": event_id,
+                    "level": "warning",
+                    "message": "Spread is high",
+                }
+            ]
+        }
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "logs-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "logs-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            query = f"?worker_id=logs-worker&generation={generation}"
+            endpoint = f"/api/v1/internal/strategy-runner/runs/{run_id}/logs/{query}"
+            first = self.runner_post(endpoint, payload)
+            retry = self.runner_post(endpoint, payload)
+
+        self.assertEqual(first.status_code, 202, first.data)
+        self.assertEqual(retry.status_code, 202, retry.data)
+        self.assertEqual(AdvisorLog.objects.filter(user=self.user).count(), 1)
+        log = AdvisorLog.objects.get(user=self.user)
+        self.assertEqual(log.event_id, uuid.UUID(event_id))
+        self.assertEqual(log.advisor_instance, self.instance)
+        self.assertEqual(log.run_id, uuid.UUID(run_id))
+        self.assertEqual(log.symbol, self.instrument.symbol)
+        self.assertEqual(log.level, AdvisorLog.Level.WARNING)
+        self.assertEqual(log.message, "Spread is high")
+
+        AdvisorLog.objects.create(
+            user=self.other_user,
+            advisor_name="Other strategy",
+            run_name="Other run",
+            symbol="GBPUSD",
+            timeframe="M5",
+            generation=1,
+            level=AdvisorLog.Level.INFO,
+            message="Private event",
+        )
+        response = self.client.get("/api/v1/advisor-logs/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["results"]), 1)
+        self.assertEqual(response.json()["results"][0]["advisor_name"], self.instance.name)
+
+    def test_runner_logs_reject_stale_generation(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "stale-logs-worker"},
+            )
+            generation = claimed.json()["generation"]
+            self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "stale-logs-worker",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            response = self.runner_post(
+                f"/api/v1/internal/strategy-runner/runs/{run_id}/logs/"
+                f"?worker_id=stale-logs-worker&generation={generation + 1}",
+                {
+                    "events": [
+                        {
+                            "event_id": str(uuid.uuid4()),
+                            "level": "info",
+                            "message": "stale event",
+                        }
+                    ]
+                },
+            )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse(AdvisorLog.objects.exists())
+
+    def test_advisor_log_api_requires_authentication(self):
+        self.client.logout()
+
+        response = self.client.get("/api/v1/advisor-logs/")
+
+        self.assertIn(response.status_code, (401, 403))
 
     def create_mt5_account(self, environment=TradingAccount.Environment.REAL):
         broker = Broker.objects.get(slug="alfa-forex")

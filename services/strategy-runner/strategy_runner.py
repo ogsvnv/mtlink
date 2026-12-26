@@ -105,6 +105,14 @@ class RunnerAPI:
             },
         )
 
+    def logs(self, run_id, worker_id, generation, events):
+        return self.request(
+            "POST",
+            f"/api/v1/internal/strategy-runner/runs/{run_id}/logs/",
+            params={"worker_id": worker_id, "generation": generation},
+            payload={"events": events},
+        )
+
     def order(self, run_id, worker_id, generation, intent):
         return self.request(
             "POST",
@@ -137,6 +145,7 @@ class ActiveRun:
     order_queue: queue.Queue = field(
         default_factory=lambda: queue.Queue(maxsize=5)
     )
+    pending_logs: list = field(default_factory=list)
     order_worker_stop: threading.Event = field(
         default_factory=threading.Event
     )
@@ -522,8 +531,10 @@ class StrategyRunner:
             try:
                 line = active.messages.get_nowait()
             except queue.Empty:
+                self._flush_logs(run_id, active)
                 return True
             if line is None:
+                self._flush_logs(run_id, active)
                 return True
             try:
                 message = json.loads(line)
@@ -576,10 +587,21 @@ class StrategyRunner:
             elif message_type == "order_completed":
                 active.pending_orders = max(0, active.pending_orders - 1)
             elif message_type == "log":
+                level = message.get("level", "info")
+                if level not in ("debug", "info", "warning", "error"):
+                    level = "info"
+                if len(active.pending_logs) < 500:
+                    active.pending_logs.append(
+                        {
+                            "event_id": str(uuid.uuid4()),
+                            "level": level,
+                            "message": str(message.get("message", ""))[:1000],
+                        }
+                    )
                 LOGGER.info(
                     "Advisor %s [%s]: %s",
                     run_id,
-                    message.get("level", "info"),
+                    level,
                     str(message.get("message", ""))[:1000],
                 )
             elif message_type == "bar_processed":
@@ -590,6 +612,7 @@ class StrategyRunner:
                 active.pending_bar_time = None
                 active.pending_bar_since = None
             elif message_type == "error":
+                self._flush_logs(run_id, active)
                 self._fail_active(
                     run_id,
                     active,
@@ -597,6 +620,30 @@ class StrategyRunner:
                     str(message.get("message", "Advisor callback failed.")),
                 )
                 return False
+        return True
+
+    def _flush_logs(self, run_id, active):
+        while active.pending_logs:
+            batch = active.pending_logs[:100]
+            try:
+                self.api.logs(
+                    run_id,
+                    active.worker_id,
+                    active.claim["generation"],
+                    batch,
+                )
+            except RunnerAPIError as error:
+                if error.status_code == 409:
+                    LOGGER.warning(
+                        "Log batch rejected for stale run %s; stopping worker.",
+                        run_id,
+                    )
+                    active.pending_logs.clear()
+                    self._stop_active(run_id, active, acknowledge=False)
+                    return False
+                LOGGER.warning("Could not persist advisor logs for %s: %s", run_id, error)
+                return False
+            del active.pending_logs[:len(batch)]
         return True
 
     def _deliver_next_bar(self, run_id, active):

@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from strategy_runner import ActiveRun, StrategyRunner
+from strategy_runner import ActiveRun, RunnerAPIError, StrategyRunner
 
 
 class DummyProcess:
@@ -55,6 +55,43 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
                 active,
             )
         )
+
+    def test_sdk_logs_are_persisted_through_runner_api(self):
+        runner = StrategyRunner.__new__(StrategyRunner)
+        runner.api = Mock()
+        active = self.make_active()
+        active.messages.put(
+            json.dumps(
+                {
+                    "type": "log",
+                    "level": "warning",
+                    "message": "spread is high",
+                }
+            )
+        )
+        active.messages.put(None)
+
+        self.assertTrue(StrategyRunner._read_messages(runner, "run-id", active))
+
+        runner.api.logs.assert_called_once()
+        args = runner.api.logs.call_args.args
+        self.assertEqual(args[:3], ("run-id", "runner:worker", 1))
+        self.assertEqual(args[3][0]["level"], "warning")
+        self.assertEqual(args[3][0]["message"], "spread is high")
+        self.assertEqual(len(args[3][0]["event_id"]), 36)
+        self.assertEqual(active.pending_logs, [])
+
+    def test_failed_log_batch_is_retained_for_retry(self):
+        runner = StrategyRunner.__new__(StrategyRunner)
+        runner.api = Mock()
+        runner.api.logs.side_effect = RunnerAPIError(503, "unavailable")
+        active = self.make_active()
+        active.pending_logs.append(
+            {"event_id": "event-id", "level": "info", "message": "ready"}
+        )
+
+        self.assertFalse(StrategyRunner._flush_logs(runner, "run-id", active))
+        self.assertEqual(len(active.pending_logs), 1)
 
     def test_order_worker_emits_one_completion_event_per_intent(self):
         runner = StrategyRunner.__new__(StrategyRunner)

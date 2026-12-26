@@ -1,3 +1,5 @@
+import uuid
+
 from django.conf import settings
 from django.db import models
 
@@ -148,3 +150,61 @@ class AdvisorRun(UUIDTimeStampedModel):
 
     def __str__(self):
         return f"{self.name} [{self.status}]"
+
+
+class AdvisorLog(UUIDTimeStampedModel):
+    class Level(models.TextChoices):
+        DEBUG = "debug", "Debug"
+        INFO = "info", "Info"
+        WARNING = "warning", "Warning"
+        ERROR = "error", "Error"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="advisor_logs",
+    )
+    advisor_instance = models.ForeignKey(
+        AdvisorInstance,
+        on_delete=models.SET_NULL,
+        related_name="logs",
+        null=True,
+        blank=True,
+    )
+    run = models.ForeignKey(
+        AdvisorRun,
+        on_delete=models.SET_NULL,
+        related_name="logs",
+        null=True,
+        blank=True,
+    )
+    event_id = models.UUIDField(default=uuid.uuid4, editable=False)
+    advisor_name = models.CharField(max_length=120)
+    run_name = models.CharField(max_length=120)
+    symbol = models.CharField(max_length=64)
+    timeframe = models.CharField(max_length=4)
+    generation = models.PositiveIntegerField()
+    level = models.CharField(max_length=8, choices=Level.choices)
+    message = models.CharField(max_length=1000)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(
+                fields=("user", "-created_at"),
+                name="advisor_log_user_time_idx",
+            ),
+            models.Index(
+                fields=("advisor_instance", "-created_at"),
+                name="advisor_log_instance_time_idx",
+            ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "event_id"),
+                name="advisor_log_event_unique",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.advisor_name}: {self.message[:80]}"
