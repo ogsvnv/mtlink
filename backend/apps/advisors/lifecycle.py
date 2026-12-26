@@ -130,15 +130,14 @@ def claim_next_advisor_run(worker_id, now=None):
         .order_by("lease_expires_at")
     )
     for run in expired_runs:
-        if (
-            run.status == AdvisorRun.Status.STOPPING
-            or run.desired_state == AdvisorRun.DesiredState.STOPPED
-        ):
-            run.status = AdvisorRun.Status.STOPPED
-            run.stopped_at = now
+        run.status = AdvisorRun.Status.FAILED
+        run.stopped_at = now
+        if run.desired_state == AdvisorRun.DesiredState.STOPPED:
+            run.last_error_code = "stop_unconfirmed"
+            run.last_error_message = (
+                "Runner stop was not confirmed before its heartbeat lease expired."
+            )
         else:
-            run.status = AdvisorRun.Status.FAILED
-            run.stopped_at = now
             run.last_error_code = "heartbeat_timeout"
             run.last_error_message = "Runner heartbeat lease expired."
         _clear_lease(run)
@@ -199,6 +198,8 @@ def record_advisor_run_heartbeat(
         or run.generation != generation
         or run.worker_id != worker_id
         or run.status not in ACTIVE_RUN_STATUSES
+        or run.lease_expires_at is None
+        or run.lease_expires_at <= now
     ):
         raise StaleAdvisorRunLease
 
