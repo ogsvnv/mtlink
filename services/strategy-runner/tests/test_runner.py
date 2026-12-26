@@ -118,10 +118,11 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
             runner._start_claim(claim, "worker-1")
 
         command = popen.call_args.args[0]
-        self.assertIn(
-            "mtlink.strategy-runner.owner=runner-container:1:100",
-            command,
+        owner_label_index = command.index(
+            "mtlink.strategy-runner.owner=runner-container:1:100"
         )
+        image_index = command.index("sandbox:test")
+        self.assertLess(owner_label_index, image_index)
         self.assertEqual(len(runner.active), 1)
         active = runner.active["run-id"]
         self.assertEqual(
@@ -162,7 +163,10 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
     @patch("strategy_runner.subprocess.run")
     def test_startup_cleanup_preserves_live_peer_and_unowned_sandboxes(self, run):
         run.side_effect = [
-            completed(["docker", "ps", "-aq"], stdout="peer-sandbox\nold-sandbox\nlegacy-sandbox\n"),
+            completed(
+                ["docker", "ps", "-aq"],
+                stdout="peer-sandbox\nold-sandbox\nlegacy-sandbox\n",
+            ),
             completed(["docker", "inspect"], stdout="peer-container:1:100\n"),
             completed(["docker", "ps"], stdout="peer-container\n"),
             completed(["docker", "exec"], stdout="100\n"),
@@ -184,7 +188,10 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
         self.assertEqual(removed, ["old-sandbox"])
 
     @patch("strategy_runner.subprocess.run")
-    def test_startup_cleanup_removes_sandbox_from_restarted_runner_process(self, run):
+    def test_startup_cleanup_removes_sandbox_from_restarted_runner_process(
+        self,
+        run,
+    ):
         run.side_effect = [
             completed(["docker", "ps", "-aq"], stdout="old-sandbox\n"),
             completed(["docker", "inspect"], stdout="runner-container:1:99\n"),
@@ -202,7 +209,10 @@ class StrategyRunnerLifecycleTests(unittest.TestCase):
         )
 
     @patch("strategy_runner.subprocess.run")
-    def test_startup_cleanup_fails_closed_when_peer_owner_cannot_be_verified(self, run):
+    def test_startup_cleanup_fails_closed_when_peer_owner_cannot_be_verified(
+        self,
+        run,
+    ):
         run.side_effect = [
             completed(["docker", "ps", "-aq"], stdout="peer-sandbox\n"),
             completed(["docker", "inspect"], stdout="peer-container:1:100\n"),

@@ -308,12 +308,10 @@ class StrategyRunner:
             self.sandbox_image,
         ]
         if self.owner_identity:
-            command.extend(
-                [
-                    "--label",
-                    f"mtlink.strategy-runner.owner={self.owner_identity}",
-                ]
-            )
+            command[-1:-1] = [
+                "--label",
+                f"mtlink.strategy-runner.owner={self.owner_identity}",
+            ]
 
         try:
             process = subprocess.Popen(
