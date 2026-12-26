@@ -34,3 +34,6 @@ class StrategyRunnerAuthentication(BaseAuthentication):
             raise AuthenticationFailed("Invalid runner bearer token.")
 
         return StrategyRunnerPrincipal(), None
+
+    def authenticate_header(self, request):
+        return "Bearer"
