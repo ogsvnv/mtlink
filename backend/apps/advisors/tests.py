@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import Client, SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 from rest_framework.exceptions import ParseError
 
-from apps.accounts.models import TradingAccount
+from apps.accounts.models import Broker, TradingAccount
 from apps.accounts.services import create_demo_account
 from apps.advisors.lifecycle import (
     claim_next_advisor_run,
@@ -16,6 +17,7 @@ from apps.advisors.lifecycle import (
 )
 from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
 from apps.market.models import TradingInstrument
+from apps.market.services import get_market_data_feed
 from apps.trading.models import TradeRequest
 from apps.advisors.parsers import (
     AdvisorJSONParser,
@@ -788,8 +790,6 @@ class AdvisorRunApiTests(TestCase):
         self.assertFalse(AdvisorRun.objects.exists())
 
     def test_run_rejects_instrument_from_another_broker(self):
-        from apps.accounts.models import Broker
-
         other_broker = Broker.objects.create(
             slug="other-demo",
             name="Other Demo",
@@ -834,11 +834,7 @@ class AdvisorRunApiTests(TestCase):
             advisor_instance=other_instance,
             account=other_account,
             instrument=other_instrument,
-            feed=other_account.market_data_feeds.first()
-            or __import__(
-                "apps.market.services",
-                fromlist=["get_market_data_feed"],
-            ).get_market_data_feed(other_account),
+            feed=get_market_data_feed(other_account),
             name="Other run",
             timeframe="M5",
             parameters={},
@@ -1004,11 +1000,7 @@ class AdvisorRunApiTests(TestCase):
             advisor_instance=self.instance,
             account=self.account,
             instrument=self.instrument,
-            feed=self.account.market_data_feeds.first()
-            or __import__(
-                "apps.market.services",
-                fromlist=["get_market_data_feed"],
-            ).get_market_data_feed(self.account),
+            feed=get_market_data_feed(self.account),
             name="Timed run",
             timeframe="M5",
             parameters=self.instance.parameters,
