@@ -9,8 +9,8 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import Broker, BrokerServer
 from apps.accounts.services import create_demo_account
-from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.contracts import GatewayCapabilities
+from apps.gateway.exceptions import GatewayUnavailable
 from apps.gateway.registry import get_gateway
 from apps.market.consumers import (
     MarketStreamAccessError,
