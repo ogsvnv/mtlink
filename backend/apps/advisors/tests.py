@@ -1125,12 +1125,24 @@ class AdvisorRunApiTests(TestCase):
                 self.claim_url,
                 {"worker_id": "worker-1"},
             )
-        old_generation = claimed.json()["generation"]
+            old_generation = claimed.json()["generation"]
 
-        restarted = self.client.post(f"{self.runs_url}{run_id}/restart/")
-        self.assertEqual(restarted.json()["generation"], old_generation + 1)
+            restarted = self.client.post(f"{self.runs_url}{run_id}/restart/")
+            self.assertEqual(restarted.status_code, 202)
+            self.assertEqual(restarted.json()["generation"], old_generation)
+            self.assertTrue(restarted.json()["restart_requested"])
 
-        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            stopped = self.runner_post(
+                self.heartbeat_url.format(run_id=run_id),
+                {
+                    "worker_id": "worker-1",
+                    "generation": old_generation,
+                    "status": "stopped",
+                },
+            )
+            self.assertEqual(stopped.json()["status"], AdvisorRun.Status.QUEUED)
+            self.assertEqual(stopped.json()["generation"], old_generation + 1)
+
             stale = self.runner_post(
                 self.heartbeat_url.format(run_id=run_id),
                 {
