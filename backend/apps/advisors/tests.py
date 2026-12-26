@@ -1,10 +1,10 @@
+from importlib import import_module
 from io import BytesIO
 from types import SimpleNamespace
-from importlib import import_module
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import Client, TestCase
+from django.test import Client, SimpleTestCase, TestCase
 from rest_framework.exceptions import ParseError
 
 from apps.advisors.models import AdvisorInstance, AdvisorScript
@@ -630,7 +630,7 @@ class AdvisorInstanceApiTests(TestCase):
 
 
 
-class AdvisorSchemaMigrationTests(TestCase):
+class AdvisorSchemaMigrationTests(SimpleTestCase):
     def test_migration_backfill_rejects_nul_containing_choice(self):
         migration = import_module(
             "apps.advisors.migrations.0002_parameter_schema_and_instances"
