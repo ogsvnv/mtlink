@@ -1,13 +1,22 @@
+from datetime import timedelta
 from importlib import import_module
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import Client, SimpleTestCase, TestCase
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from rest_framework.exceptions import ParseError
 
-from apps.advisors.models import AdvisorInstance, AdvisorScript
+from apps.accounts.models import TradingAccount
+from apps.accounts.services import create_demo_account
+from apps.advisors.lifecycle import (
+    claim_next_advisor_run,
+    record_advisor_run_heartbeat,
+)
+from apps.advisors.models import AdvisorInstance, AdvisorRun, AdvisorScript
+from apps.market.models import TradingInstrument
+from apps.trading.models import TradeRequest
 from apps.advisors.parsers import (
     AdvisorJSONParser,
     MAX_ADVISOR_REQUEST_SIZE,
@@ -646,3 +655,412 @@ PARAMETER_SCHEMA = {
 '''
 
         self.assertEqual(migration._extract_schema(source), {})
+
+
+
+class AdvisorRunApiTests(TestCase):
+    runs_url = "/api/v1/advisor-runs/"
+    claim_url = "/api/v1/internal/strategy-runner/runs/claim/"
+    runner_token = "test-strategy-runner-token-32-bytes"
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="run-user",
+            password="strong-test-password-2026",
+        )
+        self.other_user = User.objects.create_user(
+            username="run-other-user",
+            password="strong-test-password-2026",
+        )
+        self.account, _ = create_demo_account(self.user)
+        self.instrument = TradingInstrument.objects.get(
+            broker=self.account.broker,
+            symbol="EURUSD",
+        )
+        self.script = AdvisorScript.objects.create(
+            user=self.user,
+            name="SMA crossover",
+            version="1.2.0",
+            code=VALID_ADVISOR_SOURCE,
+            sha256="a" * 64,
+            size_bytes=len(VALID_ADVISOR_SOURCE.encode("utf-8")),
+            parameter_schema={
+                "fast_period": {
+                    "type": "integer",
+                    "default": 10,
+                    "minimum": 1,
+                },
+            },
+        )
+        self.instance = AdvisorInstance.objects.create(
+            user=self.user,
+            advisor_script=self.script,
+            name="SMA EURUSD",
+            parameters={"fast_period": 15},
+        )
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def create_run(self, **overrides):
+        payload = {
+            "advisor_instance_id": str(self.instance.pk),
+            "account_id": str(self.account.pk),
+            "instrument_id": str(self.instrument.pk),
+            "timeframe": "M5",
+            **overrides,
+        }
+        return self.client.post(
+            self.runs_url,
+            payload,
+            content_type="application/json",
+        )
+
+    def runner_post(self, url, payload):
+        return self.client.post(
+            url,
+            payload,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {self.runner_token}",
+        )
+
+    def test_create_run_pins_demo_feed_and_parameter_snapshot(self):
+        response = self.create_run()
+
+        self.assertEqual(response.status_code, 201)
+        run = AdvisorRun.objects.get()
+        self.assertEqual(run.user, self.user)
+        self.assertEqual(run.advisor_instance, self.instance)
+        self.assertEqual(run.account, self.account)
+        self.assertEqual(run.instrument, self.instrument)
+        self.assertEqual(run.feed.account, self.account)
+        self.assertEqual(run.parameters, {"fast_period": 15})
+        self.assertEqual(response.json()["status"], AdvisorRun.Status.CREATED)
+        self.assertEqual(response.json()["desired_state"], "stopped")
+        self.assertEqual(response.json()["advisor_version"], "1.2.0")
+
+    def test_run_copies_parameters_and_is_not_changed_by_later_instance_edits(self):
+        response = self.create_run()
+        run = AdvisorRun.objects.get(pk=response.json()["id"])
+
+        self.instance.parameters = {"fast_period": 30}
+        self.instance.save(update_fields=("parameters", "updated_at"))
+
+        run.refresh_from_db()
+        self.assertEqual(run.parameters, {"fast_period": 15})
+
+    def test_run_requires_demo_gateway_account(self):
+        self.account.environment = TradingAccount.Environment.REAL
+        self.account.save(update_fields=("environment", "updated_at"))
+
+        response = self.create_run()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_run_rejects_account_owned_by_another_user(self):
+        other_account, _ = create_demo_account(self.other_user)
+
+        response = self.create_run(account_id=str(other_account.pk))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_run_rejects_instance_owned_by_another_user(self):
+        other_script = AdvisorScript.objects.create(
+            user=self.other_user,
+            name="Other SMA",
+            version="1.0.0",
+            code=VALID_ADVISOR_SOURCE,
+            sha256="b" * 64,
+            size_bytes=len(VALID_ADVISOR_SOURCE.encode("utf-8")),
+            parameter_schema={},
+        )
+        other_instance = AdvisorInstance.objects.create(
+            user=self.other_user,
+            advisor_script=other_script,
+            name="Other instance",
+            parameters={},
+        )
+
+        response = self.create_run(advisor_instance_id=str(other_instance.pk))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_run_rejects_instrument_from_another_broker(self):
+        from apps.accounts.models import Broker
+
+        other_broker = Broker.objects.create(
+            slug="other-demo",
+            name="Other Demo",
+            adapter_key="demo-gateway",
+        )
+        other_instrument = TradingInstrument.objects.create(
+            broker=other_broker,
+            symbol="EURUSD",
+            display_name="EUR/USD",
+        )
+
+        response = self.create_run(instrument_id=str(other_instrument.pk))
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AdvisorRun.objects.exists())
+
+    def test_list_runs_is_scoped_to_current_user(self):
+        created = self.create_run()
+        self.assertEqual(created.status_code, 201)
+        other_account, _ = create_demo_account(self.other_user)
+        other_instrument = TradingInstrument.objects.get(
+            broker=other_account.broker,
+            symbol="EURUSD",
+        )
+        other_script = AdvisorScript.objects.create(
+            user=self.other_user,
+            name="Other SMA",
+            version="1.0.0",
+            code=VALID_ADVISOR_SOURCE,
+            sha256="c" * 64,
+            size_bytes=len(VALID_ADVISOR_SOURCE.encode("utf-8")),
+            parameter_schema={},
+        )
+        other_instance = AdvisorInstance.objects.create(
+            user=self.other_user,
+            advisor_script=other_script,
+            name="Other instance",
+            parameters={},
+        )
+        AdvisorRun.objects.create(
+            user=self.other_user,
+            advisor_instance=other_instance,
+            account=other_account,
+            instrument=other_instrument,
+            feed=other_account.market_data_feeds.first()
+            or __import__(
+                "apps.market.services",
+                fromlist=["get_market_data_feed"],
+            ).get_market_data_feed(other_account),
+            name="Other run",
+            timeframe="M5",
+            parameters={},
+        )
+
+        response = self.client.get(self.runs_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["results"]), 1)
+        self.assertEqual(response.json()["results"][0]["id"], created.json()["id"])
+
+    def test_start_stop_and_restart_increment_fencing_generation(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+
+        started = self.client.post(f"{self.runs_url}{run_id}/start/")
+        repeated_start = self.client.post(f"{self.runs_url}{run_id}/start/")
+        stopped = self.client.post(f"{self.runs_url}{run_id}/stop/")
+        restarted = self.client.post(f"{self.runs_url}{run_id}/restart/")
+
+        self.assertEqual(started.status_code, 202)
+        self.assertEqual(started.json()["status"], AdvisorRun.Status.QUEUED)
+        self.assertEqual(started.json()["generation"], 1)
+        self.assertEqual(repeated_start.json()["generation"], 1)
+        self.assertEqual(stopped.json()["status"], AdvisorRun.Status.STOPPED)
+        self.assertEqual(stopped.json()["generation"], 2)
+        self.assertEqual(restarted.json()["status"], AdvisorRun.Status.QUEUED)
+        self.assertEqual(restarted.json()["generation"], 3)
+
+    def test_start_rejects_second_active_run_for_same_instance_and_market_series(self):
+        first = self.create_run()
+        second = self.create_run()
+        first_start = self.client.post(
+            f"{self.runs_url}{first.json()['id']}/start/"
+        )
+        second_start = self.client.post(
+            f"{self.runs_url}{second.json()['id']}/start/"
+        )
+
+        self.assertEqual(first_start.status_code, 202)
+        self.assertEqual(second_start.status_code, 409)
+
+    def test_stop_running_run_waits_for_worker_acknowledgement(self):
+        response = self.create_run()
+        run_id = response.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-1"},
+            )
+            self.assertEqual(claimed.status_code, 200)
+            generation = claimed.json()["generation"]
+            running = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-1",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(running.json()["status"], "running")
+
+        stopping = self.client.post(f"{self.runs_url}{run_id}/stop/")
+        self.assertEqual(stopping.status_code, 202)
+        self.assertEqual(stopping.json()["status"], AdvisorRun.Status.STOPPING)
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            stop_requested = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-1",
+                    "generation": generation,
+                    "status": "running",
+                },
+            )
+            self.assertEqual(stop_requested.json()["desired_state"], "stopped")
+            self.assertEqual(stop_requested.json()["status"], AdvisorRun.Status.STOPPING)
+
+            stopped = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-1",
+                    "generation": generation,
+                    "status": "stopped",
+                },
+            )
+
+        self.assertEqual(stopped.json()["status"], AdvisorRun.Status.STOPPED)
+        self.assertIsNone(stopped.json()["lease_expires_at"])
+
+    def test_claim_requires_configured_bearer_token(self):
+        self.create_run()
+        run = AdvisorRun.objects.get()
+        self.client.post(f"{self.runs_url}{run.pk}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=""):
+            response = self.client.post(
+                self.claim_url,
+                {"worker_id": "worker-1"},
+                content_type="application/json",
+            )
+
+        self.assertEqual(response.status_code, 401)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AdvisorRun.Status.QUEUED)
+
+    def test_claim_returns_only_run_metadata_not_source_or_credentials(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            response = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-1"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["id"], run_id)
+        self.assertEqual(response.json()["symbol"], "EURUSD")
+        self.assertEqual(response.json()["parameters"], {"fast_period": 15})
+        self.assertIn("advisor_script_sha256", response.json())
+        self.assertNotIn("code", response.json())
+        self.assertNotIn("password", response.json())
+        self.assertEqual(TradeRequest.objects.count(), 0)
+
+    def test_stale_generation_cannot_send_heartbeat_after_restart(self):
+        response = self.create_run()
+        run_id = response.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            claimed = self.runner_post(
+                self.claim_url,
+                {"worker_id": "worker-1"},
+            )
+        old_generation = claimed.json()["generation"]
+
+        restarted = self.client.post(f"{self.runs_url}{run_id}/restart/")
+        self.assertEqual(restarted.json()["generation"], old_generation + 1)
+
+        with override_settings(STRATEGY_RUNNER_TOKEN=self.runner_token):
+            stale = self.runner_post(
+                f"{self.runs_url}{run_id}/heartbeat/",
+                {
+                    "worker_id": "worker-1",
+                    "generation": old_generation,
+                    "status": "running",
+                },
+            )
+
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(
+            AdvisorRun.objects.get(pk=run_id).status,
+            AdvisorRun.Status.QUEUED,
+        )
+
+    def test_heartbeat_timeout_marks_run_failed_on_next_claim_poll(self):
+        run = AdvisorRun.objects.create(
+            user=self.user,
+            advisor_instance=self.instance,
+            account=self.account,
+            instrument=self.instrument,
+            feed=self.account.market_data_feeds.first()
+            or __import__(
+                "apps.market.services",
+                fromlist=["get_market_data_feed"],
+            ).get_market_data_feed(self.account),
+            name="Timed run",
+            timeframe="M5",
+            parameters=self.instance.parameters,
+            status=AdvisorRun.Status.RUNNING,
+            desired_state=AdvisorRun.DesiredState.RUNNING,
+            generation=1,
+            worker_id="lost-worker",
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+
+        claimed = claim_next_advisor_run("worker-2")
+
+        self.assertIsNone(claimed)
+        run.refresh_from_db()
+        self.assertEqual(run.status, AdvisorRun.Status.FAILED)
+        self.assertEqual(run.last_error_code, "heartbeat_timeout")
+        self.assertEqual(run.worker_id, "")
+
+    def test_run_cannot_be_deleted_while_active(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.post(f"{self.runs_url}{run_id}/start/")
+
+        response = self.client.delete(f"{self.runs_url}{run_id}/")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(AdvisorRun.objects.filter(pk=run_id).exists())
+
+    def test_instance_cannot_be_deleted_while_run_history_exists(self):
+        self.create_run()
+
+        response = self.client.delete(
+            f"/api/v1/advisor-instances/{self.instance.pk}/"
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(AdvisorInstance.objects.filter(pk=self.instance.pk).exists())
+
+    def test_user_cannot_read_or_delete_another_users_run(self):
+        created = self.create_run()
+        run_id = created.json()["id"]
+        self.client.force_login(self.other_user)
+
+        read = self.client.get(f"{self.runs_url}{run_id}/")
+        delete = self.client.delete(f"{self.runs_url}{run_id}/")
+
+        self.assertEqual(read.status_code, 404)
+        self.assertEqual(delete.status_code, 404)
+
+    def test_run_api_requires_authentication(self):
+        self.client.logout()
+
+        response = self.client.get(self.runs_url)
+
+        self.assertIn(response.status_code, (401, 403))
